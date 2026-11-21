@@ -1,6 +1,6 @@
 ---
 title: 集群概览
-description: 基于 Gossip 的成员发现、视图同步与当前能力范围
+description: 统一配置成员发现、协调存储与虚拟 Actor 路由
 ---
 
 集群依赖 [远程通讯](/docs/config/remoting)，通过 **WithActorSystemClusterOptions** 启用，并使用 **WithActorSystemClusterName** 明确名称。框架创建内部 `@gossip` Actor，利用 Ping/Pong 在同名节点间交换成员视图和版本向量，并在系统停止时执行多阶段退出。
@@ -15,7 +15,7 @@ description: 基于 Gossip 的成员发现、视图同步与当前能力范围
 
 当前实现提供成员发现、成员视图同步、退出状态传播，以及初始加入结果等待。通过 `system.ClusterSnapshot()` 查询本地成员、实例声明的机房与直接往返观察，通过成员事件和可达性事件订阅变化。连接认证使用 Remoting 的 TLS/mTLS。
 
-成员状态、版本向量和本地视图稳定都不能作为实时健康或写入资格的依据。可独立配置[协调节点](/docs/cluster/coordination)托管固定成员 Raft 组；这不会自动提供故障迁移或跨节点虚拟 Actor 唯一执行，跨机房业务仍需约束数据一致性与独占写入。
+成员状态、版本向量和本地视图稳定都不能作为实时健康或写入资格的依据。在同一集群配置中启用[协调节点](/docs/cluster/coordination)与[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)，共用集群名称和协调成员表；无需另外建立虚拟 Actor 集群。当前不自动故障接管，跨机房业务仍需约束数据一致性与独占写入。
 
 ## 入门与配置
 

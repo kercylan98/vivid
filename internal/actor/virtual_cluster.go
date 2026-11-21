@@ -1,0 +1,160 @@
+package actor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/kercylan98/vivid"
+	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/kercylan98/vivid/internal/utils"
+	"github.com/kercylan98/vivid/internal/virtual"
+)
+
+// virtualCluster 只为已取得并发名额的投递启动任务，没有额外等待队列。
+type virtualCluster struct {
+	router  *virtualRouter
+	ctx     context.Context
+	cancel  context.CancelFunc
+	workers sync.WaitGroup // 协调器锁内登记；关闭准入后才等待
+}
+
+func (s *System) initializeVirtualCluster() error {
+	cluster := s.options.ClusterOptions
+	if cluster == nil || cluster.VirtualActors == nil {
+		return nil
+	}
+	o := cluster.VirtualActors
+	if err := cluster.Validate(); err != nil {
+		return err
+	}
+	address, ok := utils.NormalizeRemoteAddress(s.options.RemotingAdvertiseAddress)
+	if !ok || s.options.RemotingBindAddress == "" {
+		return vivid.ErrorIllegalArgument.WithMessage("cluster virtual actors require Remoting")
+	}
+	owner, err := clusterstore.NewVirtualOwner(address)
+	if err != nil {
+		return vivid.ErrorIllegalArgument.With(err)
+	}
+	routes := make(map[uint64]vivid.ActorRef, len(cluster.CoordinationMembers))
+	voters := make([]uint64, 0, len(cluster.CoordinationMembers))
+	for id, member := range cluster.CoordinationMembers {
+		ref, err := NewRef(member, "/"+coordinationActorName)
+		if err != nil {
+			return vivid.ErrorIllegalArgument.With(err)
+		}
+		routes[id], voters = ref, append(voters, id)
+	}
+	slices.Sort(voters)
+	client, err := newVirtualOwnershipClient(s, clusterstore.RaftConfig{GroupID: cluster.Name, NodeID: voters[0], Voters: voters}, routes, owner)
+	if err != nil {
+		return err
+	}
+	router, err := newVirtualRouter(client, o.CacheCapacity, o.RoutingConcurrency, o.FirstCandidates)
+	if err != nil {
+		return vivid.ErrorIllegalArgument.With(err)
+	}
+	if err = s.virtualCoordinator.configureOwnership(client, o.Timeout); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(s.options.Context)
+	s.virtualCoordinator.cluster = &virtualCluster{router: router, ctx: ctx, cancel: cancel}
+	return nil
+}
+
+func (v *virtualCoordinator) dispatchCluster(delivery virtualDelivery) error {
+	deadline := time.Now().Add(v.system.options.ClusterOptions.VirtualActors.Timeout)
+	if v.clusterError != nil {
+		return v.clusterError
+	}
+	identity, ok := delivery.recipient.(*virtual.Identity)
+	if !ok || identity == nil || delivery.system || !virtual.ValidDeliveryMessage(delivery.message) {
+		return vivid.ErrorIllegalArgument
+	}
+	key := virtualKey{identity.Kind(), identity.Name()}
+	if _, err := clusterstore.VirtualOwnershipKey(key.kind, key.name); err != nil {
+		return vivid.ErrorIllegalArgument.With(err)
+	}
+	v.mu.Lock()
+	if v.closed {
+		v.mu.Unlock()
+		return vivid.ErrorActorSystemStopped
+	}
+	if delivery.request != nil && delivery.request.IsCompleted() {
+		v.mu.Unlock()
+		return nil
+	}
+	c := v.cluster
+	select {
+	case c.router.slots <- struct{}{}:
+		c.workers.Add(1)
+	default:
+		v.mu.Unlock()
+		return vivid.ErrorVirtualRouteOverloaded
+	}
+	v.mu.Unlock()
+	go func() {
+		defer c.workers.Done()
+		defer func() { <-c.router.slots }()
+		defer func() {
+			if fault := recover(); fault != nil {
+				v.fail(delivery, vivid.ErrorVirtualOutcomeUnknown.With(vivid.ErrorFutureUnexpected.With(fmt.Errorf("virtual routing panic: %v", fault))))
+			}
+		}()
+		ctx, cancel := context.WithDeadline(c.ctx, deadline)
+		defer cancel()
+		if delivery.request != nil {
+			if delivery.request.IsCompleted() {
+				return
+			}
+			// 观察原 Ask 生命周期；已结束的调用不继续解析或等待准入。
+			stop := context.AfterFunc(virtualRequestContext{Context: context.Background(), done: delivery.request.Done()}, cancel)
+			defer stop()
+		}
+		status, err := c.router.routeReserved(ctx, key, delivery.sender, delivery.message)
+		if err == nil && status == virtual.DeliveryAccepted {
+			return // 只收到入队回执；Ask 继续由业务应答完成。
+		}
+		if c.ctx.Err() != nil {
+			err = vivid.ErrorActorSystemStopped.With(err)
+		} else {
+			err = publicVirtualRouteError(status, err)
+		}
+		v.fail(delivery, err)
+	}()
+	return nil
+}
+
+// virtualRequestContext 只暴露内部 Future 的结束信号，不扩张公共 Future 接口。
+type virtualRequestContext struct {
+	context.Context
+	done <-chan struct{}
+}
+
+func (c virtualRequestContext) Done() <-chan struct{} { return c.done }
+func (c virtualRequestContext) Err() error {
+	select {
+	case <-c.done:
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func publicVirtualRouteError(status virtual.DeliveryStatus, err error) error {
+	switch {
+	case errors.Is(err, errVirtualDeliveryUnknown), errors.Is(err, errVirtualActivationUnknown), errors.Is(err, clusterstore.ErrRaftOutcomeUnknown):
+		return vivid.ErrorVirtualOutcomeUnknown.With(err)
+	case errors.Is(err, clusterstore.ErrVirtualOwnershipConflict):
+		return vivid.ErrorVirtualOwnershipConflict.With(err)
+	case errors.Is(err, vivid.ErrorActorSystemStopped), errors.Is(err, vivid.ErrorActorSpawnFailed), errors.Is(err, vivid.ErrorVirtualPendingMessagesFull):
+		return err
+	case errors.Is(err, errVirtualRouterBusy), status == virtual.DeliveryOverloaded:
+		return vivid.ErrorVirtualRouteOverloaded.With(err)
+	default:
+		return vivid.ErrorVirtualRouteUnavailable.With(err)
+	}
+}

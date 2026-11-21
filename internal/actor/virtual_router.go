@@ -77,6 +77,17 @@ func newVirtualRouter(client *virtualOwnershipClient, capacity, concurrency int,
 // route 只确认准入；总预算覆盖解析、按需激活、初次投递和至多一次重定位。
 // 未知回执绝不重发；明确拒绝后须取得新代次或新的 Ready 确认。
 func (r *virtualRouter) route(ctx context.Context, key virtualKey, sender vivid.ActorRef, message vivid.Message) (virtual.DeliveryStatus, error) {
+	select {
+	case r.slots <- struct{}{}:
+		defer func() { <-r.slots }()
+	default:
+		return 0, errVirtualRouterBusy
+	}
+	return r.routeReserved(ctx, key, sender, message)
+}
+
+// routeReserved 使用调用方已预留的并发名额；异步入口必须先预留再启动任务。
+func (r *virtualRouter) routeReserved(ctx context.Context, key virtualKey, sender vivid.ActorRef, message vivid.Message) (virtual.DeliveryStatus, error) {
 	if _, err := clusterstore.VirtualOwnershipKey(key.kind, key.name); err != nil {
 		return 0, err
 	}
@@ -92,12 +103,6 @@ func (r *virtualRouter) route(ctx context.Context, key virtualKey, sender vivid.
 	}
 	if r.ctx.Err() != nil {
 		return 0, vivid.ErrorActorSystemStopped
-	}
-	select {
-	case r.slots <- struct{}{}:
-		defer func() { <-r.slots }()
-	default:
-		return 0, errVirtualRouterBusy
 	}
 	// 即使调用方没有期限，也只有一次有限等待，重定位不重置预算。
 	var cancel context.CancelFunc

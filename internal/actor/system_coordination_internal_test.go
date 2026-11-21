@@ -16,8 +16,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func coordinationTestOptions(path, address string) vivid.ActorSystemCoordinationOptions {
-	return vivid.ActorSystemCoordinationOptions{GroupID: "managed", NodeID: 1, Members: map[uint64]string{1: address}, Path: path, Create: true,
+type coordinationTestConfig struct {
+	GroupID                                     string
+	NodeID                                      uint64
+	Members                                     map[uint64]string
+	Path                                        string
+	Create                                      bool
+	HeartbeatInterval, ElectionMin, ElectionMax time.Duration
+}
+
+func testCoordinationOption(o coordinationTestConfig) vivid.ActorSystemOption {
+	return vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterName(o.GroupID),
+		vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(5*time.Millisecond), vivid.WithActorSystemClusterGracefulShutdownTimeout(300*time.Millisecond), vivid.WithActorSystemClusterCoordinationMembers(o.Members),
+		vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: o.NodeID, Path: o.Path, Create: o.Create,
+			HeartbeatInterval: o.HeartbeatInterval, ElectionMin: o.ElectionMin, ElectionMax: o.ElectionMax}))
+}
+
+func coordinationTestOptions(path, address string) coordinationTestConfig {
+	return coordinationTestConfig{GroupID: "managed", NodeID: 1, Members: map[uint64]string{1: address}, Path: path, Create: true,
 		HeartbeatInterval: 5 * time.Millisecond, ElectionMin: 30 * time.Millisecond, ElectionMax: 60 * time.Millisecond}
 }
 
@@ -32,7 +48,7 @@ func BenchmarkSystem_CoordinationStartStop(b *testing.B) {
 	for b.Loop() {
 		index++
 		options := coordinationTestOptions(filepath.Join(directory, fmt.Sprintf("node-%d.wal", index)), address)
-		s := NewSystem(vivid.WithActorSystemCoordination(options), vivid.WithActorSystemRemoting(address),
+		s := NewSystem(testCoordinationOption(options), vivid.WithActorSystemRemoting(address),
 			vivid.WithActorSystemLogger(&loggerProbe{}))
 		if err := s.Start(); err != nil {
 			b.Fatal(err)
@@ -43,9 +59,9 @@ func BenchmarkSystem_CoordinationStartStop(b *testing.B) {
 	}
 }
 
-func coordinationTestSystem(t testing.TB, options vivid.ActorSystemCoordinationOptions, extra ...vivid.ActorSystemOption) *System {
+func coordinationTestSystem(t testing.TB, options coordinationTestConfig, extra ...vivid.ActorSystemOption) *System {
 	t.Helper()
-	s := NewSystem(append([]vivid.ActorSystemOption{vivid.WithActorSystemCoordination(options),
+	s := NewSystem(append([]vivid.ActorSystemOption{testCoordinationOption(options),
 		vivid.WithActorSystemRemoting(options.Members[options.NodeID]),
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false)))}, extra...)...)
 	t.Cleanup(func() {
@@ -76,7 +92,7 @@ func TestSystem_CoordinationCreateRecoverAndRollback(t *testing.T) {
 	require.ErrorIs(t, err, vivid.ErrorActorSystemNotStarted)
 	require.NoError(t, s.Start(), "本地存储初始化不使用业务默认 Ask 超时")
 	status := waitCoordinationLeader(t, s)
-	require.Equal(t, o.GroupID, status.GroupID)
+	require.Equal(t, o.GroupID, status.ClusterName)
 	require.Equal(t, o.NodeID, status.NodeID)
 	ref, err := s.FindActor(address + ":/@coordination")
 	require.NoError(t, err)
@@ -214,7 +230,9 @@ func TestSystem_CoordinationPublicThreeNodePartitionRecovery(t *testing.T) {
 		}
 	})
 	leader := n.leader(t, 1, 2, 3)
-	n.command(t, leader, clusterstore.Command{Operation: clusterstore.Put, Key: "before", Value: []byte("saved")})
+	savedIndex := n.command(t, leader, clusterstore.Command{Operation: clusterstore.Put, Key: "before", Value: []byte("saved")})
+	// 固定各节点已持久化提交位置，再验证各自的本地恢复，不以刚选出的 Leader 角色代替提交完成。
+	n.committed(t, savedIndex, 1, 2, 3)
 	members := make(map[uint64]string, 3)
 	for id := uint64(1); id <= 3; id++ {
 		require.NoError(t, n.systems[id].Stop(3*time.Second))
@@ -223,7 +241,7 @@ func TestSystem_CoordinationPublicThreeNodePartitionRecovery(t *testing.T) {
 	}
 	// 使用公开配置恢复同一持久化组，固定入口由系统托管，不手动 ActorOf。
 	for id := uint64(1); id <= 3; id++ {
-		o := vivid.ActorSystemCoordinationOptions{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id],
+		o := coordinationTestConfig{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id],
 			HeartbeatInterval: 20 * time.Millisecond, ElectionMin: 200 * time.Millisecond, ElectionMax: 400 * time.Millisecond}
 		s := coordinationTestSystem(t, o, vivid.WithActorSystemRemoting(n.backends[id], members[id]),
 			vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingReconnect(2, 20*time.Millisecond, 40*time.Millisecond, 2, false)))

@@ -1,7 +1,9 @@
 package vivid
 
 import (
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/kercylan98/vivid/internal/utils"
@@ -23,22 +25,37 @@ func NewActorSystemClusterOptions(options ...ActorSystemClusterOption) *ActorSys
 	for _, option := range options {
 		option(opts)
 	}
-	return opts
+	return cloneClusterOptions(opts)
+}
+
+func cloneClusterOptions(options *ActorSystemClusterOptions) *ActorSystemClusterOptions {
+	if options == nil {
+		return nil
+	}
+	copy := *options
+	copy.Seeds = slices.Clone(options.Seeds)
+	copy.CoordinationMembers = maps.Clone(options.CoordinationMembers)
+	copy.Coordination = cloneCoordinationOptions(options.Coordination)
+	copy.VirtualActors = cloneVirtualRoutingOptions(options.VirtualActors)
+	return &copy
 }
 
 type ActorSystemClusterOptions struct {
-	Name                    string        // 逻辑集群名称，必填，区分大小写，最多 128 字节
-	DataCenter              string        // 本实例所属机房，空表示未声明，区分大小写，最多 128 字节
-	Seeds                   []string      // 集群种子节点地址列表
-	Bootstrap               bool          // 配置了种子时仍主动独立启动，默认 false
-	LaunchDelay             time.Duration // 延迟启动时间，避免所有节点同时启动，导致集群瞬间压力过大，通常以随机值设置，默认 50~1000ms
-	GossipInterval          time.Duration // 周期交换视图与本地稳定采样的间隔，默认 200 ms
-	GossipPeersCount        int           // 每轮 Gossip 最多联络的目标地址数量，默认 5
-	MaxConcurrentProbes     int           // 未完成直接往返观察的最大地址数量，默认 5，与每轮发送数量独立
-	GracefulShutdownTimeout time.Duration // 优雅退出超时时间，默认 10 秒
-	JoinTimeout             time.Duration // 每个种子的初始加入总超时，包含有限重发，默认 3 秒
-	ProbeTimeout            time.Duration // Gossip 直接往返的等待预算，默认 3 秒
-	ReachabilityTTL         time.Duration // 可达性观察结果的有效期，默认 10 秒
+	Name                    string                      // 逻辑集群名称，必填，区分大小写，最多 128 字节
+	DataCenter              string                      // 本实例所属机房，空表示未声明，区分大小写，最多 128 字节
+	Seeds                   []string                    // 集群种子节点地址列表
+	Bootstrap               bool                        // 配置了种子时仍主动独立启动，默认 false
+	LaunchDelay             time.Duration               // 延迟启动时间，避免所有节点同时启动，导致集群瞬间压力过大，通常以随机值设置，默认 50~1000ms
+	GossipInterval          time.Duration               // 周期交换视图与本地稳定采样的间隔，默认 200 ms
+	GossipPeersCount        int                         // 每轮 Gossip 最多联络的目标地址数量，默认 5
+	MaxConcurrentProbes     int                         // 未完成直接往返观察的最大地址数量，默认 5，与每轮发送数量独立
+	GracefulShutdownTimeout time.Duration               // 优雅退出超时时间，默认 10 秒
+	JoinTimeout             time.Duration               // 每个种子的初始加入总超时，包含有限重发，默认 3 秒
+	ProbeTimeout            time.Duration               // Gossip 直接往返的等待预算，默认 3 秒
+	ReachabilityTTL         time.Duration               // 可达性观察结果的有效期，默认 10 秒
+	CoordinationMembers     map[uint64]string           // 固定协调投票成员，编号跨重启稳定，不根据成员发现自动扩缩容
+	Coordination            *ClusterCoordinationOptions // 本节点托管协调存储；nil 不参与投票
+	VirtualActors           *VirtualActorRoutingOptions // 启用虚拟 Actor 逻辑路由；nil 仅本地激活
 }
 
 // Validate 校验集群参数，不修改调用方配置，也不解析 DNS。
@@ -59,6 +76,22 @@ func (o *ActorSystemClusterOptions) Validate() error {
 		if _, ok := utils.NormalizeRemoteAddress(seed); !ok {
 			return ErrorIllegalArgument.WithMessage("invalid cluster seed address: " + seed)
 		}
+	}
+	if len(o.CoordinationMembers) > 0 || o.Coordination != nil || o.VirtualActors != nil {
+		if err := validateCoordinationMembers(o.CoordinationMembers); err != nil {
+			return err
+		}
+	}
+	if o.Coordination != nil {
+		if err := o.Coordination.Validate(); err != nil {
+			return err
+		}
+		if _, ok := o.CoordinationMembers[o.Coordination.NodeID]; !ok {
+			return ErrorIllegalArgument.WithMessage("coordination node ID is absent from cluster coordination members")
+		}
+	}
+	if o.VirtualActors != nil {
+		return o.VirtualActors.Validate()
 	}
 	return nil
 }
@@ -134,6 +167,13 @@ func WithActorSystemClusterSeeds(seeds ...string) ActorSystemClusterOption {
 	return func(o *ActorSystemClusterOptions) {
 		o.Seeds = append(o.Seeds, seeds...)
 	}
+}
+
+// WithActorSystemClusterCoordinationMembers 配置本集群的固定投票成员，复制地址表。
+// 业务节点与发送节点使用相同配置，不根据 Gossip 自动扩缩容。
+func WithActorSystemClusterCoordinationMembers(members map[uint64]string) ActorSystemClusterOption {
+	snapshot := maps.Clone(members)
+	return func(o *ActorSystemClusterOptions) { o.CoordinationMembers = maps.Clone(snapshot) }
 }
 
 func WithActorSystemClusterLaunchDelay(delay time.Duration) ActorSystemClusterOption {

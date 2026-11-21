@@ -180,6 +180,15 @@ ActorRef 解析、格式及 Agent 引用。
 | 170002 | **ErrorClusterNotEnabled** | 未启用集群时查询成员或等待就绪 | — |
 | 170003 | **ErrorClusterJoinFailed** | 所有可用种子均未完成有效加入 | — |
 
+### 虚拟 Actor 路由
+
+| 代码 | 变量名 | 说明 | 父类 |
+|------|--------|------|------|
+| 160003 | **ErrorVirtualRouteUnavailable** | 本次无法解析或确认虚拟目标 | — |
+| 160004 | **ErrorVirtualRouteOverloaded** | 发送端在途逻辑投递达到上限 | — |
+| 160005 | **ErrorVirtualOutcomeUnknown** | 激活或投递结果未知，不可据此自动重试 | — |
+| 160006 | **ErrorVirtualOwnershipConflict** | 归属比较失败 | — |
+
 ### 协调节点
 
 托管配置与使用边界见[协调节点](/docs/cluster/coordination)。

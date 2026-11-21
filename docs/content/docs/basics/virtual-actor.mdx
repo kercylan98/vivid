@@ -1,6 +1,6 @@
 ---
 title: 虚拟 Actor
-description: 按逻辑身份激活和空闲钝化本地 Actor
+description: 按逻辑身份激活、钝化和配置跨节点路由
 ---
 
 虚拟 Actor 使用 `(kind, name)` 标识。注册 kind 的 Provider 后，通过 `VirtualRef` 发送消息；同一系统内同一身份的并发首次投递合并为一次激活，不同身份可以并行初始化。
@@ -72,4 +72,43 @@ Ask 超时包含排队和初始化等待，并沿用发起 Actor 的默认超时
 
 ## 使用边界
 
-虚拟 Actor 目前仅在本系统内按需激活。多个系统使用同一逻辑身份时，各自可以创建实例；没有跨节点唯一激活、位置迁移或业务状态持久化保证。启用集群不会改变这一边界。
+未启用跨节点路由时，多个系统使用同一逻辑身份，各自可以创建实例；仅启用成员发现或协调节点不改变本地行为。
+
+## 跨节点路由
+
+在同一套集群配置中启用虚拟 Actor，不创建另一种集群：
+
+```go
+vivid.WithActorSystemClusterOptions(
+    vivid.WithActorSystemClusterName("owners"),
+    vivid.WithActorSystemClusterCoordinationMembers(map[uint64]string{
+        1: "127.0.0.1:9101",
+        2: "127.0.0.1:9102",
+        3: "127.0.0.1:9103",
+    }),
+    vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{
+        FirstCandidates: map[string]string{"counter": "127.0.0.1:9201"},
+    }),
+)
+```
+
+各节点启用 Remoting，使用相同集群名称与协调成员表。业务节点 `9201` 注册 `counter` 的 Provider，发送节点无需注册；参与投票的节点另配置[协调存储](/docs/cluster/coordination)。没有显式 Seeds 时，协调成员同时作为默认发现入口。集群启动成功和 `ClusterReady()` 都不代表多数派授权。
+
+调用仍为 `Tell(VirtualRef(...), message)` 或 `Ask`。启用后，本机和远程逻辑投递都按归属路由；协调失败时不会降级成本地激活。跨节点请求与应答需注册业务类型或配置外部 Codec，完整示例见 `examples/virtual-cluster`：
+
+```sh
+go run ./examples/virtual-cluster -create -path node.wal
+go run ./examples/virtual-cluster -path node.wal
+```
+
+示例在一个进程内运行两个独立系统并通过本机 TCP 通信，单成员协调仅用于演示，没有节点故障容错。
+
+`FirstCandidates` 只在归属不存在时指定 kind 的首次激活入口；已有归属始终联系记录中的所有者。候选可只配在发送节点，未配置候选的 kind 只能访问已有归属。它不做负载均衡或故障切换，不根据成员发现自动换节点。
+
+位置缓存默认最多 4096 项、在途路由默认最多 16 次，通过 `CacheCapacity`、`RoutingConcurrency` 调整；满额立即拒绝，Ask 返回 `ErrorVirtualRouteOverloaded`。`Timeout` 默认 5s，覆盖查询、激活和准入。三个字段为 0 使用默认值，负值无效；缓存命中仍须由接收端复核归属。
+
+Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时，路由阶段仍受 `Timeout` 限制，入队后可以继续等待业务应答。取消或超时不撤回已发出的请求。Tell 不等待路由，失败记录日志，接纳后异步失败同时进入死信。路由独立并行，不保证多次调用的到达顺序；需要业务顺序时通过应答串联或业务序号控制。
+
+无法解析或确认目标返回 `ErrorVirtualRouteUnavailable`，归属比较失败返回 `ErrorVirtualOwnershipConflict`。`ErrorVirtualOutcomeUnknown`、普通 Ask 超时或连接失败均不能证明业务尚未执行，不能直接重试有副作用的消息；业务仍需幂等与去重。
+
+当前支持按需激活、空闲钝化后的新代次及明确拒绝后的有界重定位。旧实例须完成收尾并释放归属，才能重新激活；异常退出留下的归属不会自动接管，同地址重启也不继承旧实例。尚无动态放置、自动故障接管、业务状态恢复或持续失权隔离，不能把归属记录或入队确认当作外部副作用的唯一执行保证。长期保存逻辑引用，物理 `ctx.Ref()` 只代表当前激活。

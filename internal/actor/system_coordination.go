@@ -13,14 +13,14 @@ import (
 )
 
 func (s *System) validateCoordination() error {
-	o := s.options.CoordinationOptions
+	o := s.options.ClusterOptions.Coordination
 	if err := o.Validate(); err != nil {
 		return err
 	}
-	if s.options.RemotingBindAddress == "" || o.Members[o.NodeID] == "" {
+	if s.options.RemotingBindAddress == "" || s.options.ClusterOptions.CoordinationMembers[o.NodeID] == "" {
 		return vivid.ErrorIllegalArgument.WithMessage("coordination requires Remoting")
 	}
-	local, _ := utils.NormalizeRemoteAddress(o.Members[o.NodeID])
+	local, _ := utils.NormalizeRemoteAddress(s.options.ClusterOptions.CoordinationMembers[o.NodeID])
 	if local != s.options.RemotingAdvertiseAddress {
 		return vivid.ErrorIllegalArgument.WithMessage("coordination local member must match Remoting advertise address")
 	}
@@ -29,13 +29,13 @@ func (s *System) validateCoordination() error {
 
 func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 	return chain.ChainFN(func() error {
-		o := s.options.CoordinationOptions
-		if o == nil {
+		if s.options.ClusterOptions == nil || s.options.ClusterOptions.Coordination == nil {
 			return nil
 		}
-		routes := make(map[uint64]vivid.ActorRef, len(o.Members))
-		voters := make([]uint64, 0, len(o.Members))
-		for id, address := range o.Members {
+		o := s.options.ClusterOptions.Coordination
+		routes := make(map[uint64]vivid.ActorRef, len(s.options.ClusterOptions.CoordinationMembers))
+		voters := make([]uint64, 0, len(s.options.ClusterOptions.CoordinationMembers))
+		for id, address := range s.options.ClusterOptions.CoordinationMembers {
 			ref, err := NewRef(address, "/"+coordinationActorName)
 			if err != nil {
 				return vivid.ErrorIllegalArgument.With(err)
@@ -45,7 +45,7 @@ func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 		}
 		slices.Sort(voters)
 		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{
-			Path: o.Path, Config: clusterstore.RaftConfig{GroupID: o.GroupID, NodeID: o.NodeID, Voters: voters},
+			Path: o.Path, Config: clusterstore.RaftConfig{GroupID: s.options.ClusterOptions.Name, NodeID: o.NodeID, Voters: voters},
 			Create: o.Create, Routes: routes, HeartbeatInterval: o.HeartbeatInterval, ElectionMin: o.ElectionMin, ElectionMax: o.ElectionMax,
 		})
 		if err != nil {
@@ -74,7 +74,7 @@ func (s *System) CoordinationStatus(timeout ...time.Duration) vivid.Future[vivid
 		s.statusLock.Unlock()
 		return future.NewFutureFail[vivid.CoordinationStatus](vivid.ErrorActorSystemStopped)
 	}
-	ref, enabled := s.coordinationRef, s.options.CoordinationOptions != nil
+	ref, enabled := s.coordinationRef, s.options.ClusterOptions != nil && s.options.ClusterOptions.Coordination != nil
 	s.statusLock.Unlock()
 	if !enabled {
 		return future.NewFutureFail[vivid.CoordinationStatus](vivid.ErrorCoordinationNotEnabled)

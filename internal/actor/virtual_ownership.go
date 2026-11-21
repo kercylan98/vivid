@@ -106,7 +106,7 @@ type virtualOwnershipState struct {
 	checking   bool
 }
 
-// configureOwnership 只在系统启动前安装内部准入策略，不开放尚未完整的公共集群配置。
+// configureOwnership 只在系统启动前安装准入策略，启动后不替换后端或共识组。
 func (v *virtualCoordinator) configureOwnership(backend virtualOwnershipBackend, timeout time.Duration) error {
 	var group [32]byte
 	var owner clusterstore.VirtualOwner

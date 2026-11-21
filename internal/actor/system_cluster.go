@@ -1,12 +1,33 @@
 package actor
 
 import (
+	"slices"
 	"time"
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/future"
 	"github.com/kercylan98/vivid/internal/gossip"
+	"github.com/kercylan98/vivid/internal/utils"
 )
+
+// prepareClusterSeeds 将固定协调成员同时作为默认发现入口，不从发现视图反推投票资格。
+func (s *System) prepareClusterSeeds() {
+	o := s.options.ClusterOptions
+	if o == nil || len(o.Seeds) > 0 {
+		return
+	}
+	addresses := make(map[string]bool, len(o.CoordinationMembers))
+	for _, member := range o.CoordinationMembers {
+		address, ok := utils.NormalizeRemoteAddress(member)
+		if ok && address != s.options.RemotingAdvertiseAddress {
+			addresses[address] = true
+		}
+	}
+	for address := range addresses {
+		o.Seeds = append(o.Seeds, address)
+	}
+	slices.Sort(o.Seeds)
+}
 
 func (s *System) ClusterReady(timeout ...time.Duration) vivid.Future[vivid.ClusterJoinResult] {
 	s.statusLock.Lock()

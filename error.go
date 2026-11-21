@@ -75,6 +75,10 @@ var (
 	ErrorVirtualActorProviderNotFound = RegisterError(160000, "virtual actor provider not found", ErrorNotFound) // 虚拟 Actor 种类未找到
 	ErrorVirtualRecipientException    = RegisterError(160001, "virtual recipient exception", ErrorException)     // 虚拟 Actor 接收者异常，该错误通常是框架内部逻辑错误，正常不应该产生
 	ErrorVirtualPendingMessagesFull   = RegisterError(160002, "virtual pending messages full")                   // 等待虚拟 Actor 激活或钝化的消息已满
+	ErrorVirtualRouteUnavailable      = RegisterError(160003, "virtual route unavailable")                       // 本次无法解析或确认虚拟目标
+	ErrorVirtualRouteOverloaded       = RegisterError(160004, "virtual route concurrency limit exceeded")        // 发送端逻辑投递已满
+	ErrorVirtualOutcomeUnknown        = RegisterError(160005, "virtual operation outcome unknown")               // 激活或投递结果未知，不能自动重试
+	ErrorVirtualOwnershipConflict     = RegisterError(160006, "virtual ownership conflict")                      // 归属比较失败
 )
 
 // Gossip 相关错误。

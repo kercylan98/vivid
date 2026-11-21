@@ -66,8 +66,9 @@ type ActorSystem interface {
 	// 创建子 Actor 时应在所属 Actor 的消息处理流程内调用 ActorContext.ActorOf。
 	ActorOf(actor Actor, options ...ActorOption) (ActorRef, error)
 
-	// VirtualRef 创建以 (kind, name) 标识的本地虚拟 Actor 引用，首次投递时按需激活。
-	// 空闲钝化后再次投递会创建新实例；不提供跨节点唯一激活或业务状态持久化。
+	// VirtualRef 创建以 (kind, name) 标识的逻辑引用，首次投递时按需激活。
+	// 默认仅本地；通过 WithActorSystemClusterVirtualActors 启用后 Tell/Ask 按集群归属路由。
+	// 引用不绑定位置，不提供自动故障接管、业务状态恢复或持续唯一执行。
 	VirtualRef(kind string, name string) ActorRef
 
 	// Probe 查询指定 Actor 的框架可用状态；重启初始化中或重启失败的 Actor 不可用。
@@ -132,7 +133,7 @@ func NewActorSystemOptions(options ...ActorSystemOption) *ActorSystemOptions {
 	for _, option := range options {
 		option(opts)
 	}
-	opts.CoordinationOptions = cloneCoordinationOptions(opts.CoordinationOptions)
+	opts.ClusterOptions = cloneClusterOptions(opts.ClusterOptions)
 
 	return opts
 }
@@ -197,9 +198,6 @@ type ActorSystemOptions struct {
 
 	// ClusterOptions 指定 ActorSystem 的集群选项。
 	ClusterOptions *ActorSystemClusterOptions
-
-	// CoordinationOptions 配置独立于 Gossip 的固定成员协调节点，nil 不启用。
-	CoordinationOptions *ActorSystemCoordinationOptions
 }
 
 // SystemBasicState 当前 ActorSystem 的基本状态，供控制台等展示；不含集群名称（仅集群有集群名）。

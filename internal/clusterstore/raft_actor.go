@@ -184,7 +184,7 @@ func (a *RaftActor) OnReceive(ctx vivid.ActorContext) {
 		if status.Err != nil {
 			ctx.Reply(vivid.ErrorCoordinationUnavailable.With(status.Err))
 		} else {
-			ctx.Reply(vivid.CoordinationStatus{GroupID: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied})
+			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied})
 		}
 	case RaftRuntimeExecute:
 		a.execute(ctx, message, time.Now())

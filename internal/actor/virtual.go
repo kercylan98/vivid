@@ -59,6 +59,8 @@ type virtualCoordinator struct {
 	pending      int
 	closed       bool
 	gate         *virtualOwnershipGate
+	cluster      *virtualCluster // 显式配置时使用的发送端，与本地归属准入共用生命周期
+	clusterError error           // 构造期配置错误，由 Start 返回
 	retiring     []*virtualActivation
 	checking     []*virtualRouteBatch
 	ingress      virtualIngressMailbox
@@ -84,6 +86,9 @@ func newVirtualCoordinator(system *System) *virtualCoordinator {
 func (s *System) dispatchVirtual(system bool, sender, recipient vivid.ActorRef, message vivid.Message, request *future.Future[vivid.Message]) error {
 	if s.virtualCoordinator == nil {
 		return vivid.ErrorVirtualActorProviderNotFound
+	}
+	if s.options.ClusterOptions != nil && s.options.ClusterOptions.VirtualActors != nil {
+		return s.virtualCoordinator.dispatchCluster(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request})
 	}
 	return s.virtualCoordinator.dispatch(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request})
 }
@@ -321,6 +326,9 @@ func (v *virtualCoordinator) close() {
 	v.startLocked()
 	v.finishOwnershipLocked()
 	v.mu.Unlock()
+	if v.cluster != nil {
+		v.cluster.cancel()
+	}
 	if v.gate != nil {
 		v.gate.cancel()
 	}
