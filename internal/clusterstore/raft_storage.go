@@ -26,6 +26,7 @@ var (
 	ErrRaftCapacity      = errors.New("raft storage capacity exceeded")
 	ErrRaftEntryMissing  = errors.New("raft entry is unavailable")
 	ErrRaftCompacted     = errors.New("raft entry has been compacted")
+	ErrRaftStorageBusy   = errors.New("raft storage has a pending save")
 )
 
 // RaftConfig 固定投票成员与稳定身份，不保存通信地址，也不复用 Gossip 的启动实例 ID。
@@ -69,6 +70,7 @@ type RaftStorage struct {
 	snapshot [32]byte
 	config   RaftConfig
 	state    raftPersistentState
+	pending  *raftStorageSave
 }
 
 type raftPersistentState struct {
@@ -178,7 +180,7 @@ func (s *RaftStorage) Configuration() RaftConfig {
 	return config
 }
 
-// State 只返回已完成本地刷盘的状态，I/O 失败后必须关闭并重新恢复。
+// State 只返回已确认本地刷盘成功并发布的状态，I/O 失败后必须关闭并重新恢复。
 func (s *RaftStorage) State() (RaftHardState, error) {
 	if err := s.available(); err != nil {
 		return RaftHardState{}, err
@@ -245,24 +247,23 @@ func (s *RaftStorage) Entry(index uint64) (RaftEntry, error) {
 // Save 校验并预留内存后刷盘，成功后才发布状态；调用期间输入不得修改。
 // 写入错误的批次可能在恢复后存在，错误后不得依据旧状态继续参与投票或确认复制。
 func (s *RaftStorage) Save(update RaftUpdate) error {
-	if err := s.available(); err != nil {
+	write, err := s.prepareSave(update)
+	if err != nil || write == nil {
 		return err
 	}
-	change, err := s.prepare(update)
-	if err != nil {
-		return err
-	}
-	if len(change.entries) == 0 && change.prefix == len(s.state.entries) && change.hard == s.state.hard {
-		return nil
-	}
-	if _, err = s.journal.Append(encodeRaftUpdate(update)); err != nil {
-		return err
-	}
-	s.state.install(change)
-	return nil
+	write.persist()
+	return s.advanceSave(write)
 }
 
 func (s *RaftStorage) Close() error {
+	if write := s.pending; write != nil {
+		// 未开始的准备可撤销；已经开始的 I/O 必须真正结束后才能释放文件锁。
+		if !write.phase.CompareAndSwap(raftSavePrepared, raftSaveReleased) && !write.phase.CompareAndSwap(raftSaveCompleted, raftSaveReleased) {
+			return ErrRaftStorageBusy
+		}
+		s.pending = nil
+		write.release()
+	}
 	var err error
 	if s.journal != nil {
 		err = s.journal.Close()
@@ -285,8 +286,19 @@ func (s *RaftStorage) available() error {
 	if s.journal == nil || s.journal.file == nil {
 		return ErrJournalClosed
 	}
-	if s.journal.failed {
+	// 在途 I/O 独占 Journal；其失败状态须等完成交接后才读取。
+	if s.pending == nil && s.journal.failed {
 		return ErrJournalFailed
+	}
+	return nil
+}
+
+func (s *RaftStorage) writable() error {
+	if err := s.available(); err != nil {
+		return err
+	}
+	if s.pending != nil {
+		return ErrRaftStorageBusy
 	}
 	return nil
 }

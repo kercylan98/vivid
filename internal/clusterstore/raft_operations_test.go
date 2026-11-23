@@ -323,3 +323,26 @@ func TestRaftOperations_Failure(t *testing.T) {
 		})
 	}
 }
+
+func TestRaftOperations_StorageSaveInterrupted(t *testing.T) {
+	for _, mode := range []string{"panic", "goexit"} {
+		t.Run(mode, func(t *testing.T) {
+			driver, ctx, gate, path := newOperationDriver(t)
+			storage := driver.storage
+			storage.journal.file = interruptedSaveFile{journalFile: gate.journalFile, mode: mode}
+			ctx.message = RaftRuntimeExecute{Command: Command{Operation: Put, Key: "unknown"}}
+			driver.OnReceive(ctx)
+			receiveOperation(t, driver, ctx)
+			result := operationReply(t, ctx).(RaftRuntimeExecution)
+			require.ErrorIs(t, result.Err, ErrRaftOutcomeUnknown)
+			require.Error(t, driver.operations.status.Err)
+			require.Nil(t, driver.node)
+			require.Nil(t, storage.pending, "异常执行退出后也须完成存储所有权交接")
+			require.Empty(t, ctx.system.box.replies)
+			recovered, err := OpenRaftStorage(path, driver.opts.Config)
+			require.NoError(t, err, "后台退出不遗留节点目录锁")
+			require.EqualValues(t, 2, recovered.state.hard.Commit, "未确认的完整合并批次可在恢复时存在")
+			require.NoError(t, recovered.Close())
+		})
+	}
+}

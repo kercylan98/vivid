@@ -75,7 +75,7 @@ func (s *RaftStorage) Compact(data []byte) error {
 
 // compact 的阶段通知仅用于固定崩溃窗口测试，不进入普通写入路径。
 func (s *RaftStorage) compact(data []byte, stage func(string) error) error {
-	if err := s.available(); err != nil {
+	if err := s.writable(); err != nil {
 		return err
 	}
 	store, err := Restore(data)
@@ -101,7 +101,7 @@ func (s *RaftStorage) InstallSnapshot(snapshot RaftSnapshot) error {
 }
 
 func (s *RaftStorage) installSnapshot(snapshot RaftSnapshot, stage func(string) error) error {
-	if err := s.available(); err != nil {
+	if err := s.writable(); err != nil {
 		return err
 	}
 	hard, suffix, err := s.prepareSnapshot(snapshot)
@@ -338,7 +338,7 @@ func readRaftSnapshotFile(path string) ([]byte, error) {
 // 完成入口切换后才能调用；删除失败可以重试，不导致持久状态回退。
 // 调用方须为节点提供独占目录，不得通过符号链接或硬链接建立第二个 WAL 入口。
 func (s *RaftStorage) Reclaim() error {
-	if err := s.available(); err != nil {
+	if err := s.writable(); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(filepath.Dir(s.path))
