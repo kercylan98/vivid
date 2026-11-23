@@ -52,6 +52,21 @@ func main() {
 
 业务 Actor 的生命周期钩子、Become 和 Stash 保持普通 Actor 语义。物理名称及重启 Provider 由框架管理；重启再次使用原来的 `(kind, name)` 调用虚拟 Provider。
 
+## 激活身份与业务写入隔离
+
+在 `OnLaunch`、业务处理或收尾中调用 `ctx.VirtualActivation()`，取得当前激活的值副本：
+
+```go
+activation, ok := ctx.VirtualActivation()
+if ok {
+    fmt.Println(activation.Kind, activation.Name, activation.ClusterName, activation.Generation)
+}
+```
+
+普通 Actor 及其普通子级返回 `false`。本地虚拟 Actor 的 `ClusterName` 为空、`Generation` 为 0，不能用于跨节点隔离；启用集群路由后，代次来自已提交归属。原地重启保留代次，释放归属后重新激活取得更大代次。值副本可以传给异步任务，无需保存或跨线程使用 `ActorContext`。
+
+需要阻止旧实例延迟写入时，业务存储须按集群、kind、name，在同一原子操作中比较代次并更新数据；新代次登记后拒绝较小代次。同代次仍需业务幂等与去重。仅在业务代码中先检查再写入无法隔离并发旧写；框架不代做存储校验，代次也不表示当前仍有归属或租约。代次只能在同一未回退的协调存储历史内比较，删除重建协调存储后不能直接沿用原有隔离记录。
+
 ## 容量与超时
 
 通过系统选项调整默认行为：

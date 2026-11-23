@@ -12,18 +12,19 @@ import (
 )
 
 type counterMessage struct {
-	Delta int
-	Total int
+	Delta      int
+	Total      int
+	Generation uint64
 }
 
 func (*counterMessage) Encode(w *vivid.Writer, message any) error {
 	m := message.(*counterMessage)
-	return w.Write(m.Delta, m.Total).Err()
+	return w.Write(m.Delta, m.Total, m.Generation).Err()
 }
 
 func (*counterMessage) Decode(r *vivid.Reader, message any) error {
 	m := message.(*counterMessage)
-	return r.Read(&m.Delta, &m.Total)
+	return r.Read(&m.Delta, &m.Total, &m.Generation)
 }
 
 func main() {
@@ -52,7 +53,8 @@ func run() (err error) {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				if message, ok := ctx.Message().(*counterMessage); ok {
 					total += message.Delta
-					ctx.Reply(&counterMessage{Total: total})
+					activation, _ := ctx.VirtualActivation()
+					ctx.Reply(&counterMessage{Total: total, Generation: activation.Generation})
 				}
 			})
 		})))
@@ -90,6 +92,7 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("counter/one: %d\n", result.(*counterMessage).Total)
+	reply := result.(*counterMessage)
+	fmt.Printf("counter/one: %d (generation=%d)\n", reply.Total, reply.Generation)
 	return nil
 }

@@ -208,6 +208,9 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 		)
 		initializer.mailboxFactory = func(ctx *Context) vivid.Mailbox {
 			m := &virtualMailbox{coordinator: v, entry: entry, ctx: ctx, lastActivity: time.Now()}
+			if entry.ownership != nil {
+				m.generation = entry.ownership.value.Generation
+			}
 			m.Mailbox = mailbox.NewUnboundedMailbox(256, m)
 			v.mu.Lock()
 			entry.mailbox = m
@@ -349,12 +352,25 @@ type virtualMailbox struct {
 	coordinator  *virtualCoordinator
 	entry        *virtualActivation
 	ctx          *Context
+	generation   uint64 // 构造期固定，释放或复用激活登记不得改变已发布的代次
 	pending      int
 	lastActivity time.Time
 	closing      bool
 	released     bool
 	timer        *scheduler.Timer
 	check        *virtualIdleCheck
+}
+
+func (c *Context) VirtualActivation() (vivid.VirtualActorActivation, bool) {
+	m, ok := c.mailbox.(*virtualMailbox)
+	if !ok {
+		return vivid.VirtualActorActivation{}, false
+	}
+	activation := vivid.VirtualActorActivation{Kind: m.entry.key.kind, Name: m.entry.key.name, Generation: m.generation}
+	if m.generation != 0 && c.system.options.ClusterOptions != nil {
+		activation.ClusterName = c.system.options.ClusterOptions.Name
+	}
+	return activation, true
 }
 
 func (m *virtualMailbox) deliverLocked(delivery virtualDelivery) {

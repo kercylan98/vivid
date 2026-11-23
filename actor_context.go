@@ -38,6 +38,11 @@ type ActorContext interface {
 	//   - 可通过该实例访问 Actor 系统级别配置（如全局默认 ask 超时）、顶级 Actor 资源、注册服务等功能。
 	System() ActorSystem
 
+	// VirtualActivation 返回当前虚拟激活的值副本；普通 Actor（含虚拟 Actor 的普通子级）返回 false。
+	// 可在 OnLaunch、业务处理和收尾中读取；原地重启保留代次，释放归属后重新激活取得更大代次。
+	// 非零代次须由业务存储原子比较并更新，才可拒绝旧代次写入；不能作为健康、租约或幂等保证。
+	VirtualActivation() (VirtualActorActivation, bool)
+
 	// EventStream 方法用于获取当前 ActorContext 关联的事件流（EventStream）实例。
 	//
 	// 功能与用途说明：
