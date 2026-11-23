@@ -16,24 +16,26 @@ func (a *RaftActor) prepareWireOperation(operation *raftOperation) bool {
 		return false
 	}
 	packet, err := DecodeRaftPacket(message.Data)
-	if err != nil || packet.Type != RaftVoteRequest && packet.Type != RaftAppendRequest && packet.Type != RaftAppendResponse {
+	if err != nil {
 		return false
 	}
 	if !a.sender(&operation.context, packet.From) || !a.node.validMessage(packet) {
 		return true
 	}
-	if packet.Type == RaftAppendResponse && (packet.Term != a.node.hard.Term || a.node.termHint > a.node.hard.Term) {
-		return false // 新任期应答仍沿用通用任期转换，不能在此绕过持久化。
-	}
 	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
-	if packet.Type == RaftAppendResponse {
+	switch {
+	case raftResponseType(packet.Type) && max(packet.Term, a.node.termHint) > a.node.hard.Term:
+		operation.term, err = a.node.prepareTermResponse(packet)
+	case packet.Type == RaftVoteRequest || packet.Type == RaftAppendRequest:
+		operation.incoming, err = a.node.prepareIncoming(packet)
+	case packet.Type == RaftAppendResponse && packet.Term == a.node.hard.Term:
 		var out []RaftMessage
 		operation.commit, out, err = a.node.prepareCommit(packet)
 		if err == nil {
 			a.messages(&operation.context, out)
 		}
-	} else {
-		operation.incoming, err = a.node.prepareIncoming(packet)
+	default:
+		return false
 	}
 	if operation.persistence() == nil {
 		a.finishReceive(&operation.context, beforeTerm, beforeRole, false, time.Now())
@@ -58,8 +60,15 @@ func (a *RaftActor) finishCommitOperation(operation *raftOperation) {
 
 func (a *RaftActor) finishIncomingOperation(operation *raftOperation) {
 	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
-	out, err := a.node.advanceIncoming(operation.incoming)
-	activity := err == nil && len(out) == 1 && operation.incoming.activity
+	var out []RaftMessage
+	var err error
+	activity := false
+	if operation.term != nil {
+		err = a.node.advancePersistence(operation.term)
+	} else {
+		out, err = a.node.advanceIncoming(operation.incoming)
+		activity = err == nil && len(out) == 1 && operation.incoming.activity
+	}
 	if err == nil {
 		a.messages(&operation.context, out)
 	}
@@ -79,7 +88,7 @@ func (operation *raftOperation) persistence() *raftPersistence {
 	if operation.commit != nil {
 		return &operation.commit.raftPersistence
 	}
-	return nil
+	return operation.term
 }
 
 func (a *RaftActor) duringPersistence(ctx vivid.ActorContext, message vivid.Message) bool {

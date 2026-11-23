@@ -68,6 +68,7 @@ type raftOperation struct {
 	proposal *raftProposal
 	incoming *raftIncoming
 	commit   *raftCommit
+	term     *raftPersistence
 	timeout  time.Duration
 	control  bool
 }
@@ -361,7 +362,7 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 	if operation.proposal != nil && operation.err == nil {
 		a.finishProposalOperation(operation)
 	}
-	if operation.incoming != nil && operation.err == nil {
+	if (operation.incoming != nil || operation.term != nil) && operation.err == nil {
 		a.finishIncomingOperation(operation)
 	}
 	if operation.commit != nil && operation.err == nil {

@@ -23,6 +23,8 @@ description: 协调存储、Actor 消息与虚拟 Actor 冷激活的测量范围
 
 `BenchmarkRaftIncoming` 的三项包含入站请求校验、状态准备、本地 WAL 与完成接纳。`BenchmarkRaftMajorityCommit` 包含本地提案追加、匹配批次确认和提交刷盘；确认由基准驱动，**不包含远端 WAL、Actor、网络或状态机应用**。它们不能表示真实多节点多数派写入延迟。
 
+`BenchmarkRaftResponseTerm` 测量收到更高任期复制响应后的校验、任期准备、本地 WAL 与状态发布，不计入复制进度或业务提交。
+
 <BenchmarkResults group="coordination" />
 
 提交项包含两次本地 Sync，存储耗时受设备与运行环境影响。[协调节点](/docs/cluster/coordination#持久化与超时)说明持久化、诊断与请求等待的使用边界。
@@ -50,7 +52,7 @@ description: 协调存储、Actor 消息与虚拟 Actor 冷激活的测量范围
 从仓库根目录执行。PowerShell 中含点号的参数应整体引用；保持消息、次数和计时范围一致，正式采样期间避免同时运行构建、回归测试或剖析。
 
 ```powershell
-go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit)$' -benchmem '-benchtime=100x' '-count=3'
+go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit|BenchmarkRaftResponseTerm)$' -benchmem '-benchtime=100x' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkSystem_RaftExecute|BenchmarkVirtualPlacementTCP)$' -benchmem '-benchtime=300x' '-count=3'
 
