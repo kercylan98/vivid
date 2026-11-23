@@ -116,7 +116,7 @@ func (n *raftRuntimeNetwork) forward(front net.Conn, backend string, id uint64) 
 	<-done
 }
 
-func newRaftRuntimeNetwork(t *testing.T, isolated bool, prepare func(uint64, string)) *raftRuntimeNetwork {
+func newRaftRuntimeNetwork(t *testing.T, isolated bool, prepare func(uint64, string), options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
 	t.Helper()
 	n := &raftRuntimeNetwork{addresses: make(map[string]uint64), isolated: make(map[uint64]bool), links: make(map[*raftRuntimeLink]bool), systems: make(map[uint64]*System), refs: make(map[uint64]vivid.ActorRef), paths: make(map[uint64]string), backends: make(map[uint64]string), budgets: make(map[uint64]*clusterstore.SnapshotTransferBudget)}
 	for id := uint64(1); id <= 3; id++ {
@@ -158,18 +158,18 @@ func newRaftRuntimeNetwork(t *testing.T, isolated bool, prepare func(uint64, str
 		go n.proxy(listener, n.backends[id], id)
 	}
 	for id := uint64(1); id <= 3; id++ {
-		n.start(t, id, prepare == nil)
+		n.start(t, id, prepare == nil, options...)
 	}
 	return n
 }
 
-func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool) {
+func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool, options ...vivid.ActorSystemOption) {
 	t.Helper()
-	system := NewSystem(
+	system := NewSystem(append([]vivid.ActorSystemOption{
 		vivid.WithActorSystemRemoting(n.backends[id], n.refs[id].GetAddress()),
 		vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingReconnect(2, 20*time.Millisecond, 40*time.Millisecond, 2, false)),
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false))),
-	)
+	}, options...)...)
 	require.NoError(t, system.Start())
 	n.systems[id] = system
 	budget, err := clusterstore.NewSnapshotTransferBudget(clusterstore.SnapshotTransferLimits{})

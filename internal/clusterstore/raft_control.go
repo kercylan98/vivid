@@ -91,6 +91,7 @@ const (
 	controlReadTimeout
 	controlStateCapacity
 	controlLogCapacity
+	controlExecutionTimeout
 )
 
 func controlError(err error) raftControlError {
@@ -107,6 +108,8 @@ func controlError(err error) raftControlError {
 		return controlExecutionCapacity
 	case errors.Is(err, ErrRaftReadCapacity):
 		return controlReadCapacity
+	case errors.Is(err, ErrRaftExecutionTimeout):
+		return controlExecutionTimeout
 	case errors.Is(err, ErrRaftReadTimeout):
 		return controlReadTimeout
 	case errors.Is(err, ErrCapacity):
@@ -142,6 +145,8 @@ func (e raftControlError) err() error {
 		return ErrCapacity
 	case controlLogCapacity:
 		return ErrRaftCapacity
+	case controlExecutionTimeout:
+		return ErrRaftExecutionTimeout
 	default:
 		return ErrRaftNodeFailed
 	}
@@ -178,7 +183,7 @@ func (m *RaftControlResponse) Record() RaftRuntimeRecord {
 }
 
 func (m *RaftControlResponse) valid() bool {
-	if m.Group == [sha256.Size]byte{} || m.Node == 0 || m.Operation < RaftControlLocate || m.Operation > RaftControlGet || m.Role > RaftLeader || m.code > controlLogCapacity || len(m.Value) > maxValueBytes {
+	if m.Group == [sha256.Size]byte{} || m.Node == 0 || m.Operation < RaftControlLocate || m.Operation > RaftControlGet || m.Role > RaftLeader || m.code > controlExecutionTimeout || len(m.Value) > maxValueBytes {
 		return false
 	}
 	if m.code != controlOK {
@@ -228,7 +233,7 @@ func (a *RaftActor) controlResponse(operation RaftControlOperation) *RaftControl
 	return m
 }
 
-func (a *RaftActor) control(ctx vivid.ActorContext, m *RaftControlRequest, now time.Time) {
+func (a *RaftActor) control(ctx raftRuntimeContext, m *RaftControlRequest, now time.Time) {
 	response := a.controlResponse(m.Operation)
 	if !m.valid() || m.Group != response.Group || m.Node != response.Node {
 		response.code = controlInvalid
@@ -250,7 +255,7 @@ func (a *RaftActor) control(ctx vivid.ActorContext, m *RaftControlRequest, now t
 	}
 }
 
-func (a *RaftActor) replyExecution(ctx vivid.ActorContext, sender vivid.ActorRef, result RaftRuntimeExecution, control bool) {
+func (a *RaftActor) replyExecution(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeExecution, control bool) {
 	if !control {
 		ctx.Tell(sender, result)
 		return
@@ -261,7 +266,7 @@ func (a *RaftActor) replyExecution(ctx vivid.ActorContext, sender vivid.ActorRef
 	ctx.Tell(sender, m)
 }
 
-func (a *RaftActor) replyRead(ctx vivid.ActorContext, sender vivid.ActorRef, result RaftRuntimeRecord, control bool) {
+func (a *RaftActor) replyRead(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeRecord, control bool) {
 	if !control {
 		ctx.Tell(sender, result)
 		return

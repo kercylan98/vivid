@@ -51,6 +51,9 @@ type RaftRuntimeStatus struct {
 	PendingBytes      uint64
 	PendingExecutions int
 	PendingReads      int
+	Busy              bool // 共识操作尚未交接，其他状态取自最近完成的操作
+	QueuedOperations  int
+	QueuedBytes       uint64 // 包含在途请求负载，不含邮箱与出站协议
 	Err               error
 }
 
@@ -92,9 +95,10 @@ type raftWriteDone struct {
 	write    *raftWrite
 }
 
-// RaftActor 用所属邮箱串行驱动固定成员共识，复用系统 Scheduler 和 Remoting。
+// RaftActor 在有界后台操作中串行驱动固定成员共识，所属邮箱负责准入与状态查询。
 // 串行应用已提交协调命令，不将 Leader 状态当作多数派租约；错误通过状态查询暴露。
 type RaftActor struct {
+	operations        *raftActorOperations // 仅由所属邮箱访问，与后台共识状态分开
 	opts              RaftActorOptions
 	storage           *RaftStorage
 	node              *RaftNode
@@ -162,35 +166,18 @@ func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
 	return &RaftActor{opts: options, status: RaftStatus{ID: config.NodeID}}, nil
 }
 
-func (a *RaftActor) OnReceive(ctx vivid.ActorContext) {
+func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitted time.Time) {
 	defer func() {
 		a.apply(ctx)
 		a.checkExecutions(ctx)
 		a.checkReads(ctx)
 	}()
-	switch message := ctx.Message().(type) {
-	case *vivid.OnLaunch:
-		a.start(ctx)
-	case *vivid.OnKill:
-		a.close()
-	case *vivid.OnKilled:
-		if message.Ref.Equals(ctx.Ref()) {
-			a.close()
-		}
-	case RaftRuntimeStatusRequest:
-		ctx.Reply(a.runtimeStatus())
-	case CoordinationStatusRequest:
-		status := a.runtimeStatus()
-		if status.Err != nil {
-			ctx.Reply(vivid.ErrorCoordinationUnavailable.With(status.Err))
-		} else {
-			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied})
-		}
+	switch message := value.(type) {
 	case RaftRuntimeExecute:
-		a.execute(ctx, message, time.Now())
+		a.execute(ctx, message, admitted)
 	case *RaftControlRequest:
 		if message != nil {
-			a.control(ctx, message, time.Now())
+			a.control(ctx, message, admitted)
 		}
 	case RaftRuntimeCompact:
 		err := a.available()
@@ -205,7 +192,7 @@ func (a *RaftActor) OnReceive(ctx vivid.ActorContext) {
 	case RaftRuntimeLocalLog:
 		a.read(ctx, message.After)
 	case RaftRuntimeGet:
-		a.get(ctx, message, time.Now())
+		a.get(ctx, message, admitted)
 	case RaftRuntimeLocalGet:
 		result := RaftRuntimeRecord{Index: a.applied, Err: a.available()}
 		if result.Err == nil {
@@ -246,7 +233,7 @@ func (a *RaftActor) runtimeStatus() RaftRuntimeStatus {
 	return RaftRuntimeStatus{RaftStatus: a.status, Applied: a.applied, PendingBytes: a.pendingBytes, PendingExecutions: len(a.executions), PendingReads: len(a.reads), Err: a.err}
 }
 
-func (a *RaftActor) start(ctx vivid.ActorContext) {
+func (a *RaftActor) start(ctx raftRuntimeContext) {
 	if a.lifetime != nil && !a.lifetime.closed.Load() {
 		return
 	}
@@ -297,7 +284,7 @@ func (a *RaftActor) resetElection(now time.Time) {
 	a.electionDeadline = now.Add(a.opts.ElectionMin + time.Duration(rand.Int64N(int64(a.opts.ElectionMax-a.opts.ElectionMin))))
 }
 
-func (a *RaftActor) schedule(ctx vivid.ActorContext) {
+func (a *RaftActor) schedule(ctx raftRuntimeContext) {
 	if a.available() != nil {
 		return
 	}
@@ -309,7 +296,7 @@ func (a *RaftActor) schedule(ctx vivid.ActorContext) {
 	a.timer = timer
 }
 
-func (a *RaftActor) tick(ctx vivid.ActorContext, now time.Time) {
+func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 	if err := a.transfer.Expire(now); err != nil {
 		a.fail(err)
 		return
@@ -356,7 +343,7 @@ func (a *RaftActor) tick(ctx vivid.ActorContext, now time.Time) {
 	}
 }
 
-func (a *RaftActor) receive(ctx vivid.ActorContext, data []byte, now time.Time) {
+func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) {
 	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
 	activity := false
 	if len(data) >= 8 && string(data[:8]) == snapshotPacketMagic {
@@ -405,18 +392,18 @@ func (a *RaftActor) receive(ctx vivid.ActorContext, data []byte, now time.Time) 
 	}
 }
 
-func (a *RaftActor) sender(ctx vivid.ActorContext, id uint64) bool {
+func (a *RaftActor) sender(ctx raftRuntimeContext, id uint64) bool {
 	ref := a.opts.Routes[id]
 	return id != a.opts.Config.NodeID && ref != nil && ctx.Sender() != nil && ref.Equals(ctx.Sender())
 }
 
-func (a *RaftActor) messages(ctx vivid.ActorContext, messages []RaftMessage) {
+func (a *RaftActor) messages(ctx raftRuntimeContext, messages []RaftMessage) {
 	for _, message := range messages {
 		a.message(ctx, message, false)
 	}
 }
 
-func (a *RaftActor) message(ctx vivid.ActorContext, message RaftMessage, keepalive bool) {
+func (a *RaftActor) message(ctx raftRuntimeContext, message RaftMessage, keepalive bool) {
 	read := message.Type == RaftReadRequest || message.Type == RaftReadResponse
 	pending := a.pending
 	if read {
@@ -441,7 +428,7 @@ func (a *RaftActor) message(ctx vivid.ActorContext, message RaftMessage, keepali
 	a.send(ctx, &raftWrite{peer: message.To, size: uint64(size), keepalive: keepalive, read: read}, data, nil)
 }
 
-func (a *RaftActor) frame(ctx vivid.ActorContext, peer uint64, frame *SnapshotFrame) {
+func (a *RaftActor) frame(ctx raftRuntimeContext, peer uint64, frame *SnapshotFrame) {
 	if a.available() != nil || a.pending[peer] != nil || uint64(len(frame.Bytes)) > a.opts.MaxPendingBytes-a.pendingBytes {
 		frame.Release()
 		return
@@ -455,7 +442,7 @@ func (a *RaftActor) frame(ctx vivid.ActorContext, peer uint64, frame *SnapshotFr
 	a.send(ctx, &raftWrite{peer: peer, size: uint64(len(frame.Bytes)), snapshot: packet.ID, offset: packet.Offset}, frame.Bytes, frame)
 }
 
-func (a *RaftActor) send(ctx vivid.ActorContext, write *raftWrite, data []byte, frame *SnapshotFrame) {
+func (a *RaftActor) send(ctx raftRuntimeContext, write *raftWrite, data []byte, frame *SnapshotFrame) {
 	if write.read {
 		a.readPending[write.peer] = write
 	} else {
@@ -472,7 +459,7 @@ func (a *RaftActor) send(ctx vivid.ActorContext, write *raftWrite, data []byte, 
 	}))
 }
 
-func (a *RaftActor) written(ctx vivid.ActorContext, message raftWriteDone) {
+func (a *RaftActor) written(ctx raftRuntimeContext, message raftWriteDone) {
 	pending := a.pending
 	if message.write.read {
 		pending = a.readPending
@@ -499,7 +486,7 @@ func (a *RaftActor) written(ctx vivid.ActorContext, message raftWriteDone) {
 	}
 }
 
-func (a *RaftActor) read(ctx vivid.ActorContext, after uint64) {
+func (a *RaftActor) read(ctx raftRuntimeContext, after uint64) {
 	result := RaftRuntimeLog{Err: a.available()}
 	if result.Err == nil {
 		base, _, err := a.storage.LogBase()
@@ -552,7 +539,7 @@ func (a *RaftActor) checkFailure() {
 	}
 }
 
-func (a *RaftActor) apply(ctx vivid.ActorContext) {
+func (a *RaftActor) apply(ctx raftRuntimeContext) {
 	if a.available() != nil || a.applied == a.node.hard.Commit {
 		return
 	}

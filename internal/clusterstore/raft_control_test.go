@@ -31,7 +31,7 @@ func TestRaftControl_CodecAndErrors(t *testing.T) {
 		require.Error(t, decoded.Decode(serialization.NewReader(data[:size]), &previous))
 		require.Equal(t, *request, previous, "失败解码不可部分覆盖目标")
 	}
-	for code := controlOK; code <= controlLogCapacity; code++ {
+	for code := controlOK; code <= controlExecutionTimeout; code++ {
 		response := &RaftControlResponse{Group: group, Node: 1, Operation: RaftControlExecute, Role: RaftLeader, code: code}
 		if code == controlOK {
 			response.Index, response.Term, response.Revision, response.Applied = 3, 1, 3, true

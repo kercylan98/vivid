@@ -43,4 +43,4 @@ if provider, ok := system.(vivid.MetricsProvider); ok {
 }
 ```
 
-示例中的 `fmt` 来自标准库，`metrics` 来自 `github.com/kercylan98/vivid/pkg/metrics`。协调线程阻塞时，直接读取快照可观察在途数；不要依赖同一协调 Actor 的状态查询来判定等待原因。自定义 Metrics 实现须支持并发读取。持久化等待与调用方超时的关系见[协调节点](/docs/cluster/coordination#持久化与超时)。
+示例中的 `fmt` 来自标准库，`metrics` 来自 `github.com/kercylan98/vivid/pkg/metrics`。慢存储期间，状态查询返回最近完成的协调状态；直接读取指标快照可辅助识别仍未结束的持久化调用。自定义 Metrics 实现须支持并发读取。持久化等待与调用方超时的关系见[协调节点](/docs/cluster/coordination#持久化与超时)。

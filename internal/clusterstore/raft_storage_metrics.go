@@ -7,7 +7,7 @@ import (
 )
 
 // raftStorageMetrics 只在启用指标的协调节点安装，不改变串行持久化及确认顺序。
-// 在途值可从系统指标直接读取，不等待被存储占用的协调 Actor 消息线程。
+// 在途值可从系统指标直接读取，不等待尚未结束的后台存储操作。
 type raftStorageMetrics struct {
 	raftNodeStorage
 	inProgress metrics.Gauge

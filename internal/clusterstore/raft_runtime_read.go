@@ -34,11 +34,11 @@ type raftReadWait struct {
 	control  bool
 }
 
-func (a *RaftActor) get(ctx vivid.ActorContext, message RaftRuntimeGet, now time.Time) {
+func (a *RaftActor) get(ctx raftRuntimeContext, message RaftRuntimeGet, now time.Time) {
 	a.getRequest(ctx, message, now, false)
 }
 
-func (a *RaftActor) getRequest(ctx vivid.ActorContext, message RaftRuntimeGet, now time.Time, control bool) {
+func (a *RaftActor) getRequest(ctx raftRuntimeContext, message RaftRuntimeGet, now time.Time, control bool) {
 	err := a.available()
 	if err == nil && (!validKey(message.Key) || message.Timeout < 0 || ctx.Sender() == nil) {
 		err = ErrInvalidRaftRead
@@ -63,7 +63,7 @@ func (a *RaftActor) getRequest(ctx vivid.ActorContext, message RaftRuntimeGet, n
 	a.reads = append(a.reads, raftReadWait{sender: ctx.Sender(), key: message.Key, term: a.node.hard.Term, deadline: now.Add(timeout), control: control})
 }
 
-func (a *RaftActor) expireReads(ctx vivid.ActorContext, now time.Time) {
+func (a *RaftActor) expireReads(ctx raftRuntimeContext, now time.Time) {
 	kept := a.reads[:0]
 	for _, wait := range a.reads {
 		if !now.Before(wait.deadline) {
@@ -77,7 +77,7 @@ func (a *RaftActor) expireReads(ctx vivid.ActorContext, now time.Time) {
 }
 
 // checkReads 在本轮消息的提交应用完成后执行，不能将确认位置当作已经应用。
-func (a *RaftActor) checkReads(ctx vivid.ActorContext) {
+func (a *RaftActor) checkReads(ctx raftRuntimeContext) {
 	if len(a.reads) == 0 && a.readRequest == 0 {
 		return
 	}

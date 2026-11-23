@@ -37,7 +37,9 @@ NodeID 是跨重启保持的稳定编号，不是每次启动生成的实例 ID�
 
 ## 持久化与超时
 
-协调更新须先完成本地持久化，再按共识规则推进。当前存储调用在协调 Actor 的消息线程串行执行；慢刷盘会延迟心跳、状态查询和停止收尾。部署时应同时评估存储尾延迟与网络延迟，单成员示例也可能因存储等待而超时。
+协调更新须先完成本地持久化，再按共识规则推进。运行期操作在后台串行执行，慢刷盘期间 `CoordinationStatus` 仍可返回最近一次完成的状态；它不代表在途操作已经完成。慢存储仍会延迟该节点的心跳、复制和业务请求，部署时须同时评估存储尾延迟与网络延迟。
+
+运行期请求有独立的条数与负载额度，满额时拒绝新请求；该额度不限制框架邮箱或系统总内存。读取和写入的等待预算包含接纳后的内部排队，尚未开始的过期请求不会继续执行；外层 Ask 的超时不会撤销已经接纳的操作。
 
 等待超时不能打断正在执行的文件 I/O，也不表示认领、释放等写入未生效。`ErrorVirtualOutcomeUnknown` 或普通 Ask 超时后，应先查询实际归属，不能盲目重发写入或有副作用的业务消息；详见[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)。
 
@@ -57,7 +59,7 @@ fmt.Println(status.ClusterName, status.NodeID, status.Role, status.Leader)
 
 角色为 `CoordinationFollower`、`CoordinationCandidate` 或 `CoordinationLeader`，Leader 为 0 表示未知。这是本地观察，不能作为实时健康、业务就绪或多数派授权。未托管时返回 `ErrorCoordinationNotEnabled`，初始化或运行失败返回 `ErrorCoordinationUnavailable`；底层原因可通过 `errors.Is` 检查，等待规则沿用 Ask。
 
-`Stop()` 先停止业务，再依次停止成员发现、协调节点、Remoting 和指标组件；业务收尾仍可查询协调状态。等待超时后后台继续关闭，不提前释放存储和通信链路；阻塞业务需自行结束。
+`Stop()` 先停止业务，再依次停止成员发现、协调节点、Remoting 和指标组件；业务收尾仍可查询协调状态。协调节点拒绝尚未开始的排队请求，并等待在途操作结束后释放 WAL。等待超时后后台继续关闭，不提前释放存储和通信链路；阻塞业务需自行结束。
 
 `examples/coordination` 演示单节点创建和恢复：
 

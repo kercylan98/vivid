@@ -101,6 +101,7 @@ type ActorSystem interface {
 	ClusterReady(timeout ...time.Duration) Future[ClusterJoinResult]
 
 	// CoordinationStatus 查询托管协调节点的本地状态，等待规则沿用 Ask。
+	// 运行期持久化在途时返回最近完成的状态，不等待该次 I/O，也不保证节点健康。
 	// Leader 仅为本地观察，不保证当前仍有多数派；启动成功也不等于选主完成。
 	// 业务收尾中仍可查询，协调节点停止后返回错误；未启用时返回 ErrorCoordinationNotEnabled。
 	CoordinationStatus(timeout ...time.Duration) Future[CoordinationStatus]
