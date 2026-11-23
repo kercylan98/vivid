@@ -101,13 +101,11 @@ vivid.WithActorSystemClusterOptions(
         2: "127.0.0.1:9102",
         3: "127.0.0.1:9103",
     }),
-    vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{
-        FirstCandidates: map[string]string{"counter": "127.0.0.1:9201"},
-    }),
+    vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{}),
 )
 ```
 
-各节点启用 Remoting，使用相同集群名称与协调成员表。业务节点 `9201` 注册 `counter` 的 Provider，发送节点无需注册；参与投票的节点另配置[协调存储](/docs/cluster/coordination)。没有显式 Seeds 时，协调成员同时作为默认发现入口。集群启动成功和 `ClusterReady()` 都不代表多数派授权。
+各节点启用 Remoting，使用相同集群名称与协调成员表。业务节点注册 `counter` 的 Provider，发送节点无需注册；参与投票的节点另配置[协调存储](/docs/cluster/coordination)。没有显式 Seeds 时，协调成员同时作为默认发现入口。首次调用前等待 `ClusterReady()`，并确保本地成员视图已包含托管节点；加入成功不保证所有成员都已传播，也不代表多数派授权。
 
 调用仍为 `Tell(VirtualRef(...), message)` 或 `Ask`。启用后，本机和远程逻辑投递都按归属路由；协调失败时不会降级成本地激活。跨节点请求与应答需注册业务类型或配置外部 Codec，完整示例见 `examples/virtual-cluster`：
 
@@ -118,15 +116,23 @@ go run ./examples/virtual-cluster -path node.wal
 
 示例在一个进程内运行两个独立系统并通过本机 TCP 通信，单成员协调仅用于演示，没有节点故障容错。
 
-`FirstCandidates` 只在归属不存在时指定 kind 的首次激活入口；已有归属始终联系记录中的所有者。候选可只配在发送节点，未配置候选的 kind 只能访问已有归属。它不做负载均衡或故障切换，不根据成员发现自动换节点。
-
-位置缓存默认最多 4096 项、在途路由默认最多 16 次，通过 `CacheCapacity`、`RoutingConcurrency` 调整；满额立即拒绝，Ask 返回 `ErrorVirtualRouteOverloaded`。`Timeout` 默认 5s，覆盖查询、激活和准入。三个字段为 0 使用默认值，负值无效；缓存命中仍须由接收端复核归属。
+位置缓存默认最多 4096 项、在途路由默认最多 16 次，通过 `CacheCapacity`、`RoutingConcurrency` 调整；满额立即拒绝，Ask 返回 `ErrorVirtualRouteOverloaded`。`Timeout` 默认 5s，覆盖归属查询、成员查询与发现、激活和准入。三个字段为 0 使用默认值，负值无效；缓存命中仍须由接收端复核归属。
 
 Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时，路由阶段仍受 `Timeout` 限制，入队后可以继续等待业务应答。取消或超时不撤回已发出的请求。Tell 不等待路由，失败记录日志，接纳后异步失败同时进入死信。路由独立并行，不保证多次调用的到达顺序；需要业务顺序时通过应答串联或业务序号控制。
 
 无法解析或确认目标返回 `ErrorVirtualRouteUnavailable`，归属比较失败返回 `ErrorVirtualOwnershipConflict`。`ErrorVirtualOutcomeUnknown`、普通 Ask 超时或连接失败均不能证明业务尚未执行，不能直接重试有副作用的消息；业务仍需幂等与去重。
 
-当前支持按需激活、空闲钝化后的新代次及明确拒绝后的有界重定位。旧实例须完成收尾并释放归属，才能重新激活；异常退出留下的归属不会自动接管，同地址重启也不继承旧实例。尚无动态放置、自动故障接管、业务状态恢复或持续失权隔离，不能把归属记录或入队确认当作外部副作用的唯一执行保证。长期保存逻辑引用，物理 `ctx.Ref()` 只代表当前激活。
+当前支持按需激活、空闲钝化后的新代次及明确拒绝后的有界重定位。旧实例须完成收尾并释放归属，才能重新激活；异常退出留下的归属不会自动接管，同地址重启也不继承旧实例。尚无活跃实例自动再平衡、自动故障接管、业务状态恢复或持续失权隔离，不能把归属记录或入队确认当作外部副作用的唯一执行保证。长期保存逻辑引用，物理 `ctx.Ref()` 只代表当前激活。
+
+## 首次激活入口
+
+一致性查询确认归属不存在时，默认从本地成员视图的 Up 地址中选择入口，按逻辑身份确定联系顺序，串行只读确认目标是否支持 kind 且仍接受托管。无需配置地址表；已排空或不支持该 kind 的节点不会被选中。成员视图只提供联系线索，最终激活仍须取得多数派确认的归属。
+
+成员查询和各次发现共用本次路由总超时；单次发现还会分配独立等待预算。视图不完整、不可达地址过多或托管节点稀少时，可能超时或找不到入口；调用不会无限扫描或后台等待成员变化。这不是实时负载均衡或机房亲和策略。
+
+需要限定某 kind 的首次入口时，可在发送节点的 `VirtualActorRoutingOptions` 中设置 `FirstCandidates`，例如 `FirstCandidates: map[string]string{"counter": "127.0.0.1:9201"}`。该 kind 只联系指定地址，失败不回退到其他成员；未指定的 kind 继续自动发现。
+
+已有归属始终联系记录中的所有者，不因成员不可达、排空或同地址重启而另行认领。只读发现失败可以继续联系下一候选；选中入口后的未知激活不会自动换节点或重发业务消息。
 
 ## 节点下线前排空
 
@@ -146,7 +152,7 @@ return system.Stop()
 
 排空不等待 Stash、异步任务或外部事务，也不保证业务处理成功；有这些工作时，应先完成应用层收尾，再关闭准入。不要在本系统 Actor 的消息线程、创建或收尾回调中同步等待排空。归属释放失败会返回错误；`ErrorVirtualOutcomeUnknown` 后须查询实际归属，不能视为释放成功或自动重试。
 
-交接时需在调用方显式配置新的 `FirstCandidates`：已有归属仍联系旧节点，排空释放后由新的独立逻辑调用激活下一入口。仍指向旧入口的调用方不会自动选择其他节点。排空不选择接管节点、不复制业务状态，也不重发此前失败或结果未知的消息；整个协调组仍须保持多数派可用。
+排空并成功释放归属后，后续逻辑调用可自动发现其他托管节点，无需修改调用方配置。显式设置 `FirstCandidates` 时仍受该入口限制，须由应用调整。排空不复制业务状态，也不重发此前失败或结果未知的消息；整个协调组仍须保持多数派可用。
 
 ## 异常退出后的显式恢复
 
@@ -167,6 +173,6 @@ if ownership.Exists {
 
 `LookupVirtualActorOwnership` 和 `RevokeVirtualActorOwnership` 要求启用集群虚拟路由，不要求调用节点托管协调存储或注册 Provider。查询直接读取多数派确认的归属，不使用位置缓存、不激活业务；快照含逻辑身份、集群名、代次、所有者地址与启动实例 ID。`Exists` 为 false 表示该次查询不存在记录，不保证之后仍不存在。
 
-撤销复核完整快照，并按代次条件删除；记录已变化或不存在时返回 `ErrorVirtualOwnershipConflict`，不会跟随新归属删除。成功返回 true 后，之后的新逻辑投递可按 `FirstCandidates` 重新激活；失败的旧消息不会自动恢复，业务状态也不会自动迁移。
+撤销复核完整快照，并按代次条件删除；记录已变化或不存在时返回 `ErrorVirtualOwnershipConflict`，不会跟随新归属删除。成功返回 true 后，之后的新逻辑投递可按默认发现或显式 `FirstCandidates` 重新激活；失败的旧消息不会自动恢复，业务状态也不会自动迁移。
 
 两项操作与逻辑投递共用 `RoutingConcurrency`，满额返回 `ErrorVirtualRouteOverloaded`。默认总预算使用路由 `Timeout`；可选正超时覆盖本次预算，非正值仍使用默认预算。`Close` 或超时结束等待，不撤回已发出的删除；`ErrorVirtualOutcomeUnknown` 后应重新查询实际归属，不能自动重试撤销或业务消息。

@@ -1,0 +1,285 @@
+package actor
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kercylan98/vivid"
+	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/kercylan98/vivid/internal/virtual"
+	"github.com/stretchr/testify/require"
+)
+
+func waitPlacementMembers(t testing.TB, s *System, addresses ...string) []vivid.ClusterMember {
+	t.Helper()
+	require.NoError(t, s.ClusterReady(3*time.Second).Wait())
+	var members []vivid.ClusterMember
+	require.Eventually(t, func() bool {
+		snapshot, err := s.ClusterSnapshot(time.Second).Result()
+		if err != nil {
+			return false
+		}
+		members = snapshot.Members()
+		for _, address := range addresses {
+			if !slices.ContainsFunc(members, func(m vivid.ClusterMember) bool {
+				return m.Address == address && m.Status == vivid.ClusterMemberStatusUp
+			}) {
+				return false
+			}
+		}
+		return true
+	}, 3*time.Second, 5*time.Millisecond)
+	return members
+}
+
+func TestVirtualPlacement_CandidatesAreOnlyContactHints(t *testing.T) {
+	key := virtualKey{"worker", "one"}
+	members := []vivid.ClusterMember{
+		{ID: "old", Address: "127.0.0.1:9001", Status: vivid.ClusterMemberStatusUp, Reachability: vivid.ClusterReachabilityUnreachable},
+		{ID: "new", Address: "127.0.0.1:9001", Status: vivid.ClusterMemberStatusUp},
+		{Address: "127.0.0.1:9002", Status: vivid.ClusterMemberStatusUp},
+		{Address: "127.0.0.1:9003", Status: vivid.ClusterMemberStatusJoining},
+		{Address: "127.0.0.1:9004", Status: vivid.ClusterMemberStatusLeaving},
+		{Address: "127.0.0.1:9005", Status: vivid.ClusterMemberStatusRemoved},
+		{Address: "0.0.0.0:9006", Status: vivid.ClusterMemberStatusUp},
+	}
+	before := slices.Clone(members)
+	candidates := virtualCandidates(key, members)
+	require.Len(t, candidates, 2)
+	require.Equal(t, before, members, "不修改或重排共享成员快照")
+	slices.Reverse(members)
+	require.Equal(t, candidates, virtualCandidates(key, members), "相同成员视图不依赖输入顺序或重复实例")
+	var contacted []string
+	owner, err := clusterstore.NewVirtualOwner(candidates[1].address)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	selected, err := selectVirtualOwner(ctx, key, members, func(ctx context.Context, address, kind string) (clusterstore.VirtualOwner, error) {
+		contacted = append(contacted, address)
+		require.Equal(t, "worker", kind)
+		if address != owner.Address {
+			// 当前地址即使返回另一地址的合法身份，也不能作为重定向被采用。
+			return owner, nil
+		}
+		return owner, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, owner, selected)
+	require.Equal(t, []string{candidates[0].address, candidates[1].address}, contacted)
+}
+
+func TestVirtualPlacement_ReadOnlyTimeoutAndTotalCancellation(t *testing.T) {
+	members := []vivid.ClusterMember{
+		{Address: "127.0.0.1:9001", Status: vivid.ClusterMemberStatusUp},
+		{Address: "127.0.0.1:9002", Status: vivid.ClusterMemberStatusUp},
+	}
+	key := virtualKey{"worker", "one"}
+	order := virtualCandidates(key, members)
+	owner, err := clusterstore.NewVirtualOwner(order[1].address)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	var calls int
+	selected, err := selectVirtualOwner(ctx, key, members, func(ctx context.Context, address, _ string) (clusterstore.VirtualOwner, error) {
+		calls++
+		if address == order[0].address {
+			<-ctx.Done()
+			return clusterstore.VirtualOwner{}, ctx.Err()
+		}
+		return owner, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, owner, selected)
+	require.Equal(t, 2, calls, "只读发现超时仍给下一候选保留预算")
+	cancel()
+	_, err = selectVirtualOwner(ctx, key, members, func(context.Context, string, string) (clusterstore.VirtualOwner, error) {
+		t.Fatal("总预算取消后不得继续发现")
+		return owner, nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+type placementTestBackend struct {
+	*routerReadyTestBackend
+	selectFn func(context.Context, virtualKey) (clusterstore.VirtualOwner, error)
+}
+
+func (b *placementTestBackend) selectOwner(ctx context.Context, key virtualKey) (clusterstore.VirtualOwner, error) {
+	return b.selectFn(ctx, key)
+}
+
+func TestVirtualPlacement_ExistingOwnershipAndUnknownActivationNeverSwitch(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		t.Run(map[bool]string{false: "missing", true: "existing"}[exists], func(t *testing.T) {
+			s, router, backend, value := newRouterTest(t, 4, 4)
+			var selections, activations int
+			backend.lookupFn = func(context.Context, virtualKey) (clusterstore.VirtualOwnership, bool, error) {
+				return value, exists, nil
+			}
+			router.backend = &placementTestBackend{routerReadyTestBackend: &routerReadyTestBackend{routerTestBackend: backend,
+				activateFn: func(context.Context, virtualKey, clusterstore.VirtualOwner, uint64) (clusterstore.VirtualOwnership, error) {
+					activations++
+					return clusterstore.VirtualOwnership{}, errVirtualActivationUnknown
+				}}, selectFn: func(context.Context, virtualKey) (clusterstore.VirtualOwner, error) {
+				selections++
+				return value.Owner, nil
+			}}
+			_, err := router.route(context.Background(), virtualKey{"worker", "one"}, s.Ref(), "payload")
+			require.ErrorIs(t, err, errVirtualActivationUnknown)
+			require.Equal(t, 1, activations)
+			if exists {
+				require.Zero(t, selections, "已有归属不进入自动选址")
+			} else {
+				require.Equal(t, 1, selections, "未知激活不再次选择其他节点")
+			}
+		})
+	}
+}
+
+func TestVirtualPlacement_ExplicitCandidateDoesNotFallBack(t *testing.T) {
+	s, router, backend, value := newRouterTest(t, 4, 4)
+	backend.lookupFn = func(context.Context, virtualKey) (clusterstore.VirtualOwnership, bool, error) {
+		return clusterstore.VirtualOwnership{}, false, nil
+	}
+	router.placements = map[string]string{"worker": value.Owner.Address}
+	router.backend = &placementTestBackend{routerReadyTestBackend: &routerReadyTestBackend{routerTestBackend: backend,
+		discoverFn: func(_ context.Context, address, kind string) (clusterstore.VirtualOwner, error) {
+			require.Equal(t, value.Owner.Address, address)
+			return clusterstore.VirtualOwner{}, errVirtualActivationNotReady
+		}}, selectFn: func(context.Context, virtualKey) (clusterstore.VirtualOwner, error) {
+		t.Fatal("显式入口不可用时不能绕过调用方限制")
+		return value.Owner, nil
+	}}
+	_, err := router.route(context.Background(), virtualKey{"worker", "one"}, s.Ref(), "payload")
+	require.ErrorIs(t, err, errVirtualActivationNotReady)
+}
+
+func TestVirtualPlacement_TCPAutomaticActivationAndDrain(t *testing.T) {
+	address := admissionSystemAddress(t)
+	o := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), address)
+	control := publicVirtualSystem(t, address, testCoordinationOption(o))
+	waitCoordinationLeader(t, control)
+	var provided atomic.Int32
+	provider := vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		provided.Add(1)
+		return vivid.ActorFN(func(ctx vivid.ActorContext) {
+			if _, ok := ctx.Message().(*Ref); ok {
+				ctx.Reply(ctx.Ref())
+			}
+		})
+	}))
+	options := testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members})
+	a := publicVirtualSystem(t, admissionSystemAddress(t), options, provider)
+	b := publicVirtualSystem(t, admissionSystemAddress(t), options, provider)
+	caller := publicVirtualSystem(t, admissionSystemAddress(t), options)
+	waitPlacementMembers(t, caller, address, a.Ref().GetAddress(), b.Ref().GetAddress(), caller.Ref().GetAddress())
+	identity := caller.VirtualRef("worker", "one")
+	physical, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, provided.Load())
+	before, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	require.NoError(t, err)
+	previous, next := a, b
+	if physical.(vivid.ActorRef).GetAddress() == b.Ref().GetAddress() {
+		previous, next = b, a
+	}
+	require.Equal(t, previous.Ref().GetAddress(), before.OwnerAddress)
+	require.NoError(t, previous.DrainVirtualActors(3*time.Second))
+	physical, err = caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
+	require.NoError(t, err, "同一调用方无须修改候选配置，明确拒绝后的新解析可选择未排空节点")
+	require.Equal(t, next.Ref().GetAddress(), physical.(vivid.ActorRef).GetAddress())
+	after, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	require.NoError(t, err)
+	require.Greater(t, after.Generation, before.Generation)
+	require.EqualValues(t, 2, provided.Load())
+	require.NoError(t, next.DrainVirtualActors(3*time.Second))
+	require.Error(t, caller.Ask(caller.VirtualRef("worker", "missing"), caller.Ref(), time.Second).Wait())
+	require.EqualValues(t, 2, provided.Load(), "无托管节点时不能降级本地或忽略排空")
+}
+
+func TestVirtualPlacement_TCPLateDiscoveryAndUnknownActivation(t *testing.T) {
+	for _, scenario := range []string{"close discovery", "stop discovery", "unknown activation"} {
+		t.Run(scenario, func(t *testing.T) {
+			address := admissionSystemAddress(t)
+			o := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), address)
+			control := publicVirtualSystem(t, address, testCoordinationOption(o))
+			waitCoordinationLeader(t, control)
+			var provided, business atomic.Int32
+			provider := vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+				provided.Add(1)
+				return vivid.ActorFN(func(ctx vivid.ActorContext) {
+					if _, ok := ctx.Message().(*Ref); ok {
+						business.Add(1)
+						ctx.Reply(ctx.Ref())
+					}
+				})
+			}))
+			options := testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members})
+			a := publicVirtualSystem(t, admissionSystemAddress(t), options, provider)
+			b := publicVirtualSystem(t, admissionSystemAddress(t), options, provider)
+			caller := NewSystem(vivid.WithActorSystemLogger(&loggerProbe{}), vivid.WithActorSystemRemoting(admissionSystemAddress(t)),
+				testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members, Timeout: 500 * time.Millisecond}))
+			held := make(chan probeRequest, 1)
+			var holding atomic.Bool
+			var activations atomic.Int32
+			holding.Store(true)
+			handler := &controlEnvelopHandler{NetworkEnvelopHandler: caller.remotingEnvelopHandler, hold: func(p probeRequest) bool {
+				match := false
+				if _, ok := p.message.(*virtual.ActivationResult); ok {
+					activations.Add(1)
+				}
+				if scenario == "unknown activation" {
+					_, match = p.message.(*virtual.ActivationResult)
+				} else if response, ok := p.message.(*virtual.DiscoveryResult); ok {
+					match = response.Status == virtual.DiscoveryAvailable
+				}
+				if match && holding.CompareAndSwap(true, false) {
+					held <- p
+					return true
+				}
+				return false
+			}}
+			caller.remotingEnvelopHandler = handler
+			require.NoError(t, caller.Start())
+			t.Cleanup(func() {
+				if !caller.requestsStopped() {
+					require.NoError(t, caller.Stop(3*time.Second))
+				}
+			})
+			waitPlacementMembers(t, caller, address, a.Ref().GetAddress(), b.Ref().GetAddress())
+			client := caller.virtualCoordinator.cluster.client
+			request := caller.Ask(caller.VirtualRef("worker", "one"), caller.Ref(), 3*time.Second)
+			late := receiveRetryResult(t, held)
+			switch scenario {
+			case "close discovery":
+				request.Close(context.Canceled)
+				require.ErrorIs(t, request.Wait(), context.Canceled)
+			case "stop discovery":
+				require.NoError(t, caller.Stop(3*time.Second))
+				require.ErrorIs(t, request.Wait(), vivid.ErrorActorSystemStopped)
+			case "unknown activation":
+				require.Equal(t, virtual.ActivationReady, late.message.(*virtual.ActivationResult).Status)
+				require.ErrorIs(t, request.Wait(), vivid.ErrorVirtualOutcomeUnknown)
+			}
+			require.Eventually(t, func() bool { return len(caller.virtualCoordinator.cluster.router.slots) == 0 }, 3*time.Second, time.Millisecond)
+			if scenario != "stop discovery" {
+				require.NoError(t, handler.NetworkEnvelopHandler.HandleRemotingEnvelop(late.system, late.sender, late.receiver, late.message))
+			}
+			if scenario == "unknown activation" {
+				require.EqualValues(t, 1, provided.Load(), "未知激活不能转向第二个节点")
+				require.EqualValues(t, 1, activations.Load(), "未知激活不发送第二个激活请求")
+				_, exists, err := client.lookup(context.Background(), virtualKey{"worker", "one"})
+				require.NoError(t, err)
+				require.True(t, exists, "回执丢失时认领和初始化可能已经成功")
+			} else {
+				require.Zero(t, provided.Load(), "已取消的发现成功回执不能继续初始化")
+				require.Zero(t, activations.Load())
+			}
+			require.Zero(t, business.Load(), "发现取消或未知激活都不能自动发送业务")
+		})
+	}
+}

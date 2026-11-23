@@ -11,7 +11,7 @@ import (
 // VirtualActorRoutingOptions 配置本集群的虚拟 Actor 逻辑投递。
 // 复用集群名称和 CoordinationMembers，不建立另一套集群身份。
 type VirtualActorRoutingOptions struct {
-	FirstCandidates    map[string]string // kind 的首次激活入口；只在归属不存在时使用
+	FirstCandidates    map[string]string // 可选的 kind 首次入口；未指定时从集群成员中只读发现
 	CacheCapacity      int               // 系统级位置缓存上限；0 使用 4096
 	RoutingConcurrency int               // 在途逻辑投递上限；0 使用 16，满额立即拒绝
 	Timeout            time.Duration     // 一次解析、激活和准入的总预算；0 使用 5s
@@ -56,7 +56,7 @@ func (o *VirtualActorRoutingOptions) Validate() error {
 }
 
 // WithActorSystemClusterVirtualActors 启用集群虚拟 Actor；复制配置，Tell/Ask 按归属路由。
-// 发送节点不必注册 Provider；未设置候选的 kind 只能联系已有归属，不自动放置或接管。
+// 发送节点不必注册 Provider；无归属且未指定首次入口时自动发现，不接管已有归属。
 func WithActorSystemClusterVirtualActors(options VirtualActorRoutingOptions) ActorSystemClusterOption {
 	snapshot := cloneVirtualRoutingOptions(&options)
 	return func(o *ActorSystemClusterOptions) { o.VirtualActors = cloneVirtualRoutingOptions(snapshot) }

@@ -28,7 +28,7 @@ type virtualRouteBackend interface {
 type virtualRouter struct {
 	backend    virtualRouteBackend
 	ctx        context.Context
-	placements map[string]string // 仅用于无归属时的显式首次入口，启动身份按需发现
+	placements map[string]string // 无归属时的显式首次入口覆盖；未指定时发现集群成员
 	slots      chan struct{}
 	limit      int
 	mu         sync.Mutex
@@ -196,7 +196,11 @@ func (r *virtualRouter) resolve(ctx context.Context, key virtualKey) (*virtualRo
 			if !exists {
 				address := r.placements[key.kind]
 				if address == "" {
-					err = errVirtualRouteNotFound
+					if placement, ok := r.backend.(virtualPlacementBackend); ok {
+						target, err = placement.selectOwner(ctx, key)
+					} else {
+						err = errVirtualRouteNotFound
+					}
 				} else {
 					target, err = activation.discover(ctx, address, key.kind)
 					if err == nil && target.Address != address {

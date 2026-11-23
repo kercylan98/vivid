@@ -83,11 +83,15 @@ func run() (err error) {
 	client := bootstrap.NewActorSystem(register, vivid.WithActorSystemRemoting(*clientAddress),
 		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterName("example"),
 			vivid.WithActorSystemClusterCoordinationMembers(members),
-			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{FirstCandidates: map[string]string{"counter": *ownerAddress}})))
+			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{})))
 	if err = client.Start(); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, client.Stop(5*time.Second)) }()
+	// 首次选址使用本地成员视图，先等待加入包含业务节点的集群。
+	if err = client.ClusterReady(5 * time.Second).Wait(); err != nil {
+		return err
+	}
 	result, err := client.Ask(client.VirtualRef("counter", "one"), &counterMessage{Delta: 2}, 5*time.Second).Result()
 	if err != nil {
 		return err
