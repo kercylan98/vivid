@@ -221,7 +221,7 @@ func (n *RaftNode) Propose(data []byte) (uint64, []RaftMessage, error) {
 		return 0, nil, ErrRaftExhausted
 	}
 	index := last + 1
-	if err := n.save(n.hard, []RaftEntry{{Index: index, Term: n.hard.Term, Data: data}}); err != nil {
+	if err := n.saveLocalEntry(RaftEntry{Index: index, Term: n.hard.Term, Data: data}); err != nil {
 		return 0, nil, err
 	}
 	if err := n.advanceCommit(); err != nil {
@@ -352,7 +352,7 @@ func (n *RaftNode) becomeLeader() ([]RaftMessage, error) {
 	if last == ^uint64(0) {
 		return nil, n.fail(ErrRaftExhausted)
 	}
-	if err := n.save(n.hard, []RaftEntry{{Index: last + 1, Term: n.hard.Term}}); err != nil {
+	if err := n.saveLocalEntry(RaftEntry{Index: last + 1, Term: n.hard.Term}); err != nil {
 		return nil, n.fail(err)
 	}
 	n.role, n.leader = RaftLeader, n.config.NodeID
@@ -463,6 +463,9 @@ func (n *RaftNode) advanceCommit() error {
 	last, err := n.storage.LastIndex()
 	if err != nil {
 		return n.fail(err)
+	}
+	if last <= n.hard.Commit {
+		return nil
 	}
 	matches := make([]uint64, 0, len(n.config.Voters))
 	matches = append(matches, last)
@@ -594,6 +597,16 @@ func (n *RaftNode) available() error {
 }
 
 func (n *RaftNode) fail(err error) error { n.failed = err; return err }
+
+// saveLocalEntry 保存本任期的新条目；单投票成员自身构成多数派，追加与提交共用一次刷盘。
+// 多投票成员仍由复制确认推进提交，不能以本地追加替代多数派。
+func (n *RaftNode) saveLocalEntry(entry RaftEntry) error {
+	hard := n.hard
+	if len(n.config.Voters) == 1 {
+		hard.Commit = entry.Index
+	}
+	return n.save(hard, []RaftEntry{entry})
+}
 
 func (n *RaftNode) save(hard RaftHardState, entries []RaftEntry) error {
 	err := n.storage.Save(RaftUpdate{HardState: hard, Entries: entries})

@@ -53,24 +53,26 @@ func (c *slowStorageContext) Tell(ref vivid.ActorRef, message vivid.Message) {
 func TestRaftStorageMetrics_SlowSync(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		voters  []uint64
 		blockAt int32
 		failure error
 	}{
-		{name: "append", blockAt: 1},
-		{name: "commit", blockAt: 2},
-		{name: "append error", blockAt: 1, failure: io.ErrUnexpectedEOF},
-		{name: "commit error", blockAt: 2, failure: io.ErrUnexpectedEOF},
+		{name: "single append and commit", voters: []uint64{1}, blockAt: 1},
+		{name: "single append and commit error", voters: []uint64{1}, blockAt: 1, failure: io.ErrUnexpectedEOF},
+		{name: "quorum append", voters: []uint64{1, 2, 3}, blockAt: 1},
+		{name: "quorum commit", voters: []uint64{1, 2, 3}, blockAt: 2},
+		{name: "quorum append error", voters: []uint64{1, 2, 3}, blockAt: 1, failure: io.ErrUnexpectedEOF},
+		{name: "quorum commit error", voters: []uint64{1, 2, 3}, blockAt: 2, failure: io.ErrUnexpectedEOF},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "node.wal")
-			config := RaftConfig{GroupID: "slow-storage", NodeID: 1, Voters: []uint64{1}}
+			config := RaftConfig{GroupID: "slow-storage", NodeID: 1, Voters: tc.voters}
 			storage, err := CreateRaftStorage(path, config)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, storage.Close()) })
 			node, err := NewRaftNode(storage)
 			require.NoError(t, err)
-			_, err = node.Campaign()
-			require.NoError(t, err)
+			campaignStorageNode(t, node)
 			driver := &RaftActor{node: node, store: &Store{}, lifetime: &raftActorLifetime{}, opts: RaftActorOptions{MaxPendingExecutions: 3}}
 			base := &executionTestContext{sender: &executionTestRef{}}
 			driver.apply(base)
@@ -92,10 +94,16 @@ func TestRaftStorageMetrics_SlowSync(t *testing.T) {
 			admitted := time.Now()
 			request := future.NewFuture[vivid.Message](nil, 50*time.Millisecond, nil)
 			ctx := &slowStorageContext{executionTestContext: base, request: request}
+			var replicationErr error
 			go func() {
 				defer close(done)
 				driver.execute(ctx, RaftRuntimeExecute{Command: Command{Operation: Put, Key: "owner", Value: []byte("one")}, Timeout: 50 * time.Millisecond}, admitted)
+				if len(tc.voters) > 1 && driver.node != nil {
+					replicationErr = acknowledgeStorageProposal(node)
+					driver.checkFailure()
+				}
 				driver.apply(ctx)
+				driver.checkExecutions(ctx)
 			}()
 			select {
 			case <-gate.entered:
@@ -116,6 +124,11 @@ func TestRaftStorageMetrics_SlowSync(t *testing.T) {
 			case <-done:
 			case <-time.After(3 * time.Second):
 				t.Fatal("释放后持久化未完成")
+			}
+			if len(tc.voters) > 1 && tc.blockAt == 2 && tc.failure != nil {
+				require.ErrorIs(t, replicationErr, tc.failure)
+			} else {
+				require.NoError(t, replicationErr)
 			}
 			require.Len(t, ctx.replies, 1)
 			reply := ctx.replies[0]
@@ -147,7 +160,7 @@ func TestRaftStorageMetrics_SlowSync(t *testing.T) {
 			require.EqualValues(t, 2, last, "未知结果不重发，失败的完整批次也可能在恢复后存在")
 			hard, err := recovered.State()
 			require.NoError(t, err)
-			if tc.blockAt == 1 && tc.failure != nil {
+			if len(tc.voters) > 1 && tc.blockAt == 1 && tc.failure != nil {
 				require.EqualValues(t, 1, hard.Commit)
 			} else {
 				require.EqualValues(t, 2, hard.Commit)

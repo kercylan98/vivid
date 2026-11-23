@@ -109,61 +109,58 @@ func operationReply(t *testing.T, ctx *operationTestContext) vivid.Message {
 }
 
 func TestRaftOperations_SlowSyncAndQueuedTimeout(t *testing.T) {
-	for _, blockAt := range []int32{1, 2} {
-		t.Run(map[int32]string{1: "append", 2: "commit"}[blockAt], func(t *testing.T) {
-			driver, ctx, gate, _ := newOperationDriver(t)
-			gate.blockAt = blockAt
-			ctx.message = RaftRuntimeExecute{Command: Command{Operation: Put, Key: "first", Value: []byte("one")}, Timeout: 40 * time.Millisecond}
-			driver.OnReceive(ctx)
-			select {
-			case <-gate.entered:
-			case <-time.After(3 * time.Second):
-				t.Fatal("未进入真实 WAL 刷盘")
-			}
-			ctx.message = CoordinationStatusRequest{}
-			driver.OnReceive(ctx)
-			status := operationReply(t, ctx).(vivid.CoordinationStatus)
-			require.EqualValues(t, 1, status.Commit, "刷盘前状态查询只能返回上次完成的状态")
-			ctx.message = RaftRuntimeExecute{Command: Command{Operation: Put, Key: "expired"}, Timeout: time.Millisecond}
-			driver.OnReceive(ctx)
-			ctx.message = RaftRuntimeGet{Key: "first", Timeout: time.Millisecond}
-			driver.OnReceive(ctx)
-			ctx.message = &RaftControlRequest{Group: driver.operations.group, Node: 1, Operation: RaftControlExecute, Command: Command{Operation: Put, Key: "remote-expired"}, Timeout: time.Millisecond}
-			driver.OnReceive(ctx)
-			ctx.message = RaftRuntimeStatusRequest{}
-			driver.OnReceive(ctx)
-			local := operationReply(t, ctx).(RaftRuntimeStatus)
-			require.True(t, local.Busy)
-			require.Equal(t, 3, local.QueuedOperations)
-			require.EqualValues(t, 1, local.Commit)
-			// 独立等待方的超时只结束等待；不借固定睡眠推断 Sync 是否完成。
-			wait := future.NewFuture[vivid.Message](nil, 50*time.Millisecond, nil)
-			require.ErrorIs(t, wait.Wait(), vivid.ErrorFutureTimeout)
-			require.Empty(t, ctx.system.box.replies, "在途调用不能在刷盘前发布成功")
-			close(gate.resume)
-			receiveOperation(t, driver, ctx)
-			first := operationReply(t, ctx).(RaftRuntimeExecution)
-			require.ErrorIs(t, first.Err, ErrRaftOutcomeUnknown)
-			require.ErrorIs(t, first.Err, ErrRaftExecutionTimeout)
-			expired := operationReply(t, ctx).(RaftRuntimeExecution)
-			require.ErrorIs(t, expired.Err, ErrRaftExecutionTimeout)
-			require.NotErrorIs(t, expired.Err, ErrRaftOutcomeUnknown, "未开始的过期排队请求不追加日志")
-			require.Zero(t, expired.Index)
-			require.ErrorIs(t, operationReply(t, ctx).(RaftRuntimeRecord).Err, ErrRaftReadTimeout)
-			remote := operationReply(t, ctx).(*RaftControlResponse)
-			require.True(t, remote.valid())
-			require.ErrorIs(t, remote.Execution().Err, ErrRaftExecutionTimeout)
-			require.NotErrorIs(t, remote.Execution().Err, ErrRaftOutcomeUnknown)
-			require.Nil(t, driver.operations.active)
-			require.Zero(t, driver.operations.bytes)
-			require.EqualValues(t, 2, driver.operations.status.Applied)
-			last, err := driver.storage.LastIndex()
-			require.NoError(t, err)
-			require.EqualValues(t, 2, last)
-			_, exists := driver.store.Get("first")
-			require.True(t, exists)
-		})
-	}
+	t.Run("atomic append and commit", func(t *testing.T) {
+		driver, ctx, gate, _ := newOperationDriver(t)
+		ctx.message = RaftRuntimeExecute{Command: Command{Operation: Put, Key: "first", Value: []byte("one")}, Timeout: 40 * time.Millisecond}
+		driver.OnReceive(ctx)
+		select {
+		case <-gate.entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("未进入真实 WAL 刷盘")
+		}
+		ctx.message = CoordinationStatusRequest{}
+		driver.OnReceive(ctx)
+		status := operationReply(t, ctx).(vivid.CoordinationStatus)
+		require.EqualValues(t, 1, status.Commit, "刷盘前状态查询只能返回上次完成的状态")
+		ctx.message = RaftRuntimeExecute{Command: Command{Operation: Put, Key: "expired"}, Timeout: time.Millisecond}
+		driver.OnReceive(ctx)
+		ctx.message = RaftRuntimeGet{Key: "first", Timeout: time.Millisecond}
+		driver.OnReceive(ctx)
+		ctx.message = &RaftControlRequest{Group: driver.operations.group, Node: 1, Operation: RaftControlExecute, Command: Command{Operation: Put, Key: "remote-expired"}, Timeout: time.Millisecond}
+		driver.OnReceive(ctx)
+		ctx.message = RaftRuntimeStatusRequest{}
+		driver.OnReceive(ctx)
+		local := operationReply(t, ctx).(RaftRuntimeStatus)
+		require.True(t, local.Busy)
+		require.Equal(t, 3, local.QueuedOperations)
+		require.EqualValues(t, 1, local.Commit)
+		// 独立等待方的超时只结束等待；不借固定睡眠推断 Sync 是否完成。
+		wait := future.NewFuture[vivid.Message](nil, 50*time.Millisecond, nil)
+		require.ErrorIs(t, wait.Wait(), vivid.ErrorFutureTimeout)
+		require.Empty(t, ctx.system.box.replies, "在途调用不能在刷盘前发布成功")
+		close(gate.resume)
+		receiveOperation(t, driver, ctx)
+		first := operationReply(t, ctx).(RaftRuntimeExecution)
+		require.ErrorIs(t, first.Err, ErrRaftOutcomeUnknown)
+		require.ErrorIs(t, first.Err, ErrRaftExecutionTimeout)
+		expired := operationReply(t, ctx).(RaftRuntimeExecution)
+		require.ErrorIs(t, expired.Err, ErrRaftExecutionTimeout)
+		require.NotErrorIs(t, expired.Err, ErrRaftOutcomeUnknown, "未开始的过期排队请求不追加日志")
+		require.Zero(t, expired.Index)
+		require.ErrorIs(t, operationReply(t, ctx).(RaftRuntimeRecord).Err, ErrRaftReadTimeout)
+		remote := operationReply(t, ctx).(*RaftControlResponse)
+		require.True(t, remote.valid())
+		require.ErrorIs(t, remote.Execution().Err, ErrRaftExecutionTimeout)
+		require.NotErrorIs(t, remote.Execution().Err, ErrRaftOutcomeUnknown)
+		require.Nil(t, driver.operations.active)
+		require.Zero(t, driver.operations.bytes)
+		require.EqualValues(t, 2, driver.operations.status.Applied)
+		last, err := driver.storage.LastIndex()
+		require.NoError(t, err)
+		require.EqualValues(t, 2, last)
+		_, exists := driver.store.Get("first")
+		require.True(t, exists)
+	})
 }
 
 func TestRaftOperations_CapacityAndStop(t *testing.T) {
