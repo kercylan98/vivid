@@ -36,7 +36,7 @@ const (
 	RaftReadResponse
 )
 
-// RaftMessage 的 Cluster 绑定组名与固定投票成员，不提供认证。
+// RaftMessage 的 Cluster 同时绑定稳定组身份、配置版本与投票成员，不提供认证。
 // Append 的 Index/LogTerm 表示前一条位置/任期；Vote 表示候选者末尾位置/任期。
 // 响应回显 Request；Append 成功时 Match 为本次匹配末尾，失败时 Hint 为重试位置。
 // Snapshot 请求的 Index/LogTerm 与快照末尾一致，确认只表示已持久化，不代表业务已应用。
@@ -55,6 +55,7 @@ type RaftMessage struct {
 // RaftStatus 的 Leader 是本地所知信息，不保证当前仍有多数派或可执行线性一致读。
 type RaftStatus struct {
 	ID, Term, Leader, Commit, LastIndex, BaseIndex uint64
+	ConfigurationVersion                           uint64
 	Role                                           RaftRole
 }
 
@@ -119,9 +120,7 @@ func newRaftNode(storage raftNodeStorage) (*RaftNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	identity := config
-	identity.NodeID = 0 // 相同成员组在不同节点上使用同一消息边界
-	return &RaftNode{storage: storage, config: config, hard: hard, cluster: sha256.Sum256(encodeRaftConfig(identity)), peers: make(map[uint64]*raftPeer)}, nil
+	return &RaftNode{storage: storage, config: config, hard: hard, cluster: raftGroupToken(config), peers: make(map[uint64]*raftPeer)}, nil
 }
 
 func (n *RaftNode) Status() (RaftStatus, error) {
@@ -136,7 +135,7 @@ func (n *RaftNode) Status() (RaftStatus, error) {
 	if err != nil {
 		return RaftStatus{}, n.fail(err)
 	}
-	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, Role: n.role}, nil
+	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, ConfigurationVersion: n.config.Version, Role: n.role}, nil
 }
 
 func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {

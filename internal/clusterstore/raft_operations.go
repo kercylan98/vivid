@@ -149,7 +149,7 @@ func (a *RaftActor) operationMessage(ctx vivid.ActorContext, value vivid.Message
 		} else if status.Err != nil {
 			ctx.Reply(vivid.ErrorCoordinationUnavailable.With(status.Err))
 		} else {
-			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied})
+			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied, ConfigurationVersion: status.ConfigurationVersion})
 		}
 	default:
 		if a.duringPersistence(ctx, message) {

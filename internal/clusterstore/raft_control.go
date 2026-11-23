@@ -19,14 +19,13 @@ const (
 	RaftControlGet
 )
 
-// RaftControlGroup 绑定组名与固定投票成员，与共识消息使用相同边界，不提供认证。
+// RaftControlGroup 与共识消息共用稳定身份和当前配置的校验边界，不提供认证。
 func RaftControlGroup(config RaftConfig) ([sha256.Size]byte, error) {
 	config, err := normalizeRaftConfig(config)
 	if err != nil {
 		return [sha256.Size]byte{}, err
 	}
-	config.NodeID = 0
-	return sha256.Sum256(encodeRaftConfig(config)), nil
+	return raftGroupToken(config), nil
 }
 
 // RaftControlRequest 只开放定位、CAS 执行和一致性读取，不开放诊断、改路由或压缩。

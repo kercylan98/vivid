@@ -81,11 +81,12 @@ const (
 
 // CoordinationStatus 是本地协调节点的观察，不是实时健康、多数派授权或写入租约。
 type CoordinationStatus struct {
-	ClusterName string
-	NodeID      uint64
-	Role        CoordinationRole
-	Term        uint64
-	Leader      uint64 // 本地所知 Leader，0 表示未知
-	Commit      uint64 // 本地提交位置
-	Applied     uint64 // 本地状态机应用位置
+	ClusterName          string
+	NodeID               uint64
+	Role                 CoordinationRole
+	Term                 uint64
+	Leader               uint64 // 本地所知 Leader，0 表示未知
+	Commit               uint64 // 本地提交位置
+	Applied              uint64 // 本地状态机应用位置
+	ConfigurationVersion uint64 // 本地持久化的投票配置版本，不表示当前具有多数派
 }

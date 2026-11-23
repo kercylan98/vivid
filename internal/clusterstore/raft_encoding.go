@@ -7,9 +7,9 @@ import (
 
 const (
 	raftRecordMagic       = "VIVIDRF1"
-	raftConfigRecord      = 1
+	raftConfigRecord      = 4
 	raftUpdateRecord      = 2
-	raftConfigHeaderBytes = 21
+	raftConfigHeaderBytes = 29
 	raftUpdateHeaderBytes = 37
 	raftEntryHeaderBytes  = 20
 )
@@ -20,6 +20,7 @@ func encodeRaftConfig(config RaftConfig) []byte {
 	data = append(data, raftConfigRecord)
 	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.GroupID)))
 	data = binary.LittleEndian.AppendUint64(data, config.NodeID)
+	data = binary.LittleEndian.AppendUint64(data, config.Version)
 	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Voters)))
 	data = append(data, config.GroupID...)
 	for _, id := range config.Voters {
@@ -33,11 +34,11 @@ func validRaftConfigRecord(data []byte) bool {
 		return false
 	}
 	groupBytes := int(binary.LittleEndian.Uint16(data[9:]))
-	count := int(binary.LittleEndian.Uint16(data[19:]))
+	count := int(binary.LittleEndian.Uint16(data[27:]))
 	if groupBytes > maxRaftGroupBytes || count > maxRaftVoters || len(data) != raftConfigHeaderBytes+groupBytes+count*8 {
 		return false
 	}
-	config := RaftConfig{GroupID: string(data[raftConfigHeaderBytes : raftConfigHeaderBytes+groupBytes]), NodeID: binary.LittleEndian.Uint64(data[11:]), Voters: make([]uint64, count)}
+	config := RaftConfig{GroupID: string(data[raftConfigHeaderBytes : raftConfigHeaderBytes+groupBytes]), NodeID: binary.LittleEndian.Uint64(data[11:]), Version: binary.LittleEndian.Uint64(data[19:]), Voters: make([]uint64, count)}
 	for i := range config.Voters {
 		config.Voters[i] = binary.LittleEndian.Uint64(data[raftConfigHeaderBytes+groupBytes+i*8:])
 	}

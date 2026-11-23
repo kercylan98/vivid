@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"unicode/utf8"
 )
 
 const (
@@ -29,11 +28,12 @@ var (
 	ErrRaftStorageBusy   = errors.New("raft storage has a pending save")
 )
 
-// RaftConfig 固定投票成员与稳定身份，不保存通信地址，也不复用 Gossip 的启动实例 ID。
-// NodeID 和 Voters 中的编号必须非零，GroupID 必须明确指定；本轮不支持成员变更。
+// RaftConfig 分别保存稳定组名、节点身份与带版本的投票配置，不保存通信地址。
+// NodeID 和 Voters 中的编号必须非零，Version 为 0 时使用初始版本 1；不支持直接修改成员配置。
 type RaftConfig struct {
 	GroupID string
 	NodeID  uint64
+	Version uint64
 	Voters  []uint64
 }
 
@@ -317,25 +317,6 @@ func lockRaftStorage(path string) (string, *os.File, error) {
 		return "", nil, errors.Join(err, lock.Close())
 	}
 	return path, lock, nil
-}
-
-func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
-	if config.GroupID == "" || len(config.GroupID) > maxRaftGroupBytes || !utf8.ValidString(config.GroupID) || config.NodeID == 0 || len(config.Voters) == 0 || len(config.Voters) > maxRaftVoters {
-		return RaftConfig{}, ErrInvalidRaftConfig
-	}
-	config.Voters = append([]uint64(nil), config.Voters...)
-	sort.Slice(config.Voters, func(i, j int) bool { return config.Voters[i] < config.Voters[j] })
-	found := false
-	for i, id := range config.Voters {
-		if id == 0 || i > 0 && config.Voters[i-1] == id {
-			return RaftConfig{}, ErrInvalidRaftConfig
-		}
-		found = found || id == config.NodeID
-	}
-	if !found {
-		return RaftConfig{}, ErrInvalidRaftConfig
-	}
-	return config, nil
 }
 
 func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
