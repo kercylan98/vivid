@@ -35,17 +35,18 @@ func (s *operationTestSystem) Tell(_ vivid.ActorRef, message vivid.Message) {
 
 type operationTestContext struct {
 	vivid.ActorContext
-	system  *operationTestSystem
-	message vivid.Message
-	sender  vivid.ActorRef
-	self    vivid.ActorRef
+	system    *operationTestSystem
+	message   vivid.Message
+	sender    vivid.ActorRef
+	self      vivid.ActorRef
+	scheduler vivid.Scheduler
 }
 
 func (c *operationTestContext) System() vivid.ActorSystem   { return c.system }
 func (c *operationTestContext) Message() vivid.Message      { return c.message }
 func (c *operationTestContext) Sender() vivid.ActorRef      { return c.sender }
 func (c *operationTestContext) Ref() vivid.ActorRef         { return c.self }
-func (c *operationTestContext) Scheduler() vivid.Scheduler  { return nil }
+func (c *operationTestContext) Scheduler() vivid.Scheduler  { return c.scheduler }
 func (c *operationTestContext) Reply(message vivid.Message) { c.Tell(c.sender, message) }
 func (c *operationTestContext) Tell(ref vivid.ActorRef, message vivid.Message) {
 	c.system.box.Enqueue(mailbox.NewEnvelop(false, c.self, ref, message))

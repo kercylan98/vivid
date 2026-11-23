@@ -14,7 +14,7 @@
     "allocs/op"
   ],
   "source": {
-    "goFilesSHA256": "f93f326c5b9e3e1628294437a1ce5a92c732ee7852cb9bbe805f750f26157f8f",
+    "goFilesSHA256": "cf560b2730ce3dc8ad44ae370f95fbf21bcb20f7924d5ce6e04cc535caf0953e",
     "files": {
       "actor.go": "2a3fab62586c4c0aff8ccef51d30ac46f058743fa71117c14b3bfc612a81c9de",
       "actor_context.go": "337488b0007b05a067e6791d98a38f28604d92ca2f898c3090cce20902d73595",
@@ -106,6 +106,7 @@
       "internal/actor/system_internal_test.go": "9d41f405260ea2966668a008b5256ce127b0a30966a39190ea1bccf26dc3ec6d",
       "internal/actor/system_probe_restart_internal_test.go": "8d876acbee08f81a79233c98c9b137741443d407ae0bec7223f2beaaff7b7042",
       "internal/actor/system_probe_timeout_internal_test.go": "0a25cb1f718efa1ea04c89ff2406a44540dfa6ac5fac7dbf22d87eb8fd92b967",
+      "internal/actor/system_raft_election_internal_test.go": "ac0a2ebd86b3db254387c04436217460f6006598971c51f759fa2a3f3e6e690f",
       "internal/actor/system_raft_execution_internal_test.go": "ee584bd6d20394f0ba8a89f4aad0fa4fc25b68f62724d64a3d64be72c1953d14",
       "internal/actor/system_raft_operations_internal_test.go": "9e105989f7ec53cc159a637e3ab0b93396d81ed6d4acf7570d7fcb7109aff2bb",
       "internal/actor/system_raft_read_benchmark_test.go": "3b75a4a8f7a563ec527824ab50ca978482f2a1c1681b74663a48ac51d1cd4687",
@@ -181,7 +182,7 @@
       "internal/clusterstore/raft_actor.go": "0174839acdb6808cfa51c05e4bf55085e3275259cab39c3521211051bb9bf764",
       "internal/clusterstore/raft_apply.go": "bfbc9f7e202a5c2628c412728d08dd441c9712157795e6e1afcbf00ca63d9cdd",
       "internal/clusterstore/raft_apply_test.go": "2785b23f452103bee83fc604bc19e56ea1f053f1ef18b73957e3c86b88d4b30a",
-      "internal/clusterstore/raft_atomic_test.go": "54135a50d8612de7ed4d3953345bb32333001014ead0842b02330266c7c3b4bf",
+      "internal/clusterstore/raft_atomic_test.go": "a3d067f3bfcb84929869f4c39356fba88649fffc28305a8f189ef914553420a7",
       "internal/clusterstore/raft_benchmark_test.go": "1fe74e013ecd031838f16a4ca9ce760ab01364850c728869cae4e40b52822973",
       "internal/clusterstore/raft_checkpoint.go": "f334a5baff415fc798e5e046d92b13854df39de726691d287b07a110e3bf2313",
       "internal/clusterstore/raft_checkpoint_benchmark_test.go": "c46e88ca9fb3d36c289563119551ea5dbe283989230a5777212bac2ec1052835",
@@ -194,29 +195,34 @@
       "internal/clusterstore/raft_commit_test.go": "e0ef4340d7e2850c53f52cddc31c49a73d1511059cebef1acff62512488b6721",
       "internal/clusterstore/raft_control.go": "7538a0d7e0b6fe9255a64f53e07fefc2879b13594017602fd60e71d7a49859d0",
       "internal/clusterstore/raft_control_test.go": "bf17138d40aab7cee63e7931e6b15efb52bd0e7542ab034c4cdd524f3c4bdcb6",
+      "internal/clusterstore/raft_election.go": "58ef692501822eb3526c2c420c4064edcc60d531c27ab38123dacead366a2815",
+      "internal/clusterstore/raft_election_benchmark_test.go": "bd5bc9953fc9e757c42c457c0c84a08438630feec600150c305d7f8ee5c21698",
+      "internal/clusterstore/raft_election_operation.go": "9039ba2573b32cff5f9e88090514a757d8257621bafd6ac8583a383edbaa82ad",
+      "internal/clusterstore/raft_election_operation_test.go": "7a743f80b1ec648f7577e0dc2428ea8d82e15d29d4a3f05303590f8fa275fadb",
+      "internal/clusterstore/raft_election_test.go": "786375ac65e4bed519fdda89076bbdbf914c17e2330b7ebb5c466853ff34935b",
       "internal/clusterstore/raft_encoding.go": "a88219104a550b251fc25b98f2d52da68a652a8173bd9acb7da2039d3333dc84",
       "internal/clusterstore/raft_execution.go": "dc532b0cd1c32e3cb7cc3cda8c5d902990b2f611dcbcbd99cfda1ca0c882c215",
       "internal/clusterstore/raft_execution_test.go": "7eeb0b458f217253c5612aaa581230839654d82a91d291171f52cc7c37bd91fe",
       "internal/clusterstore/raft_fuzz_test.go": "5855a435f3d63735bada9654203cd75019823e518d172b74f63d698c7790dfee",
       "internal/clusterstore/raft_incoming.go": "ff4321da375239d95c41b21db08fae045fad555a41ecdd7fb27f5fbbae502b61",
       "internal/clusterstore/raft_incoming_benchmark_test.go": "ca8ad67e12db350bead9defcfacef0ace9d027887701ae9eb1b9e9a721ccd3b5",
-      "internal/clusterstore/raft_incoming_operation.go": "491124a75ead992a2aba23a6ac765902c52b02eb0a2c377d49b23fdda660d3f8",
+      "internal/clusterstore/raft_incoming_operation.go": "c0860b56981c062a9556726400d2a132d534803cbdd7df68c191fb1d3cc7f47e",
       "internal/clusterstore/raft_incoming_operation_test.go": "ecd470bca58b97b7bbbaf31a577e6b773363d335b148ef74a1cf3d79c607a255",
       "internal/clusterstore/raft_incoming_test.go": "cfde0ed9413de5c02db856ddfbf122dc55696ad046226ee2e82bf5b4a7f636d5",
       "internal/clusterstore/raft_install_benchmark_test.go": "99b2005100ae7515729062e7b1e1aa901f8781ce2c617d2e66e7f9a1279829d0",
       "internal/clusterstore/raft_install_test.go": "e9e0897dfa8751c6dd598182d57597dd252408144629d570ccb9ee634acf251b",
-      "internal/clusterstore/raft_node.go": "8fdaef4015cbf10043659380bf6a632fd738f56fc1c4a8b550de1bc9e95315bc",
+      "internal/clusterstore/raft_node.go": "927c490db34fc6d587cabdfa9a4b12341965a8dd8d50e9018fc4283e27e9060d",
       "internal/clusterstore/raft_node_benchmark_test.go": "9ca60116520ca3372d269921287319f8bace90136251a0a53ef6190017b22a44",
       "internal/clusterstore/raft_node_edge_test.go": "96e501871efb902a91e05145a3373caf99919b3e59841d034e44236af1e1cdf5",
       "internal/clusterstore/raft_node_fuzz_test.go": "612428b76c49601f17f87a5bf457fa5428ddc5fe202dfbfdbf5899a5588870a6",
       "internal/clusterstore/raft_node_snapshot.go": "c384eaefa7d2d25b8419e2abf8205d6a84d647e19343964c099a5d11d1fcbfff",
       "internal/clusterstore/raft_node_snapshot_test.go": "e31c94481ce269f0a25aeb8335d339afc651b22b9fe2928d25a4070843c1165d",
       "internal/clusterstore/raft_node_test.go": "223f87936a2d1f3ecce3a48c3f9848e6d70fd9cab50498ab4e494ff1b83d67cc",
-      "internal/clusterstore/raft_operations.go": "64dd6f99783fde279598232c595e4cd2ed68ae66e5695adfb43552d6d9ee8c30",
-      "internal/clusterstore/raft_operations_test.go": "3964a6cb576bd3aebc8155d60d1b153bd40b7ddbf3849008b044bf09b37a5126",
+      "internal/clusterstore/raft_operations.go": "0256054b04219580c7c0e0ec2060bb5cc2bef2d9d6577423945a9e4ed2ff8031",
+      "internal/clusterstore/raft_operations_test.go": "20dfb1bf748411aa9430214dc2ef992b54e171d4b3aead36ecd28ef0110eee2a",
       "internal/clusterstore/raft_packet.go": "06479c13069fae94b6e9db95900185eec64a3d2544e0a14b4c7b7f759ddc8026",
       "internal/clusterstore/raft_packet_test.go": "5b3291021ac1c30b48b1b4a4b0fa2c1d580febfac48ce3a8996ba068b0ffeafc",
-      "internal/clusterstore/raft_persistence.go": "eec4935fc7f2db19cfcfa2c0cc9a8fdbbb433ae8c70ea0a7aa75b5bddb103139",
+      "internal/clusterstore/raft_persistence.go": "f1e1045e26a5a09e20f64f6e845fcd8ca2a96fe5d2a4889d0125497caef5d332",
       "internal/clusterstore/raft_proposal.go": "976d331f896e92988d7d5882767fc3e4b107bbe81418d9034b5d71eb06804d73",
       "internal/clusterstore/raft_proposal_operation.go": "97ad9cf3f4f5bb24ba3180c814bac4793972bf11ee99890be8e59993582ddad6",
       "internal/clusterstore/raft_proposal_operation_test.go": "24ba3fd96841a0b9e90bf19ef85a91284e4c2f24c558c63b6fb73320d96d8696",
@@ -458,7 +464,7 @@
     }
   },
   "commands": [
-    "go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit|BenchmarkRaftResponseTerm)$' -benchmem '-benchtime=100x' '-count=3'",
+    "go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit|BenchmarkRaftResponseTerm|BenchmarkRaftElection)$' -benchmem '-benchtime=100x' '-count=3'",
     "go test ./internal/actor '-run=^$' '-bench=^(BenchmarkSystem_RaftExecute|BenchmarkVirtualPlacementTCP)$' -benchmem '-benchtime=300x' '-count=3'",
     "go test ./internal/actor '-run=^$' '-bench=^(BenchmarkContext_Tell|BenchmarkSystem_Raft(LocalGet|ConsistentGet))$' -benchmem '-benchtime=300ms' '-count=3'"
   ],
@@ -475,18 +481,18 @@
           "benchtime": "100x",
           "samples": [
             [
-              2766854,
-              545,
+              4801360,
+              548,
               4
             ],
             [
-              2430288,
+              7679014,
+              550,
+              4
+            ],
+            [
+              2438901,
               544,
-              4
-            ],
-            [
-              2465688,
-              545,
               4
             ]
           ]
@@ -497,17 +503,17 @@
           "benchtime": "100x",
           "samples": [
             [
-              2445853,
-              847,
+              3568140,
+              848,
               6
             ],
             [
-              3333138,
+              6330508,
               849,
               6
             ],
             [
-              2426357,
+              2352208,
               847,
               6
             ]
@@ -519,17 +525,17 @@
           "benchtime": "100x",
           "samples": [
             [
-              2974058,
-              846,
+              2421408,
+              848,
               6
             ],
             [
-              4459835,
+              4264001,
               847,
               6
             ],
             [
-              2379387,
+              2492035,
               848,
               6
             ]
@@ -541,18 +547,18 @@
           "benchtime": "100x",
           "samples": [
             [
-              8141897,
+              8929600,
               2733,
               28
             ],
             [
-              4761313,
-              2733,
+              8501811,
+              2735,
               28
             ],
             [
-              4863493,
-              2734,
+              4702514,
+              2733,
               28
             ]
           ]
@@ -563,19 +569,63 @@
           "benchtime": "100x",
           "samples": [
             [
-              2529369,
+              2524123,
               258,
               3
             ],
             [
-              4691905,
+              4374506,
               260,
               3
             ],
             [
-              2503605,
-              257,
+              2542446,
+              256,
               3
+            ]
+          ]
+        },
+        {
+          "label": "单投票竞选",
+          "benchmark": "BenchmarkRaftElection/single-voter",
+          "benchtime": "100x",
+          "samples": [
+            [
+              6270622,
+              737,
+              8
+            ],
+            [
+              4650553,
+              735,
+              8
+            ],
+            [
+              2974388,
+              733,
+              8
+            ]
+          ]
+        },
+        {
+          "label": "三投票竞选",
+          "benchmark": "BenchmarkRaftElection/three-voters",
+          "benchtime": "100x",
+          "samples": [
+            [
+              11692117,
+              2575,
+              25
+            ],
+            [
+              8618233,
+              2574,
+              25
+            ],
+            [
+              5049394,
+              2575,
+              25
             ]
           ]
         }
@@ -592,18 +642,18 @@
           "benchtime": "300x",
           "samples": [
             [
-              2558664,
-              3844,
+              3714544,
+              3899,
               52
             ],
             [
-              3594662,
-              3883,
+              4329177,
+              3901,
               52
             ],
             [
-              2425173,
-              4009,
+              2667110,
+              3903,
               52
             ]
           ]
@@ -614,19 +664,19 @@
           "benchtime": "300x",
           "samples": [
             [
-              5007577,
-              220136,
-              2952
+              5489300,
+              227521,
+              3054
             ],
             [
-              4716274,
-              216715,
-              2901
+              7173558,
+              249003,
+              3354
             ],
             [
-              4923677,
-              220436,
-              2947
+              5111019,
+              222833,
+              2983
             ]
           ]
         },
@@ -636,19 +686,19 @@
           "benchtime": "300x",
           "samples": [
             [
-              4831111,
-              211220,
-              2820
+              6096937,
+              229045,
+              3068
             ],
             [
-              4451762,
-              205432,
-              2742
+              5616260,
+              223075,
+              2983
             ],
             [
-              4584807,
-              208113,
-              2776
+              5379000,
+              218496,
+              2924
             ]
           ]
         }
@@ -665,18 +715,18 @@
           "benchtime": "300ms",
           "samples": [
             [
-              8698,
-              1412,
+              8801,
+              1400,
               22
             ],
             [
-              8770,
-              1418,
+              8683,
+              1402,
               22
             ],
             [
-              8440,
-              1420,
+              8448,
+              1423,
               22
             ]
           ]
@@ -687,18 +737,18 @@
           "benchtime": "300ms",
           "samples": [
             [
-              9207,
-              1762,
+              11019,
+              1765,
               26
             ],
             [
-              9046,
+              9607,
+              1754,
+              26
+            ],
+            [
+              9355,
               1753,
-              26
-            ],
-            [
-              9221,
-              1752,
               26
             ]
           ]
@@ -716,17 +766,17 @@
           "benchtime": "300ms",
           "samples": [
             [
-              35.57,
+              48.45,
               32,
               0
             ],
             [
-              37.21,
+              47.18,
               32,
               0
             ],
             [
-              36.39,
+              40.86,
               32,
               0
             ]
@@ -736,9 +786,9 @@
     }
   },
   "rawLogs": {
-    "storage": "sample=1\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/clusterstore\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkRaftMajorityCommit-12    \t     100\t   8141897 ns/op\t    2733 B/op\t      28 allocs/op\nBenchmarkRaftIncoming/vote-new-term-12         \t     100\t   2766854 ns/op\t     545 B/op\t       4 allocs/op\nBenchmarkRaftIncoming/append-new-term-12       \t     100\t   2445853 ns/op\t     847 B/op\t       6 allocs/op\nBenchmarkRaftIncoming/append-same-term-12      \t     100\t   2974058 ns/op\t     846 B/op\t       6 allocs/op\nBenchmarkRaftResponseTerm-12                   \t     100\t   2529369 ns/op\t     258 B/op\t       3 allocs/op\nPASS\nsample=2\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/clusterstore\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkRaftMajorityCommit-12    \t     100\t   4761313 ns/op\t    2733 B/op\t      28 allocs/op\nBenchmarkRaftIncoming/vote-new-term-12         \t     100\t   2430288 ns/op\t     544 B/op\t       4 allocs/op\nBenchmarkRaftIncoming/append-new-term-12       \t     100\t   3333138 ns/op\t     849 B/op\t       6 allocs/op\nBenchmarkRaftIncoming/append-same-term-12      \t     100\t   4459835 ns/op\t     847 B/op\t       6 allocs/op\nBenchmarkRaftResponseTerm-12                   \t     100\t   4691905 ns/op\t     260 B/op\t       3 allocs/op\nPASS\nsample=3\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/clusterstore\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkRaftMajorityCommit-12    \t     100\t   4863493 ns/op\t    2734 B/op\t      28 allocs/op\nBenchmarkRaftIncoming/vote-new-term-12         \t     100\t   2465688 ns/op\t     545 B/op\t       4 allocs/op\nBenchmarkRaftIncoming/append-new-term-12       \t     100\t   2426357 ns/op\t     847 B/op\t       6 allocs/op\nBenchmarkRaftIncoming/append-same-term-12      \t     100\t   2379387 ns/op\t     848 B/op\t       6 allocs/op\nBenchmarkRaftResponseTerm-12                   \t     100\t   2503605 ns/op\t     257 B/op\t       3 allocs/op\nPASS\n",
-    "actor": "sample=1\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   2558664 ns/op\t    3844 B/op\t      52 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   5007577 ns/op\t  220136 B/op\t    2952 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   4831111 ns/op\t  211220 B/op\t    2820 allocs/op\nPASS\nsample=2\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   3594662 ns/op\t    3883 B/op\t      52 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   4716274 ns/op\t  216715 B/op\t    2901 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   4451762 ns/op\t  205432 B/op\t    2742 allocs/op\nPASS\nsample=3\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   2425173 ns/op\t    4009 B/op\t      52 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   4923677 ns/op\t  220436 B/op\t    2947 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   4584807 ns/op\t  208113 B/op\t    2776 allocs/op\nPASS\n",
-    "read": "sample=1\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftLocalGet-12         \t   41653\t      8698 ns/op\t    1412 B/op\t      22 allocs/op\nBenchmarkSystem_RaftConsistentGet-12    \t   38353\t      9207 ns/op\t    1762 B/op\t      26 allocs/op\nBenchmarkContext_Tell-12                \t 9192326\t        35.57 ns/op\t      32 B/op\t       0 allocs/op\nPASS\nsample=2\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftLocalGet-12         \t   38275\t      8770 ns/op\t    1418 B/op\t      22 allocs/op\nBenchmarkSystem_RaftConsistentGet-12    \t   39260\t      9046 ns/op\t    1753 B/op\t      26 allocs/op\nBenchmarkContext_Tell-12                \t 8485922\t        37.21 ns/op\t      32 B/op\t       0 allocs/op\nPASS\nsample=3\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftLocalGet-12         \t   41474\t      8440 ns/op\t    1420 B/op\t      22 allocs/op\nBenchmarkSystem_RaftConsistentGet-12    \t   39145\t      9221 ns/op\t    1752 B/op\t      26 allocs/op\nBenchmarkContext_Tell-12                \t10799006\t        36.39 ns/op\t      32 B/op\t       0 allocs/op\nPASS\n"
+    "storage": "sample=1\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/clusterstore\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkRaftMajorityCommit-12    \t     100\t   8929600 ns/op\t    2733 B/op\t      28 allocs/op\nBenchmarkRaftElection/single-voter-12         \t     100\t   6270622 ns/op\t     737 B/op\t       8 allocs/op\nBenchmarkRaftElection/three-voters-12         \t     100\t  11692117 ns/op\t    2575 B/op\t      25 allocs/op\nBenchmarkRaftIncoming/vote-new-term-12        \t     100\t   4801360 ns/op\t     548 B/op\t       4 allocs/op\nBenchmarkRaftIncoming/append-new-term-12      \t     100\t   3568140 ns/op\t     848 B/op\t       6 allocs/op\nBenchmarkRaftIncoming/append-same-term-12     \t     100\t   2421408 ns/op\t     848 B/op\t       6 allocs/op\nBenchmarkRaftResponseTerm-12                  \t     100\t   2524123 ns/op\t     258 B/op\t       3 allocs/op\nPASS\nsample=2\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/clusterstore\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkRaftMajorityCommit-12    \t     100\t   8501811 ns/op\t    2735 B/op\t      28 allocs/op\nBenchmarkRaftElection/single-voter-12         \t     100\t   4650553 ns/op\t     735 B/op\t       8 allocs/op\nBenchmarkRaftElection/three-voters-12         \t     100\t   8618233 ns/op\t    2574 B/op\t      25 allocs/op\nBenchmarkRaftIncoming/vote-new-term-12        \t     100\t   7679014 ns/op\t     550 B/op\t       4 allocs/op\nBenchmarkRaftIncoming/append-new-term-12      \t     100\t   6330508 ns/op\t     849 B/op\t       6 allocs/op\nBenchmarkRaftIncoming/append-same-term-12     \t     100\t   4264001 ns/op\t     847 B/op\t       6 allocs/op\nBenchmarkRaftResponseTerm-12                  \t     100\t   4374506 ns/op\t     260 B/op\t       3 allocs/op\nPASS\nsample=3\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/clusterstore\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkRaftMajorityCommit-12    \t     100\t   4702514 ns/op\t    2733 B/op\t      28 allocs/op\nBenchmarkRaftElection/single-voter-12         \t     100\t   2974388 ns/op\t     733 B/op\t       8 allocs/op\nBenchmarkRaftElection/three-voters-12         \t     100\t   5049394 ns/op\t    2575 B/op\t      25 allocs/op\nBenchmarkRaftIncoming/vote-new-term-12        \t     100\t   2438901 ns/op\t     544 B/op\t       4 allocs/op\nBenchmarkRaftIncoming/append-new-term-12      \t     100\t   2352208 ns/op\t     847 B/op\t       6 allocs/op\nBenchmarkRaftIncoming/append-same-term-12     \t     100\t   2492035 ns/op\t     848 B/op\t       6 allocs/op\nBenchmarkRaftResponseTerm-12                  \t     100\t   2542446 ns/op\t     256 B/op\t       3 allocs/op\nPASS\n",
+    "actor": "sample=1\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   3714544 ns/op\t    3899 B/op\t      52 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   5489300 ns/op\t  227521 B/op\t    3054 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   6096937 ns/op\t  229045 B/op\t    3068 allocs/op\nPASS\nsample=2\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   4329177 ns/op\t    3901 B/op\t      52 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   7173558 ns/op\t  249003 B/op\t    3354 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   5616260 ns/op\t  223075 B/op\t    2983 allocs/op\nPASS\nsample=3\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   2667110 ns/op\t    3903 B/op\t      52 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   5111019 ns/op\t  222833 B/op\t    2983 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   5379000 ns/op\t  218496 B/op\t    2924 allocs/op\nPASS\n",
+    "read": "sample=1\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftLocalGet-12         \t   38282\t      8801 ns/op\t    1400 B/op\t      22 allocs/op\nBenchmarkSystem_RaftConsistentGet-12    \t   32847\t     11019 ns/op\t    1765 B/op\t      26 allocs/op\nBenchmarkContext_Tell-12                \t 6987523\t        48.45 ns/op\t      32 B/op\t       0 allocs/op\nPASS\nsample=2\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftLocalGet-12         \t   39991\t      8683 ns/op\t    1402 B/op\t      22 allocs/op\nBenchmarkSystem_RaftConsistentGet-12    \t   37910\t      9607 ns/op\t    1754 B/op\t      26 allocs/op\nBenchmarkContext_Tell-12                \t 7756329\t        47.18 ns/op\t      32 B/op\t       0 allocs/op\nPASS\nsample=3\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftLocalGet-12         \t   40648\t      8448 ns/op\t    1423 B/op\t      22 allocs/op\nBenchmarkSystem_RaftConsistentGet-12    \t   36481\t      9355 ns/op\t    1753 B/op\t      26 allocs/op\nBenchmarkContext_Tell-12                \t10710364\t        40.86 ns/op\t      32 B/op\t       0 allocs/op\nPASS\n"
   },
   "measurement": "Current implementation, identified by source SHA-256. Each sample contains mean ns/op, B/op and allocs/op reported by Go."
 }

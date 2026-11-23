@@ -60,7 +60,7 @@ func TestRaftNode_AtomicLocalEntry(t *testing.T) {
 			require.NoError(t, err)
 			campaignStorageNode(t, node)
 			if len(voters) == 1 {
-				require.EqualValues(t, 2, gate.count.Load(), "任期自投票与空操作各刷盘一次，空操作追加与提交不拆批")
+				require.EqualValues(t, 1, gate.count.Load(), "单投票组的自投票、空操作与提交原子刷盘")
 			}
 			gate.count.Store(0)
 			sequence := storage.journal.Sequence()
@@ -151,7 +151,7 @@ func TestRaftNode_AtomicElectionCommitsPreviousTerm(t *testing.T) {
 	require.NoError(t, err)
 	_, err = node.Campaign()
 	require.NoError(t, err)
-	require.EqualValues(t, 2, gate.count.Load())
+	require.EqualValues(t, 1, gate.count.Load())
 	require.Equal(t, RaftHardState{Term: 3, Vote: 1, Commit: 3}, node.hard)
 	entries, err := node.Committed(0)
 	require.NoError(t, err)

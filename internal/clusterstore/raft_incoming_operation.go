@@ -28,6 +28,8 @@ func (a *RaftActor) prepareWireOperation(operation *raftOperation) bool {
 		operation.term, err = a.node.prepareTermResponse(packet)
 	case packet.Type == RaftVoteRequest || packet.Type == RaftAppendRequest:
 		operation.incoming, err = a.node.prepareIncoming(packet)
+	case packet.Type == RaftVoteResponse && packet.Term == a.node.hard.Term:
+		operation.election, err = a.node.prepareElection(packet)
 	case packet.Type == RaftAppendResponse && packet.Term == a.node.hard.Term:
 		var out []RaftMessage
 		operation.commit, out, err = a.node.prepareCommit(packet)
@@ -87,6 +89,9 @@ func (operation *raftOperation) persistence() *raftPersistence {
 	}
 	if operation.commit != nil {
 		return &operation.commit.raftPersistence
+	}
+	if operation.election != nil {
+		return &operation.election.raftPersistence
 	}
 	return operation.term
 }

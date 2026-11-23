@@ -154,41 +154,14 @@ func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {
 
 // Campaign 由上层在选举超时后调用，自投票刷盘后才发送请求；Follower 重启从未当选状态开始。
 func (n *RaftNode) Campaign() ([]RaftMessage, error) {
-	if err := n.writable(); err != nil {
+	hard, last, term, entries, err := n.campaignUpdate()
+	if err != nil {
 		return nil, err
 	}
-	if n.role == RaftLeader {
-		return nil, ErrInvalidRaftUpdate
-	}
-	if n.hard.Term == ^uint64(0) {
-		return nil, ErrRaftExhausted
-	}
-	hard := n.hard
-	hard.Term++
-	hard.Vote = n.config.NodeID
-	if err := n.save(hard, nil); err != nil {
+	if err := n.save(hard, entries); err != nil {
 		return nil, err
 	}
-	n.role, n.leader = RaftCandidate, 0
-	n.votes = map[uint64]bool{n.config.NodeID: true}
-	if len(n.config.Voters) == 1 {
-		return n.becomeLeader()
-	}
-	last, err := n.storage.LastIndex()
-	if err != nil {
-		return nil, n.fail(err)
-	}
-	term, err := n.storage.Term(last)
-	if err != nil {
-		return nil, n.fail(err)
-	}
-	var messages []RaftMessage
-	for _, id := range n.config.Voters {
-		if id != n.config.NodeID {
-			messages = append(messages, n.message(RaftVoteRequest, id, 0, last, term))
-		}
-	}
-	return messages, nil
+	return n.campaignMessages(last, term)
 }
 
 // Heartbeat 发送有界日志批次或重试未确认批次，不累计内部发送队列。
@@ -271,11 +244,7 @@ func (n *RaftNode) Step(m RaftMessage) ([]RaftMessage, error) {
 	case RaftVoteRequest:
 		return n.vote(m)
 	case RaftVoteResponse:
-		if n.role != RaftCandidate || m.Reject {
-			return nil, nil
-		}
-		n.votes[m.From] = true
-		if len(n.votes) > len(n.config.Voters)/2 {
+		if n.electionVote(m) {
 			return n.becomeLeader()
 		}
 	case RaftAppendRequest:
@@ -339,28 +308,14 @@ func (n *RaftNode) vote(m RaftMessage) ([]RaftMessage, error) {
 }
 
 func (n *RaftNode) becomeLeader() ([]RaftMessage, error) {
-	last, err := n.storage.LastIndex()
+	hard, last, entries, err := n.leaderUpdate()
 	if err != nil {
-		return nil, n.fail(err)
-	}
-	if last == ^uint64(0) {
-		return nil, n.fail(ErrRaftExhausted)
-	}
-	if err := n.saveLocalEntry(RaftEntry{Index: last + 1, Term: n.hard.Term}); err != nil {
-		return nil, n.fail(err)
-	}
-	n.role, n.leader = RaftLeader, n.config.NodeID
-	n.votes = nil
-	n.peers = make(map[uint64]*raftPeer)
-	for _, id := range n.config.Voters {
-		if id != n.config.NodeID {
-			n.peers[id] = &raftPeer{next: last + 1}
-		}
-	}
-	if err := n.advanceCommit(); err != nil {
 		return nil, err
 	}
-	return n.broadcast()
+	if err := n.save(hard, entries); err != nil {
+		return nil, n.fail(err)
+	}
+	return n.leaderMessages(last)
 }
 
 func (n *RaftNode) appendRequest(m RaftMessage) ([]RaftMessage, error) {

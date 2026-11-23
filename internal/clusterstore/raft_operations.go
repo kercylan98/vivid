@@ -69,6 +69,7 @@ type raftOperation struct {
 	incoming *raftIncoming
 	commit   *raftCommit
 	term     *raftPersistence
+	election *raftElection
 	timeout  time.Duration
 	control  bool
 }
@@ -291,7 +292,7 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 			continue
 		}
 		q.active = operation
-		prepared := a.prepareProposalOperation(operation) || a.prepareWireOperation(operation)
+		prepared := a.prepareProposalOperation(operation) || a.prepareWireOperation(operation) || a.prepareCampaignOperation(operation)
 		if prepared && operation.persistence() == nil {
 			q.active = nil
 			q.bytes -= request.size
@@ -367,6 +368,9 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 	}
 	if operation.commit != nil && operation.err == nil {
 		a.finishCommitOperation(operation)
+	}
+	if operation.election != nil && operation.err == nil {
+		a.finishElectionOperation(operation)
 	}
 	if operation.err != nil {
 		a.fail(operation.err)

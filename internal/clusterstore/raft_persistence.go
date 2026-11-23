@@ -9,6 +9,7 @@ type raftPersistence struct {
 	write   *raftStorageSave
 	hard    RaftHardState
 	phase   atomic.Uint32
+	revoked bool // 仅由邮箱标记；持久化完成不能据此重新授予已撤销的权限。
 }
 
 func (n *RaftNode) persistenceStorage() (*RaftStorage, *raftStorageMetrics) {
@@ -90,11 +91,13 @@ func (n *RaftNode) observePersistence(message RaftMessage) bool {
 		return false
 	}
 	if message.Term > term {
+		n.pending.revoked = true
 		n.termHint = max(n.termHint, message.Term)
 		n.follow(0)
 		return true
 	}
 	if message.Type == RaftAppendRequest || message.Type == RaftSnapshotRequest || message.Type == RaftReadRequest {
+		n.pending.revoked = true
 		n.follow(message.From)
 		return true
 	}
