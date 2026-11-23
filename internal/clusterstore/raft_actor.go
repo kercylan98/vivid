@@ -272,7 +272,11 @@ func (a *RaftActor) start(ctx vivid.ActorContext) {
 		return
 	}
 	a.opts.Create = false
-	a.node, err = NewRaftNode(a.storage)
+	var storage raftNodeStorage = a.storage
+	if provider, ok := ctx.System().(vivid.MetricsProvider); ok && provider.IsMetricsEnabled() {
+		storage = newRaftStorageMetrics(storage, provider.Metrics())
+	}
+	a.node, err = newRaftNode(storage)
 	if err == nil {
 		a.transfer, err = NewRaftSnapshotTransfer(a.node, a.opts.SnapshotBudget)
 	}
