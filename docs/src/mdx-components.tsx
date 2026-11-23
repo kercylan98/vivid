@@ -1,4 +1,5 @@
 import { Mermaid } from '@/components/mermaid';
+import { BenchmarkResults, BenchmarkDataLink } from '@/components/benchmark-results';
 import { Step, Steps } from 'fumadocs-ui/components/steps';
 import defaultMdxComponents from 'fumadocs-ui/mdx';
 import type { MDXComponents } from 'mdx/types';
@@ -7,6 +8,8 @@ export function getMDXComponents(components?: MDXComponents): MDXComponents {
   return {
     ...defaultMdxComponents,
     Mermaid,
+    BenchmarkResults,
+    BenchmarkDataLink,
     Step,
     Steps,
     ...components,

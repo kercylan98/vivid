@@ -1,0 +1,62 @@
+---
+title: 基准测试
+description: 协调存储、Actor 消息与虚拟 Actor 冷激活的测量范围、图表和复现方法。
+---
+
+本页展示当前实现的基准状态，包括耗时、内存分配、样本范围与复现方法。图表保留每次采样，表格报告中位数。结果仅适用于下述环境与负载，不是部署环境的延迟、吞吐或容量保证；代码变化后应重新测量。
+
+## 测试环境与口径
+
+| 项目 | 条件 |
+| --- | --- |
+| 测量日期 | 2026-11-23 |
+| 工具链 | Go 1.27.0 |
+| 平台 | Windows / amd64 |
+| CPU | Intel Core i5-10400F @ 2.90GHz，12 个逻辑处理器 |
+| WAL | 本机文件与真实 Sync；设备型号未记录 |
+| 采样 | 每项 3 次，保留全部样本 |
+| 计时 | 协调核心固定 100 次，Actor 写入与冷激活固定 300 次，读取与 Tell 每次 300ms |
+
+正式采样不与构建、回归测试或剖析并行。`ns/op` 是基准计时范围内的平均耗时；`B/op` 与 `allocs/op` 是累计分配的平均值，不代表存活内存。Actor 基准还可能计入系统后台消息的分配。三次样本不能用于推导 P99 或生产稳定性。
+
+## 协调存储
+
+`BenchmarkRaftIncoming` 的三项包含入站请求校验、状态准备、本地 WAL 与完成接纳。`BenchmarkRaftMajorityCommit` 包含本地提案追加、匹配批次确认和提交刷盘；确认由基准驱动，**不包含远端 WAL、Actor、网络或状态机应用**。它们不能表示真实多节点多数派写入延迟。
+
+<BenchmarkResults group="coordination" />
+
+提交项包含两次本地 Sync，存储耗时受设备与运行环境影响。[协调节点](/docs/cluster/coordination#持久化与超时)说明持久化、诊断与请求等待的使用边界。
+
+## Actor 写入与冷激活
+
+`BenchmarkSystem_RaftExecute` 包含单投票协调节点的 Ask、持久化与状态机结果。`BenchmarkVirtualPlacementTCP` 使用本机 TCP，包含首次路由、归属查询与认领、激活、业务准入和应答；自动与显式入口分别测量。它们不代表跨地域延迟，也不等于稳定路由命中后的调用成本。
+
+<BenchmarkResults group="actor" />
+
+## Actor 读取
+
+`BenchmarkSystem_RaftLocalGet` 与 `BenchmarkSystem_RaftConsistentGet` 均包含 Ask 与 64 字节值的返回副本。本地读取只检查已应用状态，一致性读取在单投票节点上检查当前任期的提交边界；本地读取不能替代一致性读取。此处没有测量真实跨节点多数派读确认。
+
+<BenchmarkResults group="reads" />
+
+## Tell 投递
+
+`BenchmarkContext_Tell` 测量异步投递，消息为空结构体，接收行为为空。计时结束不等于所有业务处理完成，不能据此计算业务请求吞吐。信封按组分配，显示为 `0 allocs/op` 时仍可能发生摊销分配与共享存活期。
+
+<BenchmarkResults group="tell" />
+
+## 复现与原始数据
+
+从仓库根目录执行。PowerShell 中含点号的参数应整体引用；保持消息、次数和计时范围一致，正式采样期间避免同时运行构建、回归测试或剖析。
+
+```powershell
+go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit)$' -benchmem '-benchtime=100x' '-count=3'
+
+go test ./internal/actor '-run=^$' '-bench=^(BenchmarkSystem_RaftExecute|BenchmarkVirtualPlacementTCP)$' -benchmem '-benchtime=300x' '-count=3'
+
+go test ./internal/actor '-run=^$' '-bench=^(BenchmarkContext_Tell|BenchmarkSystem_Raft(LocalGet|ConsistentGet))$' -benchmem '-benchtime=300ms' '-count=3'
+```
+
+原始数据包含当前实现的全部样本、命令参数与源码指纹；图表和数值表由同一份数据生成。
+
+<BenchmarkDataLink />

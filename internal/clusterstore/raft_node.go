@@ -376,20 +376,33 @@ func (n *RaftNode) appendRequest(m RaftMessage) ([]RaftMessage, error) {
 }
 
 func (n *RaftNode) appendResponse(m RaftMessage) ([]RaftMessage, error) {
+	peer, out, err := n.acknowledgeAppend(m)
+	if err != nil || peer == nil {
+		return out, err
+	}
+	before := n.hard.Commit
+	if err := n.advanceCommit(); err != nil {
+		return nil, err
+	}
+	return n.afterAppendResponse(m.From, n.hard.Commit != before)
+}
+
+// acknowledgeAppend 只接纳当前复制批次的确认，不提前发布提交位置。
+func (n *RaftNode) acknowledgeAppend(m RaftMessage) (*raftPeer, []RaftMessage, error) {
 	if n.role != RaftLeader {
-		return nil, nil
+		return nil, nil, nil
 	}
 	peer := n.peers[m.From]
 	if peer == nil || peer.snapshot || peer.request == 0 || m.Request != peer.request || m.Index != peer.previous {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if m.Reject {
 		if peer.previous <= peer.match {
-			return nil, nil
+			return nil, nil, nil
 		}
 		last, err := n.storage.LastIndex()
 		if err != nil {
-			return nil, n.fail(err)
+			return nil, nil, n.fail(err)
 		}
 		hint := m.Hint
 		if hint == 0 {
@@ -400,10 +413,11 @@ func (n *RaftNode) appendResponse(m RaftMessage) ([]RaftMessage, error) {
 		} // 失败响应不能跳过本地日志
 		peer.next = max(peer.match+1, hint)
 		peer.request = 0
-		return n.sendAppend(m.From)
+		out, err := n.sendAppend(m.From)
+		return nil, out, err
 	}
 	if m.Match != peer.sent {
-		return nil, ErrInvalidRaftMessage
+		return nil, nil, ErrInvalidRaftMessage
 	}
 	peer.match = max(peer.match, m.Match)
 	peer.request = 0
@@ -412,30 +426,40 @@ func (n *RaftNode) appendResponse(m RaftMessage) ([]RaftMessage, error) {
 	} else {
 		peer.next = peer.match + 1
 	}
-	before := n.hard.Commit
-	if err := n.advanceCommit(); err != nil {
-		return nil, err
-	}
-	if n.hard.Commit != before {
+	return peer, nil, nil
+}
+
+func (n *RaftNode) afterAppendResponse(id uint64, committed bool) ([]RaftMessage, error) {
+	if committed {
 		return n.broadcast()
 	}
 	last, err := n.storage.LastIndex()
 	if err != nil {
 		return nil, n.fail(err)
 	}
-	if peer.match < last {
-		return n.sendAppend(m.From)
+	if peer := n.peers[id]; peer != nil && peer.match < last {
+		return n.sendAppend(id)
 	}
 	return nil, nil
 }
 
 func (n *RaftNode) advanceCommit() error {
+	index, err := n.commitIndex()
+	if err != nil || index == n.hard.Commit {
+		return err
+	}
+	hard := n.hard
+	hard.Commit = index
+	return n.save(hard, nil)
+}
+
+func (n *RaftNode) commitIndex() (uint64, error) {
 	last, err := n.storage.LastIndex()
 	if err != nil {
-		return n.fail(err)
+		return 0, n.fail(err)
 	}
 	if last <= n.hard.Commit {
-		return nil
+		return n.hard.Commit, nil
 	}
 	matches := make([]uint64, 0, len(n.config.Voters))
 	matches = append(matches, last)
@@ -447,18 +471,16 @@ func (n *RaftNode) advanceCommit() error {
 	sort.Slice(matches, func(i, j int) bool { return matches[i] < matches[j] })
 	index := matches[(len(matches)-1)/2]
 	if index <= n.hard.Commit {
-		return nil
+		return n.hard.Commit, nil
 	}
 	term, err := n.storage.Term(index)
 	if err != nil {
-		return n.fail(err)
+		return 0, n.fail(err)
 	}
 	if term != n.hard.Term {
-		return nil
+		return n.hard.Commit, nil
 	}
-	hard := n.hard
-	hard.Commit = index
-	return n.save(hard, nil)
+	return index, nil
 }
 
 func (n *RaftNode) broadcast() ([]RaftMessage, error) {

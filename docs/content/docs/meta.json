@@ -36,6 +36,8 @@
         "cluster/remoting",
         "---可观测性---",
         "config/metrics",
+        "---基准测试---",
+        "benchmarks",
         "---扩展---",
         "config/errors",
         "config/actor-system-config",

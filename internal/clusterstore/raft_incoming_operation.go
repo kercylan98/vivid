@@ -6,7 +6,7 @@ import (
 	"github.com/kercylan98/vivid"
 )
 
-func (a *RaftActor) prepareIncomingOperation(operation *raftOperation) bool {
+func (a *RaftActor) prepareWireOperation(operation *raftOperation) bool {
 	message, ok := operation.request.message.(*RaftWire)
 	if !ok || message == nil || a.node == nil || a.available() != nil {
 		return false
@@ -16,21 +16,44 @@ func (a *RaftActor) prepareIncomingOperation(operation *raftOperation) bool {
 		return false
 	}
 	packet, err := DecodeRaftPacket(message.Data)
-	if err != nil || packet.Type != RaftVoteRequest && packet.Type != RaftAppendRequest {
+	if err != nil || packet.Type != RaftVoteRequest && packet.Type != RaftAppendRequest && packet.Type != RaftAppendResponse {
 		return false
 	}
 	if !a.sender(&operation.context, packet.From) || !a.node.validMessage(packet) {
 		return true
 	}
+	if packet.Type == RaftAppendResponse && (packet.Term != a.node.hard.Term || a.node.termHint > a.node.hard.Term) {
+		return false // 新任期应答仍沿用通用任期转换，不能在此绕过持久化。
+	}
 	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
-	operation.incoming, err = a.node.prepareIncoming(packet)
-	if err != nil {
+	if packet.Type == RaftAppendResponse {
+		var out []RaftMessage
+		operation.commit, out, err = a.node.prepareCommit(packet)
+		if err == nil {
+			a.messages(&operation.context, out)
+		}
+	} else {
+		operation.incoming, err = a.node.prepareIncoming(packet)
+	}
+	if operation.persistence() == nil {
 		a.finishReceive(&operation.context, beforeTerm, beforeRole, false, time.Now())
 		a.apply(&operation.context)
 		a.checkExecutions(&operation.context)
 		a.checkReads(&operation.context)
 	}
 	return true
+}
+
+func (a *RaftActor) finishCommitOperation(operation *raftOperation) {
+	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
+	out, err := a.node.advanceCommitSave(operation.commit)
+	if err == nil {
+		a.messages(&operation.context, out)
+	}
+	a.finishReceive(&operation.context, beforeTerm, beforeRole, false, time.Now())
+	a.apply(&operation.context)
+	a.checkExecutions(&operation.context)
+	a.checkReads(&operation.context)
 }
 
 func (a *RaftActor) finishIncomingOperation(operation *raftOperation) {
@@ -52,6 +75,9 @@ func (operation *raftOperation) persistence() *raftPersistence {
 	}
 	if operation.incoming != nil {
 		return &operation.incoming.raftPersistence
+	}
+	if operation.commit != nil {
+		return &operation.commit.raftPersistence
 	}
 	return nil
 }
