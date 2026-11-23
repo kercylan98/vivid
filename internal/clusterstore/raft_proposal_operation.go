@@ -1,18 +1,12 @@
 package clusterstore
 
-import (
-	"time"
-
-	"github.com/kercylan98/vivid"
-)
-
 // prepareProposalOperation 在邮箱线程完成校验和准备；仅真实 WAL 及其指标包装使用分离路径。
 // 其他内部存储实现继续串行处理，不假设任意包装器都允许后台读写分离。
 func (a *RaftActor) prepareProposalOperation(operation *raftOperation) bool {
 	if a.node == nil {
 		return false
 	}
-	storage, _ := a.node.proposalStorage()
+	storage, _ := a.node.persistenceStorage()
 	if storage == nil {
 		return false
 	}
@@ -48,34 +42,4 @@ func (a *RaftActor) finishProposalOperation(operation *raftOperation) {
 	a.apply(&operation.context)
 	a.checkExecutions(&operation.context)
 	a.checkReads(&operation.context)
-}
-
-func (a *RaftActor) duringProposal(ctx vivid.ActorContext, message vivid.Message) bool {
-	q := a.operations
-	if q == nil || q.closing || q.active == nil || q.active.proposal == nil {
-		return false
-	}
-	switch m := message.(type) {
-	case RaftRuntimeLocalGet:
-		a.localGet(ctx, m)
-		return true
-	case RaftRuntimeLocalLog:
-		a.read(ctx, m.After)
-		return true
-	case *RaftWire:
-		if m == nil {
-			return true
-		}
-		// 这里只观察完整普通共识包；快照分块仍由原串行传输流程校验和安装。
-		packet, err := DecodeRaftPacket(m.Data)
-		if err == nil && a.sender(ctx, packet.From) && a.node.observeProposal(packet) {
-			q.status = a.runtimeStatus()
-		}
-	case raftActorTick:
-		if m.lifetime == a.lifetime {
-			a.expireExecutions(ctx, time.Now())
-			a.expireReads(ctx, time.Now())
-		}
-	}
-	return false
 }

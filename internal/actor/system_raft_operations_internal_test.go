@@ -165,3 +165,45 @@ func TestSystem_RaftOperationsStopWaitsForStorage(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 2, last)
 }
+
+func TestSystem_RaftOperationsSlowFollowerDiagnostics(t *testing.T) {
+	n := newRaftRuntimeNetwork(t, false, nil)
+	leader := n.leader(t, 1, 2, 3)
+	base := n.command(t, leader, clusterstore.Command{Operation: clusterstore.Put, Key: "base", Value: []byte("saved")})
+	n.committed(t, base, 1, 2, 3)
+	slow := leader%3 + 1
+	require.NoError(t, n.systems[slow].Stop(3*time.Second))
+	gate := newOperationMetricsGate(t)
+	n.start(t, slow, false, vivid.WithActorSystemEnableMetrics(true), vivid.WithActorSystemMetrics(gate))
+	t.Cleanup(func() {
+		select {
+		case <-gate.resume:
+		default:
+			close(gate.resume)
+		}
+	})
+	n.committed(t, base, slow)
+	gate.armed.Store(true)
+	select {
+	case <-gate.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("副本未进入授票或复制持久化入口")
+	}
+	status := n.status(t, slow)
+	require.True(t, status.Busy)
+	require.Equal(t, clusterstore.RaftFollower, status.Role)
+	require.Equal(t, []byte("saved"), n.get(t, slow, "base").Value, "副本等待期间仍可读取已应用数据")
+	var majority []uint64
+	for id := uint64(1); id <= 3; id++ {
+		if id != slow {
+			majority = append(majority, id)
+		}
+	}
+	leader = n.leader(t, majority...)
+	accepted := n.command(t, leader, clusterstore.Command{Operation: clusterstore.Put, Key: "after", Value: []byte("new")})
+	n.committed(t, accepted, majority...)
+	require.False(t, n.get(t, slow, "after").Exists, "等待中的副本不能提前应用后续提交")
+	close(gate.resume)
+	n.committed(t, accepted, 1, 2, 3)
+	require.Equal(t, []byte("new"), n.get(t, slow, "after").Value)
+}

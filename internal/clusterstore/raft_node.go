@@ -99,7 +99,7 @@ type RaftNode struct {
 	peers    map[uint64]*raftPeer
 	failed   error
 	read     *raftReadRound
-	proposal *raftProposal
+	pending  *raftPersistence
 	termHint uint64 // 已校验但尚未持久化的任期，只能用于停止旧角色，不能授予新权限
 }
 
@@ -328,24 +328,13 @@ func (n *RaftNode) Committed(after uint64) ([]RaftEntry, error) {
 }
 
 func (n *RaftNode) vote(m RaftMessage) ([]RaftMessage, error) {
-	last, err := n.storage.LastIndex()
+	hard, reply, err := n.voteUpdate(m, n.hard)
+	if err == nil && !reply.Reject {
+		err = n.save(hard, nil)
+	}
 	if err != nil {
-		return nil, n.fail(err)
+		return nil, err
 	}
-	term, err := n.storage.Term(last)
-	if err != nil {
-		return nil, n.fail(err)
-	}
-	grant := (n.hard.Vote == 0 || n.hard.Vote == m.From) && (m.LogTerm > term || m.LogTerm == term && m.Index >= last)
-	if grant {
-		hard := n.hard
-		hard.Vote = m.From
-		if err := n.save(hard, nil); err != nil {
-			return nil, err
-		}
-	}
-	reply := n.message(RaftVoteResponse, m.From, 0, 0, 0)
-	reply.Reject = !grant
 	return []RaftMessage{reply}, nil
 }
 
@@ -376,37 +365,13 @@ func (n *RaftNode) becomeLeader() ([]RaftMessage, error) {
 
 func (n *RaftNode) appendRequest(m RaftMessage) ([]RaftMessage, error) {
 	n.follow(m.From)
-	reply := n.message(RaftAppendResponse, m.From, m.Request, m.Index, 0)
-	last, err := n.storage.LastIndex()
-	if err != nil {
-		return nil, n.fail(err)
-	}
-	base, _, err := n.storage.LogBase()
-	if err != nil {
-		return nil, n.fail(err)
-	}
-	previousTerm, err := n.storage.Term(m.Index)
-	if errors.Is(err, ErrRaftEntryMissing) || errors.Is(err, ErrRaftCompacted) || err == nil && previousTerm != m.LogTerm {
-		reply.Reject = true
-		reply.Hint = max(uint64(1), m.Index)
-		if m.Index > last && last != ^uint64(0) {
-			reply.Hint = last + 1
-		}
-		if m.Index < base && base != ^uint64(0) {
-			reply.Hint = base + 1
-		}
-		return []RaftMessage{reply}, nil
+	hard, reply, err := n.appendUpdate(m, n.hard)
+	if err == nil && !reply.Reject {
+		err = n.save(hard, m.Entries)
 	}
 	if err != nil {
-		return nil, n.fail(err)
-	}
-	matched := m.Index + uint64(len(m.Entries))
-	hard := n.hard
-	hard.Commit = max(hard.Commit, min(m.Commit, matched))
-	if err := n.save(hard, m.Entries); err != nil {
 		return nil, err
 	}
-	reply.Match = matched
 	return []RaftMessage{reply}, nil
 }
 

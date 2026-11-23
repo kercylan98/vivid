@@ -84,17 +84,17 @@ func TestRaftProposal_StableStateAndHigherTerm(t *testing.T) {
 	} {
 		invalid := message
 		mutate(&invalid)
-		require.False(t, node.observeProposal(invalid))
+		require.False(t, node.observePersistence(invalid))
 		require.Equal(t, RaftLeader, node.role)
 		require.Zero(t, node.termHint)
 	}
-	require.True(t, node.observeProposal(message))
+	require.True(t, node.observePersistence(message))
 	require.Equal(t, RaftFollower, node.role)
 	require.Zero(t, node.leader)
 	require.EqualValues(t, 1, node.hard.Term, "观察更高任期不等于已刷盘，也不能提前授票")
 	require.EqualValues(t, 5, node.termHint)
 	message.Term = 3
-	require.True(t, node.observeProposal(message))
+	require.False(t, node.observePersistence(message), "低于最高已观察任期的乱序消息不能覆盖角色线索")
 	require.EqualValues(t, 5, node.termHint, "乱序消息不能降低已观察任期")
 	_, _, err = node.advanceProposal(proposal)
 	require.ErrorIs(t, err, ErrRaftStorageBusy)
@@ -154,7 +154,7 @@ func TestRaftProposal_CompletionAndMetrics(t *testing.T) {
 			require.NoError(t, err)
 			_, _, err = node.advanceProposal(proposal)
 			require.ErrorIs(t, err, ErrInvalidRaftUpdate)
-			require.Same(t, next, node.proposal)
+			require.Same(t, &next.raftPersistence, node.pending)
 			require.NoError(t, next.persist())
 			_, _, err = node.advanceProposal(next)
 			require.NoError(t, err)
@@ -177,7 +177,7 @@ func TestRaftProposal_SameTermLeaderCancels(t *testing.T) {
 	node, _, _ := newProposalNode(t, []uint64{1, 2, 3})
 	proposal, err := node.prepareProposal([]byte("stale"))
 	require.NoError(t, err)
-	require.True(t, node.observeProposal(RaftMessage{Cluster: node.cluster, Type: RaftReadRequest, From: 2, To: 1, Term: node.hard.Term, Request: 1, Index: 1}))
+	require.True(t, node.observePersistence(RaftMessage{Cluster: node.cluster, Type: RaftReadRequest, From: 2, To: 1, Term: node.hard.Term, Request: 1, Index: 1}))
 	require.Equal(t, RaftFollower, node.role)
 	require.EqualValues(t, 2, node.leader)
 	require.NoError(t, proposal.persist())
@@ -195,7 +195,7 @@ func TestRaftProposal_ObservedTermSaveFailure(t *testing.T) {
 	proposal, err := node.prepareProposal([]byte("stale"))
 	require.NoError(t, err)
 	message := RaftMessage{Cluster: node.cluster, Type: RaftVoteRequest, From: 2, To: 1, Term: 9, Index: 2, LogTerm: 1}
-	require.True(t, node.observeProposal(message))
+	require.True(t, node.observePersistence(message))
 	require.NoError(t, proposal.persist())
 	_, out, err := node.advanceProposal(proposal)
 	require.ErrorIs(t, err, ErrRaftNotLeader)
@@ -223,7 +223,7 @@ func TestRaftProposal_PersistenceFailure(t *testing.T) {
 		require.Error(t, err)
 		require.Zero(t, index)
 		require.Empty(t, out)
-		require.Nil(t, node.proposal)
+		require.Nil(t, node.pending)
 		require.EqualValues(t, 1, node.hard.Commit)
 		if capacity {
 			require.ErrorIs(t, err, ErrJournalCapacity)

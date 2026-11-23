@@ -66,11 +66,12 @@ type raftOperation struct {
 	done     chan struct{}
 	err      error
 	proposal *raftProposal
+	incoming *raftIncoming
 	timeout  time.Duration
 	control  bool
 }
 
-// raftActorOperations 仅由所属邮箱访问。普通后台操作独占核心状态；提案只把 WAL 交给后台。
+// raftActorOperations 仅由所属邮箱访问。普通后台操作独占核心状态；分离持久化只把 WAL 交给后台。
 // 两者均以 done 关闭交接，不能以状态快照或在途指标代替完成。
 type raftActorOperations struct {
 	active  *raftOperation
@@ -148,7 +149,7 @@ func (a *RaftActor) operationMessage(ctx vivid.ActorContext, value vivid.Message
 			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied})
 		}
 	default:
-		if a.duringProposal(ctx, message) {
+		if a.duringPersistence(ctx, message) {
 			return
 		}
 		a.enqueueOperation(ctx, message)
@@ -288,12 +289,16 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 			continue
 		}
 		q.active = operation
-		if a.prepareProposalOperation(operation) && operation.proposal == nil {
+		prepared := a.prepareProposalOperation(operation) || a.prepareIncomingOperation(operation)
+		if prepared && operation.persistence() == nil {
 			q.active = nil
 			q.bytes -= request.size
 			q.status = a.runtimeStatus()
 			a.flushOperation(&operation.context)
 			continue
+		}
+		if operation.persistence() != nil {
+			q.status = a.runtimeStatus()
 		}
 		go func() {
 			completed := false
@@ -306,8 +311,8 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 				close(operation.done)
 				operation.context.system.Tell(operation.context.ref, operation)
 			}()
-			if operation.proposal != nil {
-				operation.proposal.persist()
+			if persistence := operation.persistence(); persistence != nil {
+				persistence.persist()
 			} else {
 				a.process(&operation.context, request.message, request.admitted)
 			}
@@ -354,6 +359,9 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 	q.bytes -= operation.request.size
 	if operation.proposal != nil && operation.err == nil {
 		a.finishProposalOperation(operation)
+	}
+	if operation.incoming != nil && operation.err == nil {
+		a.finishIncomingOperation(operation)
 	}
 	if operation.err != nil {
 		a.fail(operation.err)

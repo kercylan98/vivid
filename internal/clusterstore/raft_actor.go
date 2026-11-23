@@ -369,6 +369,10 @@ func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) 
 			a.messages(ctx, out)
 		}
 	}
+	a.finishReceive(ctx, beforeTerm, beforeRole, activity, now)
+}
+
+func (a *RaftActor) finishReceive(ctx raftRuntimeContext, beforeTerm uint64, beforeRole RaftRole, activity bool, now time.Time) {
 	a.checkFailure()
 	if a.available() != nil {
 		return
