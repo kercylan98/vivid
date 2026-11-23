@@ -92,7 +92,9 @@ func TestSystem_RaftOperationsHigherTermAfterStall(t *testing.T) {
 	}
 	status := n.status(t, old)
 	require.True(t, status.Busy)
-	require.Equal(t, base.Index, status.Applied, "阻塞时读取最近完成的状态，不并发访问 RaftNode")
+	require.Equal(t, base.Index, status.Applied, "提案刷盘期间不提前应用")
+	local := n.get(t, old, "base")
+	require.True(t, local.Exists, "提案刷盘期间本地诊断仍可读取已应用状态")
 	// 重复启动消息不能在后台操作期间重新读取或替换共识状态。
 	n.systems[old].Tell(n.refs[old], new(vivid.OnLaunch))
 	n.partition(old)
@@ -107,8 +109,8 @@ func TestSystem_RaftOperationsHigherTermAfterStall(t *testing.T) {
 	n.partition()
 	require.Eventually(t, func() bool {
 		status := n.status(t, old)
-		return status.Busy && status.QueuedOperations != 0
-	}, 2*time.Second, 5*time.Millisecond, "高任期协议先排队，不能与在途存储并发修改状态")
+		return status.Busy && status.QueuedOperations != 0 && status.Role == clusterstore.RaftFollower
+	}, 2*time.Second, 5*time.Millisecond, "高任期先撤销旧角色，授票与复制确认仍等待持久化顺序")
 	close(gate.resume)
 	result, err := pending.Result()
 	require.NoError(t, err)

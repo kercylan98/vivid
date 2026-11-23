@@ -25,6 +25,18 @@ type RaftRuntimeGet struct {
 // 结果可能过期，不能代替 RaftRuntimeGet。
 type RaftRuntimeLocalGet struct{ Key string }
 
+func (a *RaftActor) localGet(ctx raftRuntimeContext, message RaftRuntimeLocalGet) {
+	result := RaftRuntimeRecord{Index: a.applied, Err: a.available()}
+	if result.Err == nil {
+		if !validKey(message.Key) {
+			result.Err = ErrInvalidCommand
+		} else {
+			result.Record, result.Exists = a.store.Get(message.Key)
+		}
+	}
+	ctx.Reply(result)
+}
+
 type raftReadWait struct {
 	sender   vivid.ActorRef
 	key      string

@@ -16,7 +16,7 @@ type raftReadRound struct {
 }
 
 func (n *RaftNode) beginRead() ([]RaftMessage, error) {
-	if err := n.available(); err != nil {
+	if err := n.writable(); err != nil {
 		return nil, err
 	}
 	if n.role != RaftLeader {

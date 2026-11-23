@@ -44,6 +44,9 @@ func (t *RaftSnapshotTransfer) Send(id uint64, now time.Time) (*SnapshotFrame, e
 	if err := t.Expire(now); err != nil {
 		return nil, err
 	}
+	if err := t.node.writable(); err != nil {
+		return nil, err
+	}
 	if session := t.outgoing[id]; session != nil {
 		return t.sendFrame(session)
 	}
@@ -107,6 +110,9 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 		if p.ID.To != t.node.config.NodeID || !t.member(p.ID.From) {
 			return nil, nil, ErrInvalidSnapshotPacket
 		}
+		if err := t.node.writable(); err != nil {
+			return nil, nil, err
+		}
 		if err := t.node.observeTerm(p.ID.Term); err != nil {
 			t.clear()
 			return nil, nil, err
@@ -119,6 +125,9 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 	}
 	if p.ID.From != t.node.config.NodeID || !t.member(p.ID.To) {
 		return nil, nil, ErrInvalidSnapshotPacket
+	}
+	if err := t.node.writable(); err != nil {
+		return nil, nil, err
 	}
 	if err := t.node.observeTerm(p.ReceiverTerm); err != nil {
 		t.clear()

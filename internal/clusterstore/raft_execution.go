@@ -43,34 +43,42 @@ func (a *RaftActor) execute(ctx raftRuntimeContext, message RaftRuntimeExecute, 
 }
 
 func (a *RaftActor) executeRequest(ctx raftRuntimeContext, message RaftRuntimeExecute, now time.Time, control bool) {
-	result := RaftRuntimeExecution{Err: a.available()}
-	if result.Err == nil && (message.Timeout < 0 || ctx.Sender() == nil) {
-		result.Err = ErrInvalidRaftExecution
+	data, err := a.executionData(ctx, message, now)
+	if err != nil {
+		a.replyExecution(ctx, ctx.Sender(), RaftRuntimeExecution{Err: err}, control)
+		return
 	}
-	if result.Err == nil && a.node.role != RaftLeader {
-		result.Err = ErrRaftNotLeader
+	result := RaftRuntimeExecution{Term: a.node.hard.Term}
+	var out []RaftMessage
+	result.Index, out, result.Err = a.node.Propose(data)
+	a.proposedExecution(ctx, message.Timeout, now, control, result, out)
+}
+
+func (a *RaftActor) executionData(ctx raftRuntimeContext, message RaftRuntimeExecute, now time.Time) ([]byte, error) {
+	err := a.available()
+	if err == nil && (message.Timeout < 0 || ctx.Sender() == nil) {
+		err = ErrInvalidRaftExecution
 	}
-	if result.Err == nil && len(a.executions) >= a.opts.MaxPendingExecutions {
+	if err == nil && a.node.role != RaftLeader {
+		err = ErrRaftNotLeader
+	}
+	if err == nil && len(a.executions) >= a.opts.MaxPendingExecutions {
 		a.expireExecutions(ctx, now)
 		if len(a.executions) >= a.opts.MaxPendingExecutions {
-			result.Err = ErrRaftExecutionCapacity
+			err = ErrRaftExecutionCapacity
 		}
 	}
-	if result.Err != nil {
-		a.replyExecution(ctx, ctx.Sender(), result, control)
-		return
+	if err != nil {
+		return nil, err
 	}
 	data, err := EncodeCommand(message.Command)
 	if err == nil && len(data) == 0 {
 		err = ErrInvalidCommand
 	}
-	if err != nil {
-		a.replyExecution(ctx, ctx.Sender(), RaftRuntimeExecution{Err: err}, control)
-		return
-	}
-	result.Term = a.node.hard.Term
-	var out []RaftMessage
-	result.Index, out, result.Err = a.node.Propose(data)
+	return data, err
+}
+
+func (a *RaftActor) proposedExecution(ctx raftRuntimeContext, timeout time.Duration, now time.Time, control bool, result RaftRuntimeExecution, out []RaftMessage) {
 	if result.Err != nil {
 		// I/O 失败可能已落盘；广播失败也可能发生在本地保存或提交之后。
 		rejected := result.Index == 0 && (errors.Is(result.Err, ErrRaftCapacity) || errors.Is(result.Err, ErrJournalCapacity) || errors.Is(result.Err, ErrInvalidRaftUpdate) || errors.Is(result.Err, ErrRaftExhausted))
@@ -81,13 +89,13 @@ func (a *RaftActor) executeRequest(ctx raftRuntimeContext, message RaftRuntimeEx
 		a.checkFailure()
 		return
 	}
-	if message.Timeout == 0 {
-		message.Timeout = 5 * time.Second
+	if timeout == 0 {
+		timeout = 5 * time.Second
 	}
 	if a.executions == nil {
 		a.executions = make(map[uint64]raftExecutionWait)
 	}
-	a.executions[result.Index] = raftExecutionWait{sender: ctx.Sender(), term: result.Term, deadline: now.Add(message.Timeout), control: control}
+	a.executions[result.Index] = raftExecutionWait{sender: ctx.Sender(), term: result.Term, deadline: now.Add(timeout), control: control}
 	a.executionTerm = result.Term
 	a.messages(ctx, out)
 	a.checkFailure()

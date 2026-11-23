@@ -61,14 +61,17 @@ func (c *raftOperationContext) Tell(ref vivid.ActorRef, message vivid.Message) {
 }
 
 type raftOperation struct {
-	request raftOperationRequest
-	context raftOperationContext
-	done    chan struct{}
-	err     error
+	request  raftOperationRequest
+	context  raftOperationContext
+	done     chan struct{}
+	err      error
+	proposal *raftProposal
+	timeout  time.Duration
+	control  bool
 }
 
-// raftActorOperations 仅由所属邮箱访问。运行中的操作独占 RaftNode、存储和状态机；
-// done 关闭后才能重新访问这些状态，不能以状态快照或在途指标代替交接。
+// raftActorOperations 仅由所属邮箱访问。普通后台操作独占核心状态；提案只把 WAL 交给后台。
+// 两者均以 done 关闭交接，不能以状态快照或在途指标代替完成。
 type raftActorOperations struct {
 	active  *raftOperation
 	queue   [maxRaftOperations]raftOperationRequest
@@ -145,6 +148,9 @@ func (a *RaftActor) operationMessage(ctx vivid.ActorContext, value vivid.Message
 			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied})
 		}
 	default:
+		if a.duringProposal(ctx, message) {
+			return
+		}
 		a.enqueueOperation(ctx, message)
 	}
 }
@@ -282,6 +288,13 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 			continue
 		}
 		q.active = operation
+		if a.prepareProposalOperation(operation) && operation.proposal == nil {
+			q.active = nil
+			q.bytes -= request.size
+			q.status = a.runtimeStatus()
+			a.flushOperation(&operation.context)
+			continue
+		}
 		go func() {
 			completed := false
 			defer func() {
@@ -293,7 +306,11 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 				close(operation.done)
 				operation.context.system.Tell(operation.context.ref, operation)
 			}()
-			a.process(&operation.context, request.message, request.admitted)
+			if operation.proposal != nil {
+				operation.proposal.persist()
+			} else {
+				a.process(&operation.context, request.message, request.admitted)
+			}
 			completed = true
 		}()
 	}
@@ -335,6 +352,9 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 	<-operation.done
 	q.active = nil
 	q.bytes -= operation.request.size
+	if operation.proposal != nil && operation.err == nil {
+		a.finishProposalOperation(operation)
+	}
 	if operation.err != nil {
 		a.fail(operation.err)
 		found := false

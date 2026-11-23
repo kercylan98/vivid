@@ -194,15 +194,7 @@ func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitte
 	case RaftRuntimeGet:
 		a.get(ctx, message, admitted)
 	case RaftRuntimeLocalGet:
-		result := RaftRuntimeRecord{Index: a.applied, Err: a.available()}
-		if result.Err == nil {
-			if !validKey(message.Key) {
-				result.Err = ErrInvalidCommand
-			} else {
-				result.Record, result.Exists = a.store.Get(message.Key)
-			}
-		}
-		ctx.Reply(result)
+		a.localGet(ctx, message)
 	case RaftRuntimeRoute:
 		ctx.Reply(RaftRuntimeResult{Err: a.route(message)})
 	case raftActorTick:

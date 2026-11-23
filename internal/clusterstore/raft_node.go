@@ -99,6 +99,8 @@ type RaftNode struct {
 	peers    map[uint64]*raftPeer
 	failed   error
 	read     *raftReadRound
+	proposal *raftProposal
+	termHint uint64 // 已校验但尚未持久化的任期，只能用于停止旧角色，不能授予新权限
 }
 
 func NewRaftNode(storage *RaftStorage) (*RaftNode, error) {
@@ -152,7 +154,7 @@ func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {
 
 // Campaign 由上层在选举超时后调用，自投票刷盘后才发送请求；Follower 重启从未当选状态开始。
 func (n *RaftNode) Campaign() ([]RaftMessage, error) {
-	if err := n.available(); err != nil {
+	if err := n.writable(); err != nil {
 		return nil, err
 	}
 	if n.role == RaftLeader {
@@ -191,7 +193,7 @@ func (n *RaftNode) Campaign() ([]RaftMessage, error) {
 
 // Heartbeat 发送有界日志批次或重试未确认批次，不累计内部发送队列。
 func (n *RaftNode) Heartbeat() ([]RaftMessage, error) {
-	if err := n.available(); err != nil {
+	if err := n.writable(); err != nil {
 		return nil, err
 	}
 	if n.role != RaftLeader {
@@ -204,7 +206,7 @@ func (n *RaftNode) Heartbeat() ([]RaftMessage, error) {
 // 返回成功只保证本地保存，调用方应以 Commit 和已应用结果确认业务完成。
 // 本地保存后推进提交或广播失败时仍返回该位置，错误不能证明命令未生效。
 func (n *RaftNode) Propose(data []byte) (uint64, []RaftMessage, error) {
-	if err := n.available(); err != nil {
+	if err := n.writable(); err != nil {
 		return 0, nil, err
 	}
 	if n.role != RaftLeader {
@@ -238,6 +240,9 @@ func (n *RaftNode) Step(m RaftMessage) ([]RaftMessage, error) {
 	}
 	if !n.validMessage(m) {
 		return nil, ErrInvalidRaftMessage
+	}
+	if err := n.writable(); err != nil {
+		return nil, err
 	}
 	if err := n.observeTerm(m.Term); err != nil {
 		return nil, err
@@ -611,13 +616,17 @@ func (n *RaftNode) saveLocalEntry(entry RaftEntry) error {
 func (n *RaftNode) save(hard RaftHardState, entries []RaftEntry) error {
 	err := n.storage.Save(RaftUpdate{HardState: hard, Entries: entries})
 	if err != nil {
-		if !errors.Is(err, ErrRaftCapacity) && !errors.Is(err, ErrJournalCapacity) && !errors.Is(err, ErrInvalidRaftUpdate) {
-			n.fail(err)
-		}
-		return err
+		return n.saveError(err)
 	}
 	n.hard = hard
 	return nil
+}
+
+func (n *RaftNode) saveError(err error) error {
+	if !errors.Is(err, ErrRaftCapacity) && !errors.Is(err, ErrJournalCapacity) && !errors.Is(err, ErrInvalidRaftUpdate) {
+		n.fail(err)
+	}
+	return err
 }
 
 func (n *RaftNode) validMessage(m RaftMessage) bool {
