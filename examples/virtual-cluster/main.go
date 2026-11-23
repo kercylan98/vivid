@@ -99,5 +99,13 @@ func run() (err error) {
 		return err
 	}
 	fmt.Printf("ownership: exists=%t address=%s generation=%d\n", ownership.Exists, ownership.OwnerAddress, ownership.Generation)
+	if err := owner.DrainVirtualActors(5 * time.Second); err != nil {
+		return err
+	}
+	ownership, err = client.LookupVirtualActorOwnership("counter", "one").Result()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("drained: ownership exists=%t\n", ownership.Exists)
 	return nil
 }

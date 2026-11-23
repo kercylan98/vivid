@@ -172,6 +172,7 @@ func (v *virtualCoordinator) releaseOwnership(entry *virtualActivation) {
 	err := v.gate.backend.release(ctx, state.value)
 	cancel()
 	v.mu.Lock()
+	v.failDrainLocked(err)
 	entry.ownership = nil
 	after := state.after
 	var queued []virtualDelivery
@@ -196,6 +197,7 @@ func (v *virtualCoordinator) releaseOwnership(entry *virtualActivation) {
 	v.running--
 	v.startLocked()
 	v.finishOwnershipLocked()
+	v.finishDrainLocked()
 	v.mu.Unlock()
 }
 

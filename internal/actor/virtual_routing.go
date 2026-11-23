@@ -214,6 +214,7 @@ func (v *virtualCoordinator) checkRoute(batch *virtualRouteBatch) {
 	v.running--
 	v.startLocked()
 	v.finishOwnershipLocked()
+	v.finishDrainLocked()
 	v.mu.Unlock()
 }
 

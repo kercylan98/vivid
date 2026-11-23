@@ -125,10 +125,10 @@ Ask/Result、Future 生命周期及消息长度与缓冲读取。
 |------|--------|------|------|
 | 110000 | **ErrorFutureTimeout** | Result/Wait 超时未收到应答 | — |
 | 110001 | **ErrorFutureMessageTypeMismatch** | 应答类型与泛型声明不一致 | — |
-| 110002 | **ErrorFutureUnexpectedError** | 收到非预期错误 | — |
-| 110003 | **ErrorFutureInvalid** | 创建 Future 时参数非法（如 timeout） | ErrorIllegalArgument |
+| 110002 | **ErrorFutureUnexpected** | 收到非预期错误 | — |
+| 110003 | **ErrorFutureInvalid** | Future 操作参数无效，如未提供托管任务 | ErrorIllegalArgument |
 | 110004 | **ErrorInvalidMessageLength** | 消息长度非法（如 Remoting 协议层） | ErrorIllegalArgument |
-| 110005 | **ErrorReadMessageBufferFailed** | 读消息缓冲失败 | — |
+| 110005 | **ErrorReadMessageBuffer** | 读消息缓冲失败 | — |
 
 ### 参数与调度
 
@@ -186,8 +186,9 @@ ActorRef 解析、格式及 Agent 引用。
 |------|--------|------|------|
 | 160003 | **ErrorVirtualRouteUnavailable** | 本次无法解析或确认虚拟目标 | — |
 | 160004 | **ErrorVirtualRouteOverloaded** | 发送端在途逻辑投递达到上限 | — |
-| 160005 | **ErrorVirtualOutcomeUnknown** | 激活或投递结果未知，不可据此自动重试 | — |
+| 160005 | **ErrorVirtualOutcomeUnknown** | 激活、投递或归属写入结果未知，不可据此自动重试 | — |
 | 160006 | **ErrorVirtualOwnershipConflict** | 归属比较失败 | — |
+| 160007 | **ErrorVirtualActorsDraining** | 本节点不再接纳虚拟激活或业务 | — |
 
 ### 协调节点
 

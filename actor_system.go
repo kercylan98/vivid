@@ -71,6 +71,12 @@ type ActorSystem interface {
 	// 引用不绑定位置，不提供自动故障接管、业务状态恢复或持续唯一执行。
 	VirtualRef(kind string, name string) ActorRef
 
+	// DrainVirtualActors 永久关闭本节点的虚拟激活与业务准入，按普通邮箱顺序终止已有实例并等待归属释放。
+	// 不停止系统、协调服务或发送端路由；不迁移业务状态，也不等待 Stash 或异步业务完成。
+	// 省略 timeout 使用 StopTimeout，非正值一直等待；超时不撤销排空，重复调用等待同一次结果。
+	// 须在本系统 Actor 的消息线程、创建及收尾回调之外调用；Stop 可中断排空等待。
+	DrainVirtualActors(timeout ...time.Duration) error
+
 	// LookupVirtualActorOwnership 一致性查询归属，不激活业务，不使用位置缓存；须启用集群虚拟路由。
 	// 省略或非正 timeout 使用路由 Timeout，正值覆盖本次总预算；取消只结束等待。
 	LookupVirtualActorOwnership(kind, name string, timeout ...time.Duration) Future[VirtualActorOwnership]

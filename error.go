@@ -77,8 +77,9 @@ var (
 	ErrorVirtualPendingMessagesFull   = RegisterError(160002, "virtual pending messages full")                   // 等待虚拟 Actor 激活或钝化的消息已满
 	ErrorVirtualRouteUnavailable      = RegisterError(160003, "virtual route unavailable")                       // 本次无法解析或确认虚拟目标
 	ErrorVirtualRouteOverloaded       = RegisterError(160004, "virtual route concurrency limit exceeded")        // 发送端逻辑投递已满
-	ErrorVirtualOutcomeUnknown        = RegisterError(160005, "virtual operation outcome unknown")               // 激活或投递结果未知，不能自动重试
+	ErrorVirtualOutcomeUnknown        = RegisterError(160005, "virtual operation outcome unknown")               // 激活、投递或归属写入结果未知，不能自动重试
 	ErrorVirtualOwnershipConflict     = RegisterError(160006, "virtual ownership conflict")                      // 归属比较失败
+	ErrorVirtualActorsDraining        = RegisterError(160007, "virtual actors are draining")                     // 本节点不再接纳虚拟激活或业务
 )
 
 // Gossip 相关错误。

@@ -71,7 +71,7 @@ func (m *virtualIngressMailbox) discover(envelope vivid.Envelop, request *virtua
 			result.Status = virtual.DiscoveryStopped
 		case v.gate == nil || v.gate.group != request.Group || v.gate.owner.Address != v.system.Ref().GetAddress():
 			result.Status = virtual.DiscoveryInvalid
-		case !started || v.system.options.VirtualActorProviders[request.Kind] == nil:
+		case !started || v.drain != nil || v.system.options.VirtualActorProviders[request.Kind] == nil:
 			result.Status = virtual.DiscoveryUnavailable
 		default:
 			result.Status, result.Owner = virtual.DiscoveryAvailable, v.gate.owner.InstanceID

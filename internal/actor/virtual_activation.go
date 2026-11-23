@@ -94,6 +94,8 @@ func (m *virtualIngressMailbox) activate(envelope vivid.Envelop, request *virtua
 		status = virtual.ActivationInvalid
 	case v.gate.owner.InstanceID != request.Owner || v.gate.owner.Address != v.system.Ref().GetAddress():
 		status = virtual.ActivationConflict
+	case v.drain != nil:
+		status = virtual.ActivationUnavailable
 	case provider == nil:
 		status = virtual.ActivationUnavailable
 	case v.pending >= v.options.PendingMessageLimit:
