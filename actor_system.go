@@ -71,6 +71,15 @@ type ActorSystem interface {
 	// 引用不绑定位置，不提供自动故障接管、业务状态恢复或持续唯一执行。
 	VirtualRef(kind string, name string) ActorRef
 
+	// LookupVirtualActorOwnership 一致性查询归属，不激活业务，不使用位置缓存；须启用集群虚拟路由。
+	// 省略或非正 timeout 使用路由 Timeout，正值覆盖本次总预算；取消只结束等待。
+	LookupVirtualActorOwnership(kind, name string, timeout ...time.Duration) Future[VirtualActorOwnership]
+
+	// RevokeVirtualActorOwnership 在调用方已停止或可靠隔离旧所有者后，按完整快照和代次撤销归属。
+	// 不停止旧 Actor、不启动新实例、不重发未知写入；不匹配返回 ErrorVirtualOwnershipConflict。
+	// 成功返回 true；随后新逻辑调用可重新激活。等待预算与 LookupVirtualActorOwnership 相同。
+	RevokeVirtualActorOwnership(expected VirtualActorOwnership, timeout ...time.Duration) Future[bool]
+
 	// Probe 查询指定 Actor 的框架可用状态；重启初始化中或重启失败的 Actor 不可用。
 	// 本地直接查询，远程通过传输层应答；不执行用户行为，不保证业务健康或后续投递成功。
 	// 远程等待沿用 Ask：省略 timeout 使用系统默认值，首个值 <= 0 时不设超时；超时不撤销已投递请求。

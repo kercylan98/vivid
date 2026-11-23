@@ -17,6 +17,7 @@ import (
 // virtualCluster 只为已取得并发名额的投递启动任务，没有额外等待队列。
 type virtualCluster struct {
 	router  *virtualRouter
+	client  *virtualOwnershipClient
 	ctx     context.Context
 	cancel  context.CancelFunc
 	workers sync.WaitGroup // 协调器锁内登记；关闭准入后才等待
@@ -61,7 +62,7 @@ func (s *System) initializeVirtualCluster() error {
 		return err
 	}
 	ctx, cancel := context.WithCancel(s.options.Context)
-	s.virtualCoordinator.cluster = &virtualCluster{router: router, ctx: ctx, cancel: cancel}
+	s.virtualCoordinator.cluster = &virtualCluster{router: router, client: client, ctx: ctx, cancel: cancel}
 	return nil
 }
 

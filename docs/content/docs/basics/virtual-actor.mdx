@@ -127,3 +127,26 @@ Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时�
 无法解析或确认目标返回 `ErrorVirtualRouteUnavailable`，归属比较失败返回 `ErrorVirtualOwnershipConflict`。`ErrorVirtualOutcomeUnknown`、普通 Ask 超时或连接失败均不能证明业务尚未执行，不能直接重试有副作用的消息；业务仍需幂等与去重。
 
 当前支持按需激活、空闲钝化后的新代次及明确拒绝后的有界重定位。旧实例须完成收尾并释放归属，才能重新激活；异常退出留下的归属不会自动接管，同地址重启也不继承旧实例。尚无动态放置、自动故障接管、业务状态恢复或持续失权隔离，不能把归属记录或入队确认当作外部副作用的唯一执行保证。长期保存逻辑引用，物理 `ctx.Ref()` 只代表当前激活。
+
+## 异常退出后的显式恢复
+
+旧进程异常退出留下归属时，先在运行环境中停止或可靠隔离旧所有者及其外部写入能力，再查询并撤销该记录。网络超时、Gossip 不可达或新进程已在同地址启动，都不足以证明旧实例已被隔离。
+
+```go
+ownership, err := system.LookupVirtualActorOwnership("counter", "one").Result()
+if err != nil {
+    return err
+}
+if ownership.Exists {
+    // 调用前须已可靠隔离旧所有者；此操作本身不会停止它。
+    if _, err := system.RevokeVirtualActorOwnership(ownership).Result(); err != nil {
+        return err
+    }
+}
+```
+
+`LookupVirtualActorOwnership` 和 `RevokeVirtualActorOwnership` 要求启用集群虚拟路由，不要求调用节点托管协调存储或注册 Provider。查询直接读取多数派确认的归属，不使用位置缓存、不激活业务；快照含逻辑身份、集群名、代次、所有者地址与启动实例 ID。`Exists` 为 false 表示该次查询不存在记录，不保证之后仍不存在。
+
+撤销复核完整快照，并按代次条件删除；记录已变化或不存在时返回 `ErrorVirtualOwnershipConflict`，不会跟随新归属删除。成功返回 true 后，之后的新逻辑投递可按 `FirstCandidates` 重新激活；失败的旧消息不会自动恢复，业务状态也不会自动迁移。
+
+两项操作与逻辑投递共用 `RoutingConcurrency`，满额返回 `ErrorVirtualRouteOverloaded`。默认总预算使用路由 `Timeout`；可选正超时覆盖本次预算，非正值仍使用默认预算。`Close` 或超时结束等待，不撤回已发出的删除；`ErrorVirtualOutcomeUnknown` 后应重新查询实际归属，不能自动重试撤销或业务消息。

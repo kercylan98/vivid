@@ -94,5 +94,10 @@ func run() (err error) {
 	}
 	reply := result.(*counterMessage)
 	fmt.Printf("counter/one: %d (generation=%d)\n", reply.Total, reply.Generation)
+	ownership, err := client.LookupVirtualActorOwnership("counter", "one").Result()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("ownership: exists=%t address=%s generation=%d\n", ownership.Exists, ownership.OwnerAddress, ownership.Generation)
 	return nil
 }
