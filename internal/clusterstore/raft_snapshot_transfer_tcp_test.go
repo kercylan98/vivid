@@ -11,16 +11,25 @@ import (
 )
 
 func TestSnapshotTransfer_TCPAndWAL(t *testing.T) {
-	model, _, _, _ := transferFixture(t, 5, SnapshotTransferLimits{})
+	t.Run("voter", func(t *testing.T) { testSnapshotTransferTCP(t, false) })
+	t.Run("learner", func(t *testing.T) { testSnapshotTransferTCP(t, true) })
+}
+
+func testSnapshotTransferTCP(t *testing.T, learner bool) {
+	voters, learners := []uint64{1, 2, 3}, []uint64(nil)
+	if learner {
+		voters, learners = []uint64{1, 2}, []uint64{3}
+	}
+	model, _, _, _ := transferConfigurationFixture(t, 5, SnapshotTransferLimits{}, voters, learners)
 	snapshot, err := model.nodes[1].Snapshot()
 	require.NoError(t, err)
-	source, err := CreateRaftStorage(filepath.Join(t.TempDir(), "source.wal"), RaftConfig{GroupID: "test", NodeID: 1, Voters: []uint64{1, 2, 3}})
+	source, err := CreateRaftStorage(filepath.Join(t.TempDir(), "source.wal"), RaftConfig{GroupID: "test", NodeID: 1, Voters: voters, Learners: learners})
 	require.NoError(t, err)
 	defer source.Close()
 	require.NoError(t, source.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Vote: 1}}))
 	require.NoError(t, source.InstallSnapshot(snapshot))
 	targetPath := filepath.Join(t.TempDir(), "target.wal")
-	targetConfig := RaftConfig{GroupID: "test", NodeID: 3, Voters: []uint64{1, 2, 3}}
+	targetConfig := RaftConfig{GroupID: "test", NodeID: 3, Voters: voters, Learners: learners}
 	target, err := CreateRaftStorage(targetPath, targetConfig)
 	require.NoError(t, err)
 	defer target.Close()
@@ -106,6 +115,10 @@ func TestSnapshotTransfer_TCPAndWAL(t *testing.T) {
 	require.Equal(t, snapshot, actual)
 	node, err := NewRaftNode(restored)
 	require.NoError(t, err)
+	status, err := node.Status()
+	require.NoError(t, err)
+	require.Equal(t, learner, status.Learner)
+	require.Equal(t, learners, restored.Configuration().Learners)
 	entries, err := node.Committed(actual.Index)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)

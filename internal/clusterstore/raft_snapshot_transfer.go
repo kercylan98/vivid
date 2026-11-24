@@ -107,7 +107,7 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 		return nil, nil, ErrInvalidSnapshotPacket
 	}
 	if p.Type == SnapshotChunk {
-		if p.ID.To != t.node.config.NodeID || !t.member(p.ID.From) {
+		if p.ID.To != t.node.config.NodeID || !t.member(p.ID.From) || !t.node.config.voter(p.ID.From) {
 			return nil, nil, ErrInvalidSnapshotPacket
 		}
 		if err := t.node.writable(); err != nil {
@@ -123,7 +123,7 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 		frame, err := t.receive(p, now)
 		return frame, nil, err
 	}
-	if p.ID.From != t.node.config.NodeID || !t.member(p.ID.To) {
+	if p.ID.From != t.node.config.NodeID || !t.node.config.voter(p.ID.From) || !t.member(p.ID.To) {
 		return nil, nil, ErrInvalidSnapshotPacket
 	}
 	if err := t.node.writable(); err != nil {
@@ -238,12 +238,7 @@ func (t *RaftSnapshotTransfer) member(id uint64) bool {
 	if id == t.node.config.NodeID {
 		return false
 	}
-	for _, voter := range t.node.config.Voters {
-		if voter == id {
-			return true
-		}
-	}
-	return false
+	return t.node.config.member(id)
 }
 
 // Expire 使用调用方的本地单调时间，清理超时、任期/角色变化或再次压缩失效的会话。

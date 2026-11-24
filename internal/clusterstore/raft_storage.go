@@ -6,11 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 )
 
 const (
-	maxRaftVoters     = 256
+	maxRaftMembers    = 256
 	maxRaftGroupBytes = 128
 	maxRaftEntryBytes = 2 << 20
 	maxRaftEntries    = 1 << 16
@@ -28,13 +27,14 @@ var (
 	ErrRaftStorageBusy   = errors.New("raft storage has a pending save")
 )
 
-// RaftConfig 分别保存稳定组名、节点身份与带版本的投票配置，不保存通信地址。
-// NodeID 和 Voters 中的编号必须非零，Version 为 0 时使用初始版本 1；不支持直接修改成员配置。
+// RaftConfig 分别保存稳定组名、节点身份与带版本的成员配置，不保存通信地址。
+// 成员编号必须非零且角色互斥，NodeID 须属于成员；Version 为 0 时使用初始版本 1，不支持直接修改成员配置。
 type RaftConfig struct {
-	GroupID string
-	NodeID  uint64
-	Version uint64
-	Voters  []uint64
+	GroupID  string
+	NodeID   uint64
+	Version  uint64
+	Voters   []uint64
+	Learners []uint64 // 只接收复制，不参与竞选、授票或多数派确认
 }
 
 // RaftHardState 的 Vote 为当前 Term 已投给的成员，0 表示本任期尚未投票。
@@ -177,6 +177,7 @@ func (storage *RaftStorage) openJournal() error {
 func (s *RaftStorage) Configuration() RaftConfig {
 	config := s.config
 	config.Voters = append([]uint64(nil), config.Voters...)
+	config.Learners = append([]uint64(nil), config.Learners...)
 	return config
 }
 
@@ -328,8 +329,7 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 		return raftChange{}, ErrInvalidRaftUpdate
 	}
 	if hard.Vote != 0 {
-		member := sort.Search(len(s.config.Voters), func(i int) bool { return s.config.Voters[i] >= hard.Vote })
-		if member == len(s.config.Voters) || s.config.Voters[member] != hard.Vote {
+		if !s.config.voter(s.config.NodeID) || !s.config.voter(hard.Vote) {
 			return raftChange{}, ErrInvalidRaftUpdate
 		}
 	}

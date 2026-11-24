@@ -71,7 +71,7 @@ func (n *RaftNode) readRequest(m RaftMessage) []RaftMessage {
 
 func (n *RaftNode) readResponse(m RaftMessage) {
 	read := n.read
-	if n.role != RaftLeader || read == nil || read.ready || m.Reject || m.Term != read.term || m.Request != read.request || m.Index != read.index {
+	if n.role != RaftLeader || read == nil || read.ready || m.Reject || m.Term != read.term || m.Request != read.request || m.Index != read.index || !n.config.voter(m.From) {
 		return
 	}
 	read.acknowledged[m.From] = true

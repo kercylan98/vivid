@@ -13,7 +13,7 @@ import (
 
 var ErrRaftRuntimeClosed = errors.New("raft runtime is closed")
 
-// RaftActorOptions 的 Routes 绑定固定 NodeID 与通信引用，每个投票节点使用独立 ActorSystem。
+// RaftActorOptions 的 Routes 绑定全部固定成员的 NodeID 与通信引用，各成员使用独立 ActorSystem。
 // Create 只用于首次显式创建；同一实例重启时恢复已有 WAL，不自动重建缺失文件。
 type RaftActorOptions struct {
 	Path                 string
@@ -143,12 +143,12 @@ func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
 	if options.MaxPendingReads == 0 {
 		options.MaxPendingReads = 1024
 	}
-	if options.Path == "" || options.HeartbeatInterval <= 0 || options.ElectionMin <= 0 || options.HeartbeatInterval > options.ElectionMin/3 || options.ElectionMax <= options.ElectionMin || options.MaxPendingBytes < maxRaftPacketBytes || options.MaxPendingExecutions < 1 || options.MaxPendingReads < 1 || len(options.Routes) != len(config.Voters) {
+	if options.Path == "" || options.HeartbeatInterval <= 0 || options.ElectionMin <= 0 || options.HeartbeatInterval > options.ElectionMin/3 || options.ElectionMax <= options.ElectionMin || options.MaxPendingBytes < maxRaftPacketBytes || options.MaxPendingExecutions < 1 || options.MaxPendingReads < 1 || len(options.Routes) != len(config.Voters)+len(config.Learners) {
 		return nil, ErrInvalidRaftConfig
 	}
 	routes := make(map[uint64]vivid.ActorRef, len(options.Routes))
 	addresses := make(map[string]bool, len(options.Routes))
-	for _, id := range config.Voters {
+	for _, id := range raftMembers(config) {
 		ref := options.Routes[id]
 		if ref == nil || ref.IsVirtual() || ref.GetAddress() == "" || len(ref.String()) > maxRaftRouteBytes || addresses[ref.GetAddress()] {
 			return nil, ErrInvalidRaftConfig
@@ -294,7 +294,7 @@ func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 		return
 	}
 	if a.node.role != RaftLeader {
-		if !now.Before(a.electionDeadline) {
+		if a.node.config.voter(a.node.config.NodeID) && !now.Before(a.electionDeadline) {
 			out, err := a.node.Campaign()
 			if err != nil {
 				a.fail(err)
@@ -319,7 +319,7 @@ func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 	if a.available() != nil {
 		return
 	}
-	for _, id := range a.opts.Config.Voters {
+	for _, id := range a.node.members {
 		peer := a.node.peers[id]
 		if peer == nil || !peer.snapshot || a.pending[id] != nil {
 			continue

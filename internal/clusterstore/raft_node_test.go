@@ -135,9 +135,14 @@ func newRaftNetwork(t testing.TB, count int) *raftNetwork {
 	for i := range voters {
 		voters[i] = uint64(i + 1)
 	}
+	return newRaftConfigurationNetwork(t, voters, nil)
+}
+
+func newRaftConfigurationNetwork(t testing.TB, voters, learners []uint64) *raftNetwork {
+	t.Helper()
 	network := &raftNetwork{nodes: make(map[uint64]*RaftNode), disks: make(map[uint64]*memoryRaftStorage), blocked: make(map[uint64]bool), leaders: make(map[uint64]uint64), committed: make(map[uint64]RaftEntry)}
-	for _, id := range voters {
-		config, err := normalizeRaftConfig(RaftConfig{GroupID: "test", NodeID: id, Voters: voters})
+	for _, id := range append(append([]uint64(nil), voters...), learners...) {
+		config, err := normalizeRaftConfig(RaftConfig{GroupID: "test", NodeID: id, Voters: voters, Learners: learners})
 		require.NoError(t, err)
 		disk := &memoryRaftStorage{config: config}
 		node, err := newRaftNode(disk)

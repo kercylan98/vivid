@@ -7,23 +7,27 @@ import (
 
 const (
 	raftRecordMagic       = "VIVIDRF1"
-	raftConfigRecord      = 4
+	raftConfigRecord      = 5
 	raftUpdateRecord      = 2
-	raftConfigHeaderBytes = 29
+	raftConfigHeaderBytes = 31
 	raftUpdateHeaderBytes = 37
 	raftEntryHeaderBytes  = 20
 )
 
 func encodeRaftConfig(config RaftConfig) []byte {
-	data := make([]byte, 0, raftConfigHeaderBytes+len(config.GroupID)+len(config.Voters)*8)
+	data := make([]byte, 0, raftConfigHeaderBytes+len(config.GroupID)+(len(config.Voters)+len(config.Learners))*8)
 	data = append(data, raftRecordMagic...)
 	data = append(data, raftConfigRecord)
 	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.GroupID)))
 	data = binary.LittleEndian.AppendUint64(data, config.NodeID)
 	data = binary.LittleEndian.AppendUint64(data, config.Version)
 	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Voters)))
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Learners)))
 	data = append(data, config.GroupID...)
 	for _, id := range config.Voters {
+		data = binary.LittleEndian.AppendUint64(data, id)
+	}
+	for _, id := range config.Learners {
 		data = binary.LittleEndian.AppendUint64(data, id)
 	}
 	return data
@@ -35,12 +39,16 @@ func validRaftConfigRecord(data []byte) bool {
 	}
 	groupBytes := int(binary.LittleEndian.Uint16(data[9:]))
 	count := int(binary.LittleEndian.Uint16(data[27:]))
-	if groupBytes > maxRaftGroupBytes || count > maxRaftVoters || len(data) != raftConfigHeaderBytes+groupBytes+count*8 {
+	learners := int(binary.LittleEndian.Uint16(data[29:]))
+	if groupBytes > maxRaftGroupBytes || count+learners > maxRaftMembers || len(data) != raftConfigHeaderBytes+groupBytes+(count+learners)*8 {
 		return false
 	}
-	config := RaftConfig{GroupID: string(data[raftConfigHeaderBytes : raftConfigHeaderBytes+groupBytes]), NodeID: binary.LittleEndian.Uint64(data[11:]), Version: binary.LittleEndian.Uint64(data[19:]), Voters: make([]uint64, count)}
+	config := RaftConfig{GroupID: string(data[raftConfigHeaderBytes : raftConfigHeaderBytes+groupBytes]), NodeID: binary.LittleEndian.Uint64(data[11:]), Version: binary.LittleEndian.Uint64(data[19:]), Voters: make([]uint64, count), Learners: make([]uint64, learners)}
 	for i := range config.Voters {
 		config.Voters[i] = binary.LittleEndian.Uint64(data[raftConfigHeaderBytes+groupBytes+i*8:])
+	}
+	for i := range config.Learners {
+		config.Learners[i] = binary.LittleEndian.Uint64(data[raftConfigHeaderBytes+groupBytes+(count+i)*8:])
 	}
 	canonical, err := normalizeRaftConfig(config)
 	return err == nil && bytes.Equal(data, encodeRaftConfig(canonical))

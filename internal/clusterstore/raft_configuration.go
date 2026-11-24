@@ -3,6 +3,7 @@ package clusterstore
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"slices"
 	"sort"
 	"unicode/utf8"
 )
@@ -14,9 +15,14 @@ func raftGroupIdentity(config RaftConfig) [sha256.Size]byte {
 
 // raftConfigurationIdentity 绑定规范化后的版本与成员，成员排列不属于配置差异。
 func raftConfigurationIdentity(config RaftConfig) [sha256.Size]byte {
-	data := make([]byte, 0, 8+len(config.Voters)*8)
+	data := make([]byte, 0, 12+(len(config.Voters)+len(config.Learners))*8)
 	data = binary.LittleEndian.AppendUint64(data, config.Version)
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Voters)))
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Learners)))
 	for _, id := range config.Voters {
+		data = binary.LittleEndian.AppendUint64(data, id)
+	}
+	for _, id := range config.Learners {
 		data = binary.LittleEndian.AppendUint64(data, id)
 	}
 	return sha256.Sum256(data)
@@ -32,7 +38,7 @@ func raftGroupToken(config RaftConfig) [sha256.Size]byte {
 }
 
 func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
-	if config.GroupID == "" || len(config.GroupID) > maxRaftGroupBytes || !utf8.ValidString(config.GroupID) || config.NodeID == 0 || len(config.Voters) == 0 || len(config.Voters) > maxRaftVoters {
+	if config.GroupID == "" || len(config.GroupID) > maxRaftGroupBytes || !utf8.ValidString(config.GroupID) || config.NodeID == 0 || len(config.Voters) == 0 || len(config.Voters) > maxRaftMembers || len(config.Learners) > maxRaftMembers-len(config.Voters) {
 		return RaftConfig{}, ErrInvalidRaftConfig
 	}
 	if config.Version == 0 {
@@ -47,8 +53,41 @@ func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
 		}
 		found = found || id == config.NodeID
 	}
+	config.Learners = append([]uint64(nil), config.Learners...)
+	slices.Sort(config.Learners)
+	for i, id := range config.Learners {
+		if id == 0 || i > 0 && config.Learners[i-1] == id || config.voter(id) {
+			return RaftConfig{}, ErrInvalidRaftConfig
+		}
+		found = found || id == config.NodeID
+	}
 	if !found {
 		return RaftConfig{}, ErrInvalidRaftConfig
 	}
 	return config, nil
+}
+
+func (c RaftConfig) voter(id uint64) bool {
+	_, found := slices.BinarySearch(c.Voters, id)
+	return found
+}
+
+func (c RaftConfig) member(id uint64) bool {
+	if c.voter(id) {
+		return true
+	}
+	_, found := slices.BinarySearch(c.Learners, id)
+	return found
+}
+
+// raftMembers 在构造阶段合并复制目标；纯投票配置复用只读列表，不为每次广播分配。
+func raftMembers(config RaftConfig) []uint64 {
+	if len(config.Learners) == 0 {
+		return config.Voters
+	}
+	members := make([]uint64, 0, len(config.Voters)+len(config.Learners))
+	members = append(members, config.Voters...)
+	members = append(members, config.Learners...)
+	slices.Sort(members)
+	return members
 }

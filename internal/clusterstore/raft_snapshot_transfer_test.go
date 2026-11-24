@@ -12,7 +12,12 @@ import (
 
 func transferFixture(t testing.TB, records int, limits SnapshotTransferLimits) (*raftNetwork, *RaftSnapshotTransfer, *RaftSnapshotTransfer, *SnapshotTransferBudget) {
 	t.Helper()
-	network := newRaftNetwork(t, 3)
+	return transferConfigurationFixture(t, records, limits, []uint64{1, 2, 3}, nil)
+}
+
+func transferConfigurationFixture(t testing.TB, records int, limits SnapshotTransferLimits, voters, learners []uint64) (*raftNetwork, *RaftSnapshotTransfer, *RaftSnapshotTransfer, *SnapshotTransferBudget) {
+	t.Helper()
+	network := newRaftConfigurationNetwork(t, voters, learners)
 	network.campaign(t, 1)
 	network.drain(t)
 	network.blocked[3] = true

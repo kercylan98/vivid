@@ -86,7 +86,8 @@ func TestRaftConfiguration_InvalidRecord(t *testing.T) {
 	zero := bytes.Clone(valid)
 	binary.LittleEndian.PutUint64(zero[19:], 0)
 	// 旧记录没有配置版本，不能按新布局恢复或自动初始化。
-	legacy := append(bytes.Clone(valid[:19]), valid[27:]...)
+	legacy := append(bytes.Clone(valid[:19]), valid[27:29]...)
+	legacy = append(legacy, valid[31:]...)
 	legacy[8] = 1
 	for _, record := range [][]byte{zero, legacy} {
 		require.False(t, validRaftConfigRecord(record))

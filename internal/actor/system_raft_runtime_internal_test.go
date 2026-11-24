@@ -37,6 +37,7 @@ type raftRuntimeNetwork struct {
 	paths      map[uint64]string
 	backends   map[uint64]string
 	budgets    map[uint64]*clusterstore.SnapshotTransferBudget
+	config     clusterstore.RaftConfig
 }
 
 func (n *raftRuntimeNetwork) partition(ids ...uint64) {
@@ -118,8 +119,15 @@ func (n *raftRuntimeNetwork) forward(front net.Conn, backend string, id uint64) 
 
 func newRaftRuntimeNetwork(t *testing.T, isolated bool, prepare func(uint64, string), options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
 	t.Helper()
+	return newRaftRuntimeConfiguration(t, isolated, prepare, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2, 3}}, options...)
+}
+
+func newRaftRuntimeConfiguration(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
+	t.Helper()
 	n := &raftRuntimeNetwork{addresses: make(map[string]uint64), isolated: make(map[uint64]bool), links: make(map[*raftRuntimeLink]bool), systems: make(map[uint64]*System), refs: make(map[uint64]vivid.ActorRef), paths: make(map[uint64]string), backends: make(map[uint64]string), budgets: make(map[uint64]*clusterstore.SnapshotTransferBudget)}
-	for id := uint64(1); id <= 3; id++ {
+	n.config = config
+	count := uint64(len(config.Voters) + len(config.Learners))
+	for id := uint64(1); id <= count; id++ {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		n.listeners = append(n.listeners, listener)
@@ -157,7 +165,7 @@ func newRaftRuntimeNetwork(t *testing.T, isolated bool, prepare func(uint64, str
 		n.wg.Add(1)
 		go n.proxy(listener, n.backends[id], id)
 	}
-	for id := uint64(1); id <= 3; id++ {
+	for id := uint64(1); id <= count; id++ {
 		n.start(t, id, prepare == nil, options...)
 	}
 	return n
@@ -175,8 +183,10 @@ func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool, options
 	budget, err := clusterstore.NewSnapshotTransferBudget(clusterstore.SnapshotTransferLimits{})
 	require.NoError(t, err)
 	n.budgets[id] = budget
+	config := n.config
+	config.NodeID = id
 	driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{
-		Path: n.paths[id], Config: clusterstore.RaftConfig{GroupID: "runtime", NodeID: id, Voters: []uint64{1, 2, 3}}, Create: create, Routes: n.refs,
+		Path: n.paths[id], Config: config, Create: create, Routes: n.refs,
 		HeartbeatInterval: 20 * time.Millisecond, ElectionMin: 200 * time.Millisecond, ElectionMax: 400 * time.Millisecond, SnapshotBudget: budget,
 	})
 	require.NoError(t, err)
@@ -326,8 +336,18 @@ func TestSystem_RaftRuntimeIsolatedBootstrap(t *testing.T) {
 }
 
 func TestSystem_RaftRuntimeLargeSnapshot(t *testing.T) {
-	n := newRaftRuntimeNetwork(t, false, func(id uint64, path string) {
-		config := clusterstore.RaftConfig{GroupID: "runtime", NodeID: id, Voters: []uint64{1, 2, 3}}
+	t.Run("voter", func(t *testing.T) { testRaftRuntimeLargeSnapshot(t, false) })
+	t.Run("learner", func(t *testing.T) { testRaftRuntimeLargeSnapshot(t, true) })
+}
+
+func testRaftRuntimeLargeSnapshot(t *testing.T, learner bool) {
+	config := clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2, 3}}
+	if learner {
+		config.Voters, config.Learners = []uint64{1, 2}, []uint64{3}
+	}
+	n := newRaftRuntimeConfiguration(t, false, func(id uint64, path string) {
+		config := config
+		config.NodeID = id
 		storage, err := clusterstore.CreateRaftStorage(path, config)
 		require.NoError(t, err)
 		defer storage.Close()
@@ -347,11 +367,12 @@ func TestSystem_RaftRuntimeLargeSnapshot(t *testing.T) {
 		}
 		require.NoError(t, storage.Save(clusterstore.RaftUpdate{HardState: clusterstore.RaftHardState{Term: 1, Vote: 1, Commit: 6}, Entries: entries}))
 		require.NoError(t, storage.Compact(store.Snapshot()))
-	})
+	}, config)
 	leader := n.leader(t, 1, 2)
 	index := n.propose(t, leader, "snapshot-suffix")
 	n.committed(t, index, 1, 2, 3)
 	require.EqualValues(t, 6, n.status(t, 3).BaseIndex)
+	require.Equal(t, learner, n.status(t, 3).Learner)
 	result, err := n.systems[3].Ask(n.refs[3], clusterstore.RaftRuntimeLocalLog{}, time.Second).Result()
 	require.NoError(t, err)
 	log := result.(clusterstore.RaftRuntimeLog)

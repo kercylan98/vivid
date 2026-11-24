@@ -27,6 +27,8 @@ description: 协调存储、Actor 消息与虚拟 Actor 冷激活的测量范围
 
 `BenchmarkRaftElection` 测量本地竞选、自投票与当选空操作保存。单投票项包含一次 Sync，三投票项包含两次 Sync；三投票项的选票由基准驱动，不包含远端授票、网络或空操作的多数派复制提交。周期性的复制确认与压缩仅用于控制日志保留，不计入竞选耗时。
 
+`BenchmarkRaftLearnerReplication` 测量单投票 Leader 与一个固定 Learner 完成 64 字节日志的保存和复制确认，包含两份本地 WAL 的 Sync；不包含 Actor、网络、状态机应用或动态加入。Learner 的确认不计入投票多数派。
+
 <BenchmarkResults group="coordination" />
 
 提交项包含两次本地 Sync，存储耗时受设备与运行环境影响。[协调节点](/docs/cluster/coordination#持久化与超时)说明持久化、诊断与请求等待的使用边界。
@@ -54,7 +56,7 @@ description: 协调存储、Actor 消息与虚拟 Actor 冷激活的测量范围
 从仓库根目录执行。PowerShell 中含点号的参数应整体引用；保持消息、次数和计时范围一致，正式采样期间避免同时运行构建、回归测试或剖析。
 
 ```powershell
-go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit|BenchmarkRaftResponseTerm|BenchmarkRaftElection)$' -benchmem '-benchtime=100x' '-count=3'
+go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit|BenchmarkRaftResponseTerm|BenchmarkRaftElection|BenchmarkRaftLearnerReplication)$' -benchmem '-benchtime=100x' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkSystem_RaftExecute|BenchmarkVirtualPlacementTCP)$' -benchmem '-benchtime=300x' '-count=3'
 

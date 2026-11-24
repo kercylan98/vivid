@@ -11,6 +11,9 @@ func (n *RaftNode) campaignUpdate() (RaftHardState, uint64, uint64, []RaftEntry,
 	if err := n.available(); err != nil {
 		return RaftHardState{}, 0, 0, nil, err
 	}
+	if !n.config.voter(n.config.NodeID) {
+		return RaftHardState{}, 0, 0, nil, ErrRaftNotVoter
+	}
 	if n.pending != nil {
 		return RaftHardState{}, 0, 0, nil, ErrRaftStorageBusy
 	}
@@ -73,7 +76,7 @@ func (n *RaftNode) campaignMessages(last, term uint64) ([]RaftMessage, error) {
 }
 
 func (n *RaftNode) electionVote(m RaftMessage) bool {
-	if n.role != RaftCandidate || m.Reject {
+	if n.role != RaftCandidate || m.Reject || !n.config.voter(m.From) {
 		return false
 	}
 	n.votes[m.From] = true
@@ -142,7 +145,7 @@ func (n *RaftNode) leaderMessages(last uint64) ([]RaftMessage, error) {
 	n.role, n.leader = RaftLeader, n.config.NodeID
 	n.votes = nil
 	n.peers = make(map[uint64]*raftPeer)
-	for _, id := range n.config.Voters {
+	for _, id := range n.members {
 		if id != n.config.NodeID {
 			n.peers[id] = &raftPeer{next: last + 1}
 		}

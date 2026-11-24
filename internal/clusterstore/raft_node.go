@@ -10,6 +10,7 @@ const maxRaftMessageEntries = 64
 
 var (
 	ErrRaftNotLeader      = errors.New("raft node is not the leader")
+	ErrRaftNotVoter       = errors.New("raft learner cannot campaign")
 	ErrInvalidRaftMessage = errors.New("invalid raft message")
 	ErrRaftExhausted      = errors.New("raft term, index or request sequence exhausted")
 	ErrRaftNodeFailed     = errors.New("raft node is unavailable after fatal failure")
@@ -57,12 +58,14 @@ type RaftStatus struct {
 	ID, Term, Leader, Commit, LastIndex, BaseIndex uint64
 	ConfigurationVersion                           uint64
 	Role                                           RaftRole
+	Learner                                        bool
 }
 
 // RaftPeerStatus 暴露复制进度；SnapshotRequired 表示普通日志复制已无法补齐。
 type RaftPeerStatus struct {
 	ID, Match        uint64
 	SnapshotRequired bool
+	Learner          bool
 }
 
 type raftNodeStorage interface {
@@ -91,6 +94,7 @@ type raftPeer struct {
 type RaftNode struct {
 	storage  raftNodeStorage
 	config   RaftConfig
+	members  []uint64 // 规范化后的全部复制目标，与只含投票成员的多数派边界分开
 	cluster  [sha256.Size]byte
 	hard     RaftHardState
 	role     RaftRole
@@ -120,7 +124,7 @@ func newRaftNode(storage raftNodeStorage) (*RaftNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &RaftNode{storage: storage, config: config, hard: hard, cluster: raftGroupToken(config), peers: make(map[uint64]*raftPeer)}, nil
+	return &RaftNode{storage: storage, config: config, members: raftMembers(config), hard: hard, cluster: raftGroupToken(config), peers: make(map[uint64]*raftPeer)}, nil
 }
 
 func (n *RaftNode) Status() (RaftStatus, error) {
@@ -135,7 +139,7 @@ func (n *RaftNode) Status() (RaftStatus, error) {
 	if err != nil {
 		return RaftStatus{}, n.fail(err)
 	}
-	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, ConfigurationVersion: n.config.Version, Role: n.role}, nil
+	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, ConfigurationVersion: n.config.Version, Role: n.role, Learner: !n.config.voter(n.config.NodeID)}, nil
 }
 
 func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {
@@ -143,9 +147,9 @@ func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {
 		return nil, err
 	}
 	var result []RaftPeerStatus
-	for _, id := range n.config.Voters {
+	for _, id := range n.members {
 		if peer := n.peers[id]; peer != nil {
-			result = append(result, RaftPeerStatus{ID: id, Match: peer.match, SnapshotRequired: peer.snapshot})
+			result = append(result, RaftPeerStatus{ID: id, Match: peer.match, SnapshotRequired: peer.snapshot, Learner: !n.config.voter(id)})
 		}
 	}
 	return result, nil
@@ -439,7 +443,7 @@ func (n *RaftNode) commitIndex() (uint64, error) {
 
 func (n *RaftNode) broadcast() ([]RaftMessage, error) {
 	var messages []RaftMessage
-	for _, id := range n.config.Voters {
+	for _, id := range n.members {
 		if id == n.config.NodeID {
 			continue
 		}
@@ -574,9 +578,11 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 	if m.Cluster != n.cluster || m.To != n.config.NodeID || m.From == n.config.NodeID || m.Term == 0 {
 		return false
 	}
-	member := sort.Search(len(n.config.Voters), func(i int) bool { return n.config.Voters[i] >= m.From })
-	if member == len(n.config.Voters) || n.config.Voters[member] != m.From {
-		return false
+	if !n.config.voter(m.From) {
+		// Learner 只能返回复制确认；错误角色的更高任期不能扰动选举或授予 Leader 权限。
+		if !n.config.member(m.From) || m.Type != RaftAppendResponse && m.Type != RaftSnapshotResponse {
+			return false
+		}
 	}
 	return validRaftMessage(m)
 }

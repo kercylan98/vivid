@@ -126,7 +126,7 @@ func TestRaftStorage_InvalidConfig(t *testing.T) {
 		{GroupID: "g", NodeID: 1, Voters: []uint64{1, 1}},
 		{GroupID: "g", NodeID: 1, Voters: []uint64{0, 1}},
 		{GroupID: "g", NodeID: 1, Voters: []uint64{2, 3}},
-		{GroupID: "g", NodeID: 1, Voters: make([]uint64, maxRaftVoters+1)},
+		{GroupID: "g", NodeID: 1, Voters: make([]uint64, maxRaftMembers+1)},
 	} {
 		path := filepath.Join(t.TempDir(), "invalid.wal")
 		storage, err := CreateRaftStorage(path, config)
