@@ -2,7 +2,6 @@ package clusterstore
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -70,19 +69,14 @@ func (s *memoryRaftStorage) Save(update RaftUpdate) error {
 }
 
 func (s *memoryRaftStorage) Snapshot() (RaftSnapshot, error) {
-	if s.state.baseConfiguration != nil {
-		return RaftSnapshot{}, ErrRaftConfigurationUnsupported
-	}
 	snapshot := s.snapshot
 	snapshot.Data = bytes.Clone(snapshot.Data)
 	return snapshot, nil
 }
 
 func (s *memoryRaftStorage) SnapshotMetadata() (RaftSnapshotMetadata, error) {
-	if s.state.baseConfiguration != nil {
-		return RaftSnapshotMetadata{}, ErrRaftConfigurationUnsupported
-	}
-	return RaftSnapshotMetadata{Index: s.snapshot.Index, Term: s.snapshot.Term, Size: uint64(len(s.snapshot.Data)), Digest: sha256.Sum256(s.snapshot.Data)}, nil
+	digest, err := snapshotTransferDigest(s.snapshot)
+	return RaftSnapshotMetadata{Index: s.snapshot.Index, Term: s.snapshot.Term, Size: uint64(len(s.snapshot.Data)), Digest: digest}, err
 }
 
 func (s *memoryRaftStorage) Compact(data []byte) error {
@@ -115,11 +109,11 @@ func (s *memoryRaftStorage) InstallSnapshot(snapshot RaftSnapshot) error {
 	}
 	storage := RaftStorage{config: s.config, state: s.state}
 	// prepareSnapshot 仅查询状态，真实存储的可用性检查由磁盘用例覆盖。
-	hard, suffix, err := storage.prepareSnapshot(snapshot)
+	hard, suffix, configuration, err := storage.prepareSnapshot(snapshot)
 	if err != nil {
 		return err
 	}
-	return s.installSnapshot(snapshot, hard, suffix, nil)
+	return s.installSnapshot(snapshot, hard, suffix, configuration)
 }
 
 func (s *memoryRaftStorage) installSnapshot(snapshot RaftSnapshot, hard RaftHardState, suffix []RaftEntry, configuration *raftConfigurationProgress) error {
@@ -130,7 +124,12 @@ func (s *memoryRaftStorage) installSnapshot(snapshot RaftSnapshot, hard RaftHard
 	}
 	storage.state.install(change)
 	s.state = storage.state
-	snapshot.Data = bytes.Clone(snapshot.Data)
+	data, _, err := splitRaftSnapshot(snapshot)
+	if err != nil {
+		return err
+	}
+	prefix := raftSnapshotPrefix(snapshot.Index, snapshot.Term, encodeRaftCheckpointConfiguration(configuration))
+	snapshot.Data = append(prefix, data...)
 	s.snapshot = snapshot
 	return nil
 }

@@ -606,7 +606,7 @@ func validRaftMessage(m RaftMessage) bool {
 	case RaftAppendResponse:
 		return m.Request != 0 && m.LogTerm == 0 && m.Commit == 0 && len(m.Entries) == 0 && (m.Reject && m.Match == 0 || !m.Reject && m.Hint == 0)
 	case RaftSnapshotRequest:
-		return m.Request != 0 && m.Snapshot != nil && m.Index == m.Snapshot.Index && m.LogTerm == m.Snapshot.Term && m.LogTerm <= m.Term && m.Commit == 0 && len(m.Entries) == 0 && !m.Reject && m.Match == 0 && m.Hint == 0 && validateRaftSnapshot(*m.Snapshot) == nil
+		return m.Request != 0 && m.Snapshot != nil && m.Index == m.Snapshot.Index && m.LogTerm == m.Snapshot.Term && m.LogTerm <= m.Term && m.Commit == 0 && len(m.Entries) == 0 && !m.Reject && m.Match == 0 && m.Hint == 0 && !isRaftConfigurationSnapshot(m.Snapshot.Data) && validateRaftSnapshot(*m.Snapshot) == nil
 	case RaftSnapshotResponse:
 		return m.Request != 0 && m.Index != 0 && m.LogTerm == 0 && m.Commit == 0 && len(m.Entries) == 0 && m.Hint == 0 && (m.Reject && m.Match == 0 || !m.Reject && m.Match == m.Index)
 	case RaftReadRequest, RaftReadResponse:

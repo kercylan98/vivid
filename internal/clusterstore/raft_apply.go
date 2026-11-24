@@ -12,6 +12,9 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 			if err != nil {
 				return store, err
 			}
+			if isRaftConfigurationSnapshot(snapshot.Data) {
+				return store, ErrRaftConfigurationUnsupported
+			}
 			restored, err := Restore(snapshot.Data)
 			if err != nil {
 				return store, err

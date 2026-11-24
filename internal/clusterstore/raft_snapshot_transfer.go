@@ -3,7 +3,6 @@ package clusterstore
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/sha256"
 	"time"
 )
 
@@ -64,7 +63,7 @@ func (t *RaftSnapshotTransfer) Send(id uint64, now time.Time) (*SnapshotFrame, e
 	if err != nil {
 		return nil, t.node.fail(err)
 	}
-	if metadata.Size == 0 || metadata.Size > maxSnapshotBytes {
+	if metadata.Size == 0 || metadata.Size > maxRaftSnapshotBytes {
 		return nil, ErrInvalidSnapshot
 	}
 	if err := t.budget.reserve(metadata.Size); err != nil {
@@ -175,14 +174,15 @@ func (t *RaftSnapshotTransfer) receive(p SnapshotPacket, now time.Time) (*Snapsh
 	if end < p.ID.Size {
 		return t.reply(p.ID, end, false, false)
 	}
-	if sha256.Sum256(session.data) != p.ID.Digest {
+	snapshot := RaftSnapshot{Index: p.ID.Index, Term: p.ID.LogTerm, Data: session.data}
+	digest, err := snapshotTransferDigest(snapshot)
+	if err != nil || digest != p.ID.Digest {
 		t.dropIncoming()
 		return nil, ErrInvalidSnapshotPacket
 	}
-	snapshot := RaftSnapshot{Index: p.ID.Index, Term: p.ID.LogTerm, Data: session.data}
 	m := t.node.message(RaftSnapshotRequest, t.node.config.NodeID, p.ID.Request, p.ID.Index, p.ID.LogTerm)
 	m.From, m.Term, m.Snapshot = p.ID.From, p.ID.Term, &snapshot
-	_, err := t.node.Step(m)
+	_, err = t.node.Step(m)
 	t.dropIncoming()
 	if err != nil {
 		return nil, err

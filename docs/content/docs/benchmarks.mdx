@@ -15,7 +15,7 @@ description: 协调存储、快照、复制包、Actor 消息与虚拟 Actor 冷
 | CPU | Intel Core i5-10400F @ 2.90GHz，12 个逻辑处理器 |
 | WAL | 本机文件与真实 Sync；设备型号未记录 |
 | 采样 | 每项 3 次，保留全部样本 |
-| 计时 | 协调核心固定 100 次，快照固定 30 次，Actor 写入与冷激活固定 300 次，多数派判据、复制包、读取与 Tell 每次 300ms |
+| 计时 | 协调核心固定 100 次，快照压缩与恢复固定 30 次，Actor 写入与冷激活固定 300 次，其余每次 300ms |
 
 正式采样不与构建、回归测试或剖析并行。`ns/op` 是基准计时范围内的平均耗时；`B/op` 与 `allocs/op` 是累计分配的平均值，不代表存活内存。Actor 基准还可能计入系统后台消息的分配。三次样本不能用于推导 P99 或生产稳定性。
 
@@ -38,6 +38,16 @@ description: 协调存储、快照、复制包、Actor 消息与虚拟 Actor 冷
 `BenchmarkRaftCheckpoint` 使用固定成员，状态机包含 1 千或 1 万条记录，每条值为 64 字节。压缩计时包含快照文件持久化、WAL 重写、入口切换与回收，不包含调用前的业务更新和快照生成；恢复计时包含打开 WAL、校验并加载快照与关闭存储。均使用本机文件和真实 `Sync`，不包含网络传输，也不测量动态成员切换。
 
 <BenchmarkResults group="checkpoint" />
+
+## 快照导出与分块
+
+`BenchmarkRaftSnapshotExport` 使用一个 64 KiB 值，分别测量元数据查询与完整快照读取。元数据查询只读取文件信息并计算传输摘要，不加载业务文件；完整读取包含文件加载、摘要检查和业务格式校验。固定配置与内部联合配置分别采样，不包含安装、网络或动态成员切换。
+
+<BenchmarkResults group="snapshot" />
+
+`BenchmarkSnapshotPacket_EncodeDecode` 测量一个 64 KiB 或 256 KiB 块的编码、完整性校验和解码，包含独立输出缓冲分配，不包含重组、网络或 WAL。联合配置项只验证内部快照格式的成本，当前没有公开的动态成员入口。
+
+<BenchmarkResults group="chunks" />
 
 ## 多数派判据
 
@@ -79,6 +89,10 @@ description: 协调存储、快照、复制包、Actor 消息与虚拟 Actor 冷
 go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit|BenchmarkRaftResponseTerm|BenchmarkRaftElection|BenchmarkRaftLearnerReplication)$' -benchmem '-benchtime=100x' '-count=3'
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftCheckpoint$' -benchmem '-benchtime=30x' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftSnapshotExport$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkSnapshotPacket_EncodeDecode$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftQuorum$' -benchmem '-benchtime=300ms' '-count=3'
 

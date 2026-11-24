@@ -19,15 +19,16 @@ const (
 )
 
 // RaftSnapshot 保存已应用状态和相应日志任期，不携带多数派授权。
+// Data 为业务快照或包含配置的完整封装，业务恢复前须经 splitRaftSnapshot 取出内容。
 type RaftSnapshot struct {
 	Index uint64
 	Term  uint64
 	Data  []byte
 }
 
-// RaftSnapshotMetadata 只读取文件大小，供分块传输在加载完整快照前预留额度。
+// RaftSnapshotMetadata 在加载完整快照前提供传输大小，供分块传输预留额度。
 // Digest 来自已经发布的恢复入口，不代替读取时的完整校验。
-// 带配置检查点尚未接入传输，此时拒绝读取，防止仅发送业务文件。
+// Size 与 Digest 覆盖配置封装及业务内容；固定配置沿用业务文件摘要。
 type RaftSnapshotMetadata struct {
 	Index, Term, Size uint64
 	Digest            [sha256.Size]byte
@@ -40,9 +41,6 @@ func (s *RaftStorage) SnapshotMetadata() (RaftSnapshotMetadata, error) {
 	if s.state.baseIndex == 0 {
 		return RaftSnapshotMetadata{}, nil
 	}
-	if s.state.baseConfiguration != nil {
-		return RaftSnapshotMetadata{}, ErrRaftConfigurationUnsupported
-	}
 	info, err := os.Stat(s.snapshotPath(s.snapshot))
 	if err != nil {
 		return RaftSnapshotMetadata{}, err
@@ -50,12 +48,13 @@ func (s *RaftStorage) SnapshotMetadata() (RaftSnapshotMetadata, error) {
 	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSnapshotBytes {
 		return RaftSnapshotMetadata{}, ErrInvalidSnapshot
 	}
-	return RaftSnapshotMetadata{Index: s.state.baseIndex, Term: s.state.baseTerm, Size: uint64(info.Size()), Digest: s.snapshot}, nil
+	prefix := raftSnapshotPrefix(s.state.baseIndex, s.state.baseTerm, encodeRaftCheckpointConfiguration(s.state.baseConfiguration))
+	return RaftSnapshotMetadata{Index: s.state.baseIndex, Term: s.state.baseTerm, Size: uint64(info.Size() + int64(len(prefix))), Digest: raftSnapshotDigest(prefix, s.snapshot)}, nil
 }
 
 // Snapshot 返回最近成功安装的快照，尚无快照时返回零值。
 // 数据独立于磁盘及后续调用，调用方恢复它后仍需应用到 Commit 的保留日志。
-// 带配置检查点尚未接入运行时恢复和传输，不返回缺少配置的业务快照。
+// 配置与业务负载共用一份有界缓冲，不返回遗漏配置的业务文件。
 func (s *RaftStorage) Snapshot() (RaftSnapshot, error) {
 	if err := s.available(); err != nil {
 		return RaftSnapshot{}, err
@@ -63,10 +62,8 @@ func (s *RaftStorage) Snapshot() (RaftSnapshot, error) {
 	if s.state.baseIndex == 0 {
 		return RaftSnapshot{}, nil
 	}
-	if s.state.baseConfiguration != nil {
-		return RaftSnapshot{}, ErrRaftConfigurationUnsupported
-	}
-	data, err := s.readSnapshot(s.snapshot, s.state.baseIndex)
+	prefix := raftSnapshotPrefix(s.state.baseIndex, s.state.baseTerm, encodeRaftCheckpointConfiguration(s.state.baseConfiguration))
+	data, err := s.readSnapshotPrefix(s.snapshot, s.state.baseIndex, prefix)
 	if err != nil {
 		return RaftSnapshot{}, err
 	}
@@ -116,18 +113,22 @@ func (s *RaftStorage) installSnapshot(snapshot RaftSnapshot, stage func(string) 
 	if err := s.writable(); err != nil {
 		return err
 	}
-	hard, suffix, err := s.prepareSnapshot(snapshot)
+	hard, suffix, configuration, err := s.prepareSnapshot(snapshot)
 	if err != nil {
 		return err
 	}
-	return s.rewriteSnapshot(snapshot, hard, suffix, nil, stage)
+	return s.rewriteSnapshot(snapshot, hard, suffix, configuration, stage)
 }
 
 func validateRaftSnapshot(snapshot RaftSnapshot) error {
 	if snapshot.Index == 0 || snapshot.Term == 0 {
 		return ErrInvalidSnapshot
 	}
-	store, err := Restore(snapshot.Data)
+	data, _, err := splitRaftSnapshot(snapshot)
+	if err != nil {
+		return err
+	}
+	store, err := Restore(data)
 	if err != nil {
 		return err
 	}
@@ -137,9 +138,9 @@ func validateRaftSnapshot(snapshot RaftSnapshot) error {
 	return nil
 }
 
-func (s *RaftStorage) prepareSnapshot(snapshot RaftSnapshot) (RaftHardState, []RaftEntry, error) {
+func (s *RaftStorage) prepareSnapshot(snapshot RaftSnapshot) (RaftHardState, []RaftEntry, *raftConfigurationProgress, error) {
 	if err := validateRaftSnapshot(snapshot); err != nil {
-		return RaftHardState{}, nil, err
+		return RaftHardState{}, nil, nil, err
 	}
 	hard := s.state.hard
 	committedTerm := s.state.baseTerm
@@ -147,26 +148,61 @@ func (s *RaftStorage) prepareSnapshot(snapshot RaftSnapshot) (RaftHardState, []R
 		committedTerm = s.state.entries[hard.Commit-s.state.baseIndex-1].Term
 	}
 	if snapshot.Index <= hard.Commit || snapshot.Term > hard.Term || snapshot.Term < committedTerm {
-		return RaftHardState{}, nil, ErrInvalidRaftUpdate
+		return RaftHardState{}, nil, nil, ErrInvalidRaftUpdate
 	}
-	if err := s.state.checkSnapshotConfiguration(snapshot.Index); err != nil {
-		return RaftHardState{}, nil, err
+	_, metadata, _ := splitRaftSnapshot(snapshot)
+	configuration, err := decodeRaftCheckpointConfiguration(metadata, s.config, snapshot.Index)
+	if err != nil {
+		return RaftHardState{}, nil, nil, err
+	}
+	if configuration == nil {
+		if err := s.state.checkSnapshotConfiguration(snapshot.Index); err != nil {
+			return RaftHardState{}, nil, nil, err
+		}
+	} else if err := s.checkSnapshotProgress(configuration); err != nil {
+		return RaftHardState{}, nil, nil, err
 	}
 	var suffix []RaftEntry
 	if snapshot.Index <= s.state.lastIndex() {
 		term := s.state.entries[snapshot.Index-s.state.baseIndex-1].Term
 		if term == snapshot.Term {
+			// 同一位置和任期对应相同前缀，配置阶段也必须完全一致。
+			target := *s
+			target.state.hard.Commit = snapshot.Index
+			expected, err := target.configurationAt(snapshot.Index)
+			if err != nil {
+				return RaftHardState{}, nil, nil, err
+			}
+			if !bytes.Equal(metadata, encodeRaftCheckpointConfiguration(expected)) {
+				return RaftHardState{}, nil, nil, ErrRaftConfigurationConflict
+			}
 			suffix = s.state.entries[snapshot.Index-s.state.baseIndex:]
 		}
 	}
 	hard.Commit = snapshot.Index
-	return hard, suffix, nil
+	if configuration != nil {
+		// 切换恢复入口前验证保留后缀，不能发布会改变后缀配置含义的快照。
+		// 业务条目已经在本地接纳，不重复复制，也不将整个后缀误当成一个 WAL 批次。
+		progress := *configuration
+		for _, entry := range suffix {
+			if entry.Type != RaftEntryNormal {
+				if err := progress.accept(entry, hard.Commit); err != nil {
+					return RaftHardState{}, nil, nil, err
+				}
+			}
+		}
+	}
+	return hard, suffix, configuration, nil
 }
 
 // rewriteSnapshot 共用快照发布与恢复入口切换，调用前已经确定保留后缀和最终状态。
 func (s *RaftStorage) rewriteSnapshot(snapshot RaftSnapshot, target RaftHardState, suffix []RaftEntry, configuration *raftConfigurationProgress, stage func(string) error) error {
-	digest := sha256.Sum256(snapshot.Data)
-	if err := s.writeSnapshot(snapshot.Data, digest); err != nil {
+	data, _, err := splitRaftSnapshot(snapshot)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(data)
+	if err := s.writeSnapshot(data, digest); err != nil {
 		return err
 	}
 	notify := func(name string) error {
@@ -291,14 +327,19 @@ func (s *RaftStorage) snapshotPath(digest [sha256.Size]byte) string {
 }
 
 func (s *RaftStorage) readSnapshot(digest [sha256.Size]byte, index uint64) ([]byte, error) {
-	data, err := readRaftSnapshotFile(s.snapshotPath(digest))
+	return s.readSnapshotPrefix(digest, index, nil)
+}
+
+func (s *RaftStorage) readSnapshotPrefix(digest [sha256.Size]byte, index uint64, prefix []byte) ([]byte, error) {
+	data, err := readRaftSnapshotFilePrefix(s.snapshotPath(digest), prefix)
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxSnapshotBytes || sha256.Sum256(data) != digest {
+	body := data[len(prefix):]
+	if len(body) > maxSnapshotBytes || sha256.Sum256(body) != digest {
 		return nil, ErrInvalidSnapshot
 	}
-	store, err := Restore(data)
+	store, err := Restore(body)
 	if err != nil {
 		return nil, err
 	}
@@ -340,6 +381,10 @@ func (s *RaftStorage) writeSnapshot(data []byte, digest [sha256.Size]byte) error
 }
 
 func readRaftSnapshotFile(path string) ([]byte, error) {
+	return readRaftSnapshotFilePrefix(path, nil)
+}
+
+func readRaftSnapshotFilePrefix(path string, prefix []byte) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -352,8 +397,9 @@ func readRaftSnapshotFile(path string) ([]byte, error) {
 		return nil, errors.Join(ErrInvalidSnapshot, file.Close())
 	}
 	// 已有文件受节点独占目录约束，按有界文件大小一次分配，不按读取增长反复复制。
-	data := make([]byte, int(info.Size()))
-	_, err = io.ReadFull(file, data)
+	data := make([]byte, len(prefix)+int(info.Size()))
+	copy(data, prefix)
+	_, err = io.ReadFull(file, data[len(prefix):])
 	return data, errors.Join(err, file.Close())
 }
 
