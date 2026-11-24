@@ -174,8 +174,18 @@ func runConfigurationNetwork(t testing.TB, operations []byte) {
 				if slices.Equal(current.Voters, voters) && slices.Equal(current.Learners, learners) {
 					break
 				}
+				hard, role, sequence := node.hard, node.role, node.sequence
+				progress, saves := node.configuration, network.disks[id].saves
 				_, out, err := node.proposeConfiguration(voters, learners)
-				require.NoError(t, err)
+				if err != nil {
+					require.ErrorIs(t, err, ErrRaftLearnerNotReady)
+					require.Empty(t, out)
+					require.Equal(t, hard, node.hard)
+					require.Equal(t, role, node.role)
+					require.Equal(t, sequence, node.sequence)
+					require.Same(t, progress, node.configuration)
+					require.Equal(t, saves, network.disks[id].saves)
+				}
 				network.queue = append(network.queue, out...)
 			}
 		case 8:

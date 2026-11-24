@@ -1,6 +1,11 @@
 package clusterstore
 
-import "slices"
+import (
+	"errors"
+	"slices"
+)
+
+var ErrRaftLearnerNotReady = errors.New("raft learner has not confirmed the current log tail")
 
 func (s *RaftStorage) configurationProgress() *raftConfigurationProgress {
 	return s.state.configuration
@@ -131,7 +136,36 @@ func (n *RaftNode) proposeConfiguration(voters, learners []uint64) (uint64, []Ra
 	if !n.supportsConfiguration(voters, learners) {
 		return 0, nil, ErrRaftConfigurationUnsupported
 	}
+	if err := n.checkLearnerPromotion(current, voters); err != nil {
+		return 0, nil, err
+	}
 	return n.appendConfiguration(RaftEntryConfiguration, data)
+}
+
+// checkLearnerPromotion 只约束新晋升成员，不阻止移除或降级已有投票成员。
+// Match 来自本任 Leader 的完整持久化确认；发出日志、块确认和业务应用位置均不能替代它。
+func (n *RaftNode) checkLearnerPromotion(current RaftConfig, voters []uint64) error {
+	var last uint64
+	for _, id := range voters {
+		if current.voter(id) {
+			continue
+		}
+		if _, learner := slices.BinarySearch(current.Learners, id); !learner {
+			return ErrRaftLearnerNotReady
+		}
+		if last == 0 {
+			var err error
+			last, err = n.storage.LastIndex()
+			if err != nil {
+				return n.fail(err)
+			}
+		}
+		peer := n.peers[id]
+		if peer == nil || peer.snapshot || peer.match < last {
+			return ErrRaftLearnerNotReady
+		}
+	}
+	return nil
 }
 
 func (n *RaftNode) completeConfiguration() (uint64, []RaftMessage, error) {
