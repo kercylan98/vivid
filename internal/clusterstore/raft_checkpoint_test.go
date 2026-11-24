@@ -225,7 +225,7 @@ func TestRaftCheckpoint_Encoding(t *testing.T) {
 	defer storage.Close()
 	digest := sha256.Sum256(snapshots[2])
 	require.NoError(t, storage.writeSnapshot(snapshots[2], digest))
-	valid := encodeRaftCheckpoint(2, 1, RaftHardState{Term: 2, Vote: 1, Commit: 2}, digest)
+	valid := encodeRaftCheckpoint(2, 1, RaftHardState{Term: 2, Vote: 1, Commit: 2}, digest, nil)
 	for size := range len(valid) {
 		target := &RaftStorage{path: path, config: storage.config}
 		require.Error(t, target.restoreCheckpoint(valid[:size]))
@@ -240,7 +240,7 @@ func TestRaftCheckpoint_Encoding(t *testing.T) {
 	wrongVote := bytes.Clone(valid)
 	binary.LittleEndian.PutUint64(wrongVote[33:], 99)
 	require.ErrorIs(t, target.restoreCheckpoint(wrongVote), ErrInvalidRaftState)
-	wrongIndex := encodeRaftCheckpoint(3, 1, RaftHardState{Term: 2, Vote: 1, Commit: 3}, digest)
+	wrongIndex := encodeRaftCheckpoint(3, 1, RaftHardState{Term: 2, Vote: 1, Commit: 3}, digest, nil)
 	require.ErrorIs(t, target.restoreCheckpoint(wrongIndex), ErrInvalidSnapshot)
 	require.NoError(t, target.restoreCheckpoint(valid))
 	journal, otherPath := createJournal(t)
@@ -283,7 +283,7 @@ func TestRaftCheckpoint_LargeAndHighIndex(t *testing.T) {
 	highSnapshot := highStore.Snapshot()
 	digest := sha256.Sum256(highSnapshot)
 	require.NoError(t, high.writeSnapshot(highSnapshot, digest))
-	_, err = high.journal.Append(encodeRaftCheckpoint(base, 1, RaftHardState{Term: 1, Commit: base}, digest))
+	_, err = high.journal.Append(encodeRaftCheckpoint(base, 1, RaftHardState{Term: 1, Commit: base}, digest, nil))
 	require.NoError(t, err)
 	require.NoError(t, high.Close())
 	high, err = OpenRaftStorage(highPath, raftTestConfig())

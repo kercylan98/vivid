@@ -15,7 +15,7 @@ import (
 
 const (
 	raftCheckpointRecord = 3
-	raftCheckpointBytes  = 8 + 1 + 8*5 + sha256.Size
+	raftCheckpointBytes  = 8 + 1 + 8*5 + sha256.Size + 4
 )
 
 // RaftSnapshot 保存已应用状态和相应日志任期，不携带多数派授权。
@@ -27,6 +27,7 @@ type RaftSnapshot struct {
 
 // RaftSnapshotMetadata 只读取文件大小，供分块传输在加载完整快照前预留额度。
 // Digest 来自已经发布的恢复入口，不代替读取时的完整校验。
+// 带配置检查点尚未接入传输，此时拒绝读取，防止仅发送业务文件。
 type RaftSnapshotMetadata struct {
 	Index, Term, Size uint64
 	Digest            [sha256.Size]byte
@@ -38,6 +39,9 @@ func (s *RaftStorage) SnapshotMetadata() (RaftSnapshotMetadata, error) {
 	}
 	if s.state.baseIndex == 0 {
 		return RaftSnapshotMetadata{}, nil
+	}
+	if s.state.baseConfiguration != nil {
+		return RaftSnapshotMetadata{}, ErrRaftConfigurationUnsupported
 	}
 	info, err := os.Stat(s.snapshotPath(s.snapshot))
 	if err != nil {
@@ -51,12 +55,16 @@ func (s *RaftStorage) SnapshotMetadata() (RaftSnapshotMetadata, error) {
 
 // Snapshot 返回最近成功安装的快照，尚无快照时返回零值。
 // 数据独立于磁盘及后续调用，调用方恢复它后仍需应用到 Commit 的保留日志。
+// 带配置检查点尚未接入运行时恢复和传输，不返回缺少配置的业务快照。
 func (s *RaftStorage) Snapshot() (RaftSnapshot, error) {
 	if err := s.available(); err != nil {
 		return RaftSnapshot{}, err
 	}
 	if s.state.baseIndex == 0 {
 		return RaftSnapshot{}, nil
+	}
+	if s.state.baseConfiguration != nil {
+		return RaftSnapshot{}, ErrRaftConfigurationUnsupported
 	}
 	data, err := s.readSnapshot(s.snapshot, s.state.baseIndex)
 	if err != nil {
@@ -86,14 +94,15 @@ func (s *RaftStorage) compact(data []byte, stage func(string) error) error {
 	if index <= s.state.baseIndex || index > s.state.hard.Commit {
 		return ErrInvalidRaftUpdate
 	}
-	if err := s.state.checkSnapshotConfiguration(index); err != nil {
+	configuration, err := s.configurationAt(index)
+	if err != nil {
 		return err
 	}
 	term, err := s.Term(index)
 	if err != nil {
 		return err
 	}
-	return s.rewriteSnapshot(RaftSnapshot{Index: index, Term: term, Data: data}, s.state.hard, s.state.entries[index-s.state.baseIndex:], stage)
+	return s.rewriteSnapshot(RaftSnapshot{Index: index, Term: term, Data: data}, s.state.hard, s.state.entries[index-s.state.baseIndex:], configuration, stage)
 }
 
 // InstallSnapshot 持久化由共识层接纳的远端快照，不能自行证明发送者具有 Leader 资格。
@@ -111,7 +120,7 @@ func (s *RaftStorage) installSnapshot(snapshot RaftSnapshot, stage func(string) 
 	if err != nil {
 		return err
 	}
-	return s.rewriteSnapshot(snapshot, hard, suffix, stage)
+	return s.rewriteSnapshot(snapshot, hard, suffix, nil, stage)
 }
 
 func validateRaftSnapshot(snapshot RaftSnapshot) error {
@@ -155,7 +164,7 @@ func (s *RaftStorage) prepareSnapshot(snapshot RaftSnapshot) (RaftHardState, []R
 }
 
 // rewriteSnapshot 共用快照发布与恢复入口切换，调用前已经确定保留后缀和最终状态。
-func (s *RaftStorage) rewriteSnapshot(snapshot RaftSnapshot, target RaftHardState, suffix []RaftEntry, stage func(string) error) error {
+func (s *RaftStorage) rewriteSnapshot(snapshot RaftSnapshot, target RaftHardState, suffix []RaftEntry, configuration *raftConfigurationProgress, stage func(string) error) error {
 	digest := sha256.Sum256(snapshot.Data)
 	if err := s.writeSnapshot(snapshot.Data, digest); err != nil {
 		return err
@@ -187,7 +196,7 @@ func (s *RaftStorage) rewriteSnapshot(snapshot RaftSnapshot, target RaftHardStat
 	}
 	hard := target
 	hard.Commit = snapshot.Index
-	if _, err := candidate.Append(encodeRaftCheckpoint(snapshot.Index, snapshot.Term, hard, digest)); err != nil {
+	if _, err := candidate.Append(encodeRaftCheckpoint(snapshot.Index, snapshot.Term, hard, digest, encodeRaftCheckpointConfiguration(configuration))); err != nil {
 		return err
 	}
 	start := 0
@@ -239,16 +248,18 @@ func isRaftCheckpoint(data []byte) bool {
 	return len(data) >= 9 && string(data[:8]) == raftRecordMagic && data[8] == raftCheckpointRecord
 }
 
-func encodeRaftCheckpoint(index, term uint64, hard RaftHardState, digest [sha256.Size]byte) []byte {
+func encodeRaftCheckpoint(index, term uint64, hard RaftHardState, digest [sha256.Size]byte, configuration []byte) []byte {
 	data := append([]byte(raftRecordMagic), raftCheckpointRecord)
 	for _, value := range []uint64{index, term, hard.Term, hard.Vote, hard.Commit} {
 		data = binary.LittleEndian.AppendUint64(data, value)
 	}
-	return append(data, digest[:]...)
+	data = append(data, digest[:]...)
+	data = binary.LittleEndian.AppendUint32(data, uint32(len(configuration)))
+	return append(data, configuration...)
 }
 
 func (s *RaftStorage) restoreCheckpoint(data []byte) error {
-	if len(data) != raftCheckpointBytes || !isRaftCheckpoint(data) {
+	if len(data) < raftCheckpointBytes || len(data) > raftCheckpointBytes+maxRaftCheckpointConfigurationBytes || !isRaftCheckpoint(data) || uint64(len(data)-raftCheckpointBytes) != uint64(binary.LittleEndian.Uint32(data[81:])) {
 		return ErrInvalidRaftState
 	}
 	index, term := binary.LittleEndian.Uint64(data[9:]), binary.LittleEndian.Uint64(data[17:])
@@ -256,16 +267,22 @@ func (s *RaftStorage) restoreCheckpoint(data []byte) error {
 	if index == 0 || term == 0 || hard.Term < term || hard.Commit != index {
 		return ErrInvalidRaftState
 	}
-	copy(s.snapshot[:], data[49:])
-	if _, err := s.readSnapshot(s.snapshot, index); err != nil {
-		return err
-	}
-	s.state = raftPersistentState{baseIndex: index, baseTerm: term}
-	change, err := s.prepare(RaftUpdate{HardState: hard})
+	configuration, err := decodeRaftCheckpointConfiguration(data[raftCheckpointBytes:], s.config, index)
 	if err != nil {
 		return errors.Join(ErrInvalidRaftState, err)
 	}
-	s.state.install(change)
+	var digest [sha256.Size]byte
+	copy(digest[:], data[49:81])
+	if _, err := s.readSnapshot(digest, index); err != nil {
+		return err
+	}
+	target := RaftStorage{config: s.config, state: raftPersistentState{baseIndex: index, baseTerm: term, configuration: configuration, baseConfiguration: configuration}}
+	change, err := target.prepare(RaftUpdate{HardState: hard})
+	if err != nil {
+		return errors.Join(ErrInvalidRaftState, err)
+	}
+	target.state.install(change)
+	s.state, s.snapshot = target.state, digest
 	return nil
 }
 

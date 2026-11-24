@@ -16,8 +16,12 @@ func FuzzRaftCheckpoint_Restore(f *testing.F) {
 	require.NoError(f, storage.Close())
 	config, err := normalizeRaftConfig(raftTestConfig())
 	require.NoError(f, err)
-	valid := encodeRaftCheckpoint(2, 1, RaftHardState{Term: 2, Vote: 1, Commit: 2}, digest)
+	valid := encodeRaftCheckpoint(2, 1, RaftHardState{Term: 2, Vote: 1, Commit: 2}, digest, nil)
 	f.Add(valid)
+	pending, err := decodeRaftConfigurationChange(raftConfigurationPayload(f))
+	require.NoError(f, err)
+	f.Add(encodeRaftCheckpoint(2, 1, RaftHardState{Term: 2, Vote: 1, Commit: 2}, digest,
+		encodeRaftCheckpointConfiguration(&raftConfigurationProgress{stable: config, pending: pending, jointIndex: 2})))
 	f.Add([]byte{})
 	f.Add(valid[:len(valid)-1])
 	f.Fuzz(func(t *testing.T, data []byte) {

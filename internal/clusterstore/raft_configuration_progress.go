@@ -39,29 +39,9 @@ func (s *RaftStorage) prepareConfiguration(change *raftChange) (*raftConfigurati
 		if entry.Type == RaftEntryNormal {
 			continue
 		}
-		record, err := decodeRaftConfigurationChange(entry.Data)
-		if err != nil {
+		if err := progress.accept(entry, change.hard.Commit); err != nil {
 			return nil, err
 		}
-		switch entry.Type {
-		case RaftEntryConfiguration:
-			if progress.jointIndex != 0 {
-				return nil, ErrRaftConfigurationInProgress
-			}
-			if err := record.checkConfiguration(progress.stable); err != nil {
-				return nil, err
-			}
-			progress.pending, progress.jointIndex = record, entry.Index
-		case RaftEntryConfigurationFinal:
-			// 落后副本可同批收到两阶段；只要求此次提交位置已覆盖联合条目。
-			if progress.jointIndex == 0 || progress.finalIndex != 0 || change.hard.Commit < progress.jointIndex || !sameRaftConfigurationChange(progress.pending, record) {
-				return nil, ErrRaftConfigurationConflict
-			}
-			progress.finalIndex = entry.Index
-		default:
-			return nil, ErrInvalidRaftUpdate
-		}
-		progress.commit(change.hard.Commit)
 		modified = true
 	}
 	if !modified {
@@ -71,6 +51,33 @@ func (s *RaftStorage) prepareConfiguration(change *raftChange) (*raftConfigurati
 		return nil, nil
 	}
 	return &progress, nil
+}
+
+func (p *raftConfigurationProgress) accept(entry RaftEntry, commit uint64) error {
+	record, err := decodeRaftConfigurationChange(entry.Data)
+	if err != nil {
+		return err
+	}
+	switch entry.Type {
+	case RaftEntryConfiguration:
+		if p.jointIndex != 0 {
+			return ErrRaftConfigurationInProgress
+		}
+		if err := record.checkConfiguration(p.stable); err != nil {
+			return err
+		}
+		p.pending, p.jointIndex = record, entry.Index
+	case RaftEntryConfigurationFinal:
+		// 落后副本可同批收到两阶段；只要求此次提交位置已覆盖联合条目。
+		if p.jointIndex == 0 || p.finalIndex != 0 || commit < p.jointIndex || !sameRaftConfigurationChange(p.pending, record) {
+			return ErrRaftConfigurationConflict
+		}
+		p.finalIndex = entry.Index
+	default:
+		return ErrInvalidRaftUpdate
+	}
+	p.commit(commit)
+	return nil
 }
 
 func (p *raftConfigurationProgress) commit(index uint64) bool {

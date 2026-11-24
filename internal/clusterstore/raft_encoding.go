@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	raftRecordMagic       = "VIVIDRF2"
+	raftRecordMagic       = "VIVIDRF3"
 	raftConfigRecord      = 5
 	raftUpdateRecord      = 2
 	raftConfigHeaderBytes = 31

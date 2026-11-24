@@ -40,20 +40,24 @@ func encodeRaftConfigurationChange(current RaftConfig, voters, learners []uint64
 	if err != nil || slices.Equal(current.Voters, voters) && slices.Equal(current.Learners, learners) {
 		return nil, ErrInvalidRaftConfigurationChange
 	}
-	data := make([]byte, 0, raftConfigurationChangeBytes+(len(voters)+len(learners))*8)
+	return (raftConfigurationChange{Group: raftGroupIdentity(current), Previous: raftConfigurationIdentity(current), Version: current.Version + 1, Voters: voters, Learners: learners}).encode(), nil
+}
+
+// encode 只编码已校验的规范记录，供变更日志与检查点共同使用。
+func (c raftConfigurationChange) encode() []byte {
+	data := make([]byte, 0, raftConfigurationChangeBytes+(len(c.Voters)+len(c.Learners))*8)
 	data = append(data, raftConfigurationChangeMagic...)
-	group, previous := raftGroupIdentity(current), raftConfigurationIdentity(current)
-	data = append(data, group[:]...)
-	data = append(data, previous[:]...)
-	data = binary.LittleEndian.AppendUint64(data, current.Version+1)
-	data = binary.LittleEndian.AppendUint16(data, uint16(len(voters)))
-	data = binary.LittleEndian.AppendUint16(data, uint16(len(learners)))
-	for _, members := range [][]uint64{voters, learners} {
+	data = append(data, c.Group[:]...)
+	data = append(data, c.Previous[:]...)
+	data = binary.LittleEndian.AppendUint64(data, c.Version)
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(c.Voters)))
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(c.Learners)))
+	for _, members := range [][]uint64{c.Voters, c.Learners} {
 		for _, id := range members {
 			data = binary.LittleEndian.AppendUint64(data, id)
 		}
 	}
-	return data, nil
+	return data
 }
 
 // decodeRaftConfigurationChange 在分配成员列表前校验完整长度，不借用输入缓冲。

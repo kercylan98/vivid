@@ -75,12 +75,13 @@ type RaftStorage struct {
 }
 
 type raftPersistentState struct {
-	baseIndex     uint64
-	baseTerm      uint64
-	hard          RaftHardState
-	entries       []RaftEntry
-	bytes         int
-	configuration *raftConfigurationProgress
+	baseIndex         uint64
+	baseTerm          uint64
+	hard              RaftHardState
+	entries           []RaftEntry
+	bytes             int
+	configuration     *raftConfigurationProgress
+	baseConfiguration *raftConfigurationProgress // 快照位置的配置，不能用含未提交后缀的进度代替
 }
 
 type raftChange struct {

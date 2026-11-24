@@ -54,9 +54,6 @@ func TestRaftConfigurationProgress_StagesAndRecovery(t *testing.T) {
 		require.Equal(t, progress, *storage.state.configuration, "每个阶段均能从 WAL 重建，含本地节点已被移除的后续版本")
 		_, err = NewRaftNode(storage)
 		require.ErrorIs(t, err, ErrRaftConfigurationUnsupported)
-		if stage.commit >= 2 {
-			require.ErrorIs(t, storage.Compact(remoteSnapshot(2, 1).Data), ErrRaftConfigurationUnsupported)
-		}
 	}
 	require.NoError(t, storage.Close())
 }

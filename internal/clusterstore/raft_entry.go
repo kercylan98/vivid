@@ -2,7 +2,7 @@ package clusterstore
 
 import "errors"
 
-var ErrRaftConfigurationUnsupported = errors.New("raft configuration entries are not supported by the current runtime")
+var ErrRaftConfigurationUnsupported = errors.New("raft configuration changes are not supported by the current runtime")
 
 type RaftEntryType uint8
 
@@ -27,8 +27,8 @@ func validRaftEntry(entry RaftEntry) bool {
 	return false
 }
 
-// ConfigurationIndex 返回保留日志中的首个配置位置，0 表示没有；不复制业务负载。
-// 配置应用及快照元数据接通前，运行时不能忽略该记录继续使用启动配置。
+// ConfigurationIndex 返回配置快照基准或保留日志中的首个配置位置，0 表示没有。
+// 配置运行时尚未接通，压缩后也不能忽略已保存的配置继续使用启动配置。
 func (s *RaftStorage) ConfigurationIndex() (uint64, error) {
 	if err := s.available(); err != nil {
 		return 0, err
@@ -37,6 +37,9 @@ func (s *RaftStorage) ConfigurationIndex() (uint64, error) {
 }
 
 func (s *raftPersistentState) configurationIndex() uint64 {
+	if s.baseConfiguration != nil {
+		return s.baseIndex
+	}
 	for _, entry := range s.entries {
 		if entry.Type == RaftEntryConfiguration || entry.Type == RaftEntryConfigurationFinal {
 			return entry.Index

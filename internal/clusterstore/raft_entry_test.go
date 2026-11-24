@@ -125,11 +125,16 @@ func TestRaftEntry_InvalidRecoveryDoesNotRewrite(t *testing.T) {
 	require.NoError(t, err)
 	update := RaftUpdate{HardState: RaftHardState{Term: 1}, Entries: []RaftEntry{{Index: 1, Term: 1}}}
 	legacyConfig, legacyUpdate := encodeRaftConfig(config), encodeRaftUpdate(update)
+	previousConfig, previousUpdate := bytes.Clone(legacyConfig), bytes.Clone(legacyUpdate)
+	copy(previousConfig, "VIVIDRF2")
+	copy(previousUpdate, "VIVIDRF2")
 	copy(legacyConfig, "VIVIDRF1")
 	copy(legacyUpdate, "VIVIDRF1")
 	// 构造旧版 20 字节条目头，防止只改版本标识而仍测试新版布局。
 	legacyUpdate = append(legacyUpdate[:raftUpdateHeaderBytes+20], legacyUpdate[raftUpdateHeaderBytes+21:]...)
 	for _, records := range [][][]byte{
+		{previousConfig},
+		{encodeRaftConfig(config), previousUpdate},
 		{legacyConfig},
 		{encodeRaftConfig(config), legacyUpdate},
 		{encodeRaftConfig(config), encodeRaftUpdate(RaftUpdate{HardState: update.HardState, Entries: []RaftEntry{{Index: 1, Term: 1, Type: 255}}})},
@@ -161,16 +166,16 @@ func TestRaftEntry_InvalidRecoveryDoesNotRewrite(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidRaftMessage)
 }
 
-func TestRaftEntry_ConfigurationCannotBeAppliedOrCompacted(t *testing.T) {
+func TestRaftEntry_ConfigurationCannotBeAppliedOrTransferred(t *testing.T) {
 	storage, path := createRaftStorage(t)
 	require.NoError(t, storage.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Commit: 2}, Entries: []RaftEntry{
 		{Index: 1, Term: 1}, {Index: 2, Term: 1, Type: RaftEntryConfiguration, Data: raftConfigurationPayload(t)},
 	}}))
+	require.NoError(t, storage.Compact(remoteSnapshot(2, 1).Data))
 	before := raftJournalImage(t, storage)
-	require.ErrorIs(t, storage.Compact(remoteSnapshot(2, 1).Data), ErrRaftConfigurationUnsupported)
 	require.ErrorIs(t, storage.InstallSnapshot(remoteSnapshot(3, 1)), ErrRaftConfigurationUnsupported)
 	after := raftJournalImage(t, storage)
-	require.Equal(t, before, after, "缺少配置快照元数据时不能丢弃配置记录")
+	require.Equal(t, before, after, "仅含业务数据的远端快照不能丢弃本地配置")
 	require.NoError(t, storage.Close())
 	ctx := &operationTestContext{system: &operationTestSystem{ActorSystem: &raftEntryTestSystem{}}, self: &proposalRouteRef{id: 1}}
 	driver := &RaftActor{opts: RaftActorOptions{Config: raftTestConfig(), Path: path, Routes: map[uint64]vivid.ActorRef{1: ctx.self}}}

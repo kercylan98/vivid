@@ -70,12 +70,18 @@ func (s *memoryRaftStorage) Save(update RaftUpdate) error {
 }
 
 func (s *memoryRaftStorage) Snapshot() (RaftSnapshot, error) {
+	if s.state.baseConfiguration != nil {
+		return RaftSnapshot{}, ErrRaftConfigurationUnsupported
+	}
 	snapshot := s.snapshot
 	snapshot.Data = bytes.Clone(snapshot.Data)
 	return snapshot, nil
 }
 
 func (s *memoryRaftStorage) SnapshotMetadata() (RaftSnapshotMetadata, error) {
+	if s.state.baseConfiguration != nil {
+		return RaftSnapshotMetadata{}, ErrRaftConfigurationUnsupported
+	}
 	return RaftSnapshotMetadata{Index: s.snapshot.Index, Term: s.snapshot.Term, Size: uint64(len(s.snapshot.Data)), Digest: sha256.Sum256(s.snapshot.Data)}, nil
 }
 
@@ -91,15 +97,16 @@ func (s *memoryRaftStorage) Compact(data []byte) error {
 	if index <= s.state.baseIndex || index > s.state.hard.Commit {
 		return ErrInvalidRaftUpdate
 	}
-	if err := s.state.checkSnapshotConfiguration(index); err != nil {
+	storage := RaftStorage{config: s.config, state: s.state}
+	configuration, err := storage.configurationAt(index)
+	if err != nil {
 		return err
 	}
 	term, err := s.Term(index)
 	if err != nil {
 		return err
 	}
-	s.installSnapshot(RaftSnapshot{Index: index, Term: term, Data: data}, s.state.hard, s.state.entries[index-s.state.baseIndex:])
-	return nil
+	return s.installSnapshot(RaftSnapshot{Index: index, Term: term, Data: data}, s.state.hard, s.state.entries[index-s.state.baseIndex:], configuration)
 }
 
 func (s *memoryRaftStorage) InstallSnapshot(snapshot RaftSnapshot) error {
@@ -112,22 +119,20 @@ func (s *memoryRaftStorage) InstallSnapshot(snapshot RaftSnapshot) error {
 	if err != nil {
 		return err
 	}
-	s.installSnapshot(snapshot, hard, suffix)
-	return nil
+	return s.installSnapshot(snapshot, hard, suffix, nil)
 }
 
-func (s *memoryRaftStorage) installSnapshot(snapshot RaftSnapshot, hard RaftHardState, suffix []RaftEntry) {
-	entries := append([]RaftEntry(nil), suffix...)
-	configuration := s.state.configuration
-	if len(suffix) == 0 {
-		configuration = nil
+func (s *memoryRaftStorage) installSnapshot(snapshot RaftSnapshot, hard RaftHardState, suffix []RaftEntry, configuration *raftConfigurationProgress) error {
+	storage := RaftStorage{config: s.config, state: raftPersistentState{baseIndex: snapshot.Index, baseTerm: snapshot.Term, configuration: configuration, baseConfiguration: configuration}}
+	change, err := storage.prepare(RaftUpdate{HardState: hard, Entries: suffix})
+	if err != nil {
+		return err
 	}
-	s.state = raftPersistentState{baseIndex: snapshot.Index, baseTerm: snapshot.Term, hard: hard, entries: entries, configuration: configuration}
-	for _, entry := range entries {
-		s.state.bytes += len(entry.Data)
-	}
+	storage.state.install(change)
+	s.state = storage.state
 	snapshot.Data = bytes.Clone(snapshot.Data)
 	s.snapshot = snapshot
+	return nil
 }
 
 type raftNetwork struct {
