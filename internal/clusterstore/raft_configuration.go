@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"slices"
-	"sort"
 	"unicode/utf8"
 )
 
@@ -38,33 +37,55 @@ func raftGroupToken(config RaftConfig) [sha256.Size]byte {
 }
 
 func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
-	if config.GroupID == "" || len(config.GroupID) > maxRaftGroupBytes || !utf8.ValidString(config.GroupID) || config.NodeID == 0 || len(config.Voters) == 0 || len(config.Voters) > maxRaftMembers || len(config.Learners) > maxRaftMembers-len(config.Voters) {
+	if config.GroupID == "" || len(config.GroupID) > maxRaftGroupBytes || !utf8.ValidString(config.GroupID) || config.NodeID == 0 {
 		return RaftConfig{}, ErrInvalidRaftConfig
 	}
 	if config.Version == 0 {
 		config.Version = 1
 	}
-	config.Voters = append([]uint64(nil), config.Voters...)
-	sort.Slice(config.Voters, func(i, j int) bool { return config.Voters[i] < config.Voters[j] })
-	found := false
-	for i, id := range config.Voters {
-		if id == 0 || i > 0 && config.Voters[i-1] == id {
-			return RaftConfig{}, ErrInvalidRaftConfig
-		}
-		found = found || id == config.NodeID
-	}
-	config.Learners = append([]uint64(nil), config.Learners...)
-	slices.Sort(config.Learners)
-	for i, id := range config.Learners {
-		if id == 0 || i > 0 && config.Learners[i-1] == id || config.voter(id) {
-			return RaftConfig{}, ErrInvalidRaftConfig
-		}
-		found = found || id == config.NodeID
-	}
-	if !found {
+	var err error
+	config.Voters, config.Learners, err = normalizeRaftMembers(config.Voters, config.Learners)
+	if err != nil || !config.member(config.NodeID) {
 		return RaftConfig{}, ErrInvalidRaftConfig
 	}
 	return config, nil
+}
+
+// normalizeRaftMembers 只处理目标成员，不要求当前节点继续属于目标配置。
+func normalizeRaftMembers(voters, learners []uint64) ([]uint64, []uint64, error) {
+	if !validRaftMemberCount(len(voters), len(learners)) {
+		return nil, nil, ErrInvalidRaftConfig
+	}
+	voters, learners = append([]uint64(nil), voters...), append([]uint64(nil), learners...)
+	slices.Sort(voters)
+	slices.Sort(learners)
+	if !validRaftMembers(voters, learners) {
+		return nil, nil, ErrInvalidRaftConfig
+	}
+	return voters, learners, nil
+}
+
+func validRaftMemberCount(voters, learners int) bool {
+	return voters > 0 && voters <= maxRaftMembers && learners <= maxRaftMembers-voters
+}
+
+// validRaftMembers 校验规范顺序，避免同一成员配置存在多种日志编码。
+func validRaftMembers(voters, learners []uint64) bool {
+	if !validRaftMemberCount(len(voters), len(learners)) {
+		return false
+	}
+	for i, id := range voters {
+		if id == 0 || i > 0 && voters[i-1] >= id {
+			return false
+		}
+	}
+	for i, id := range learners {
+		_, voter := slices.BinarySearch(voters, id)
+		if id == 0 || i > 0 && learners[i-1] >= id || voter {
+			return false
+		}
+	}
+	return true
 }
 
 func (c RaftConfig) voter(id uint64) bool {

@@ -1,0 +1,112 @@
+package clusterstore
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"slices"
+)
+
+const (
+	raftConfigurationChangeMagic = "VIVIDCF1"
+	raftConfigurationChangeBytes = 8 + sha256.Size*2 + 8 + 2*2
+)
+
+var (
+	ErrInvalidRaftConfigurationChange = errors.New("invalid raft configuration change")
+	ErrRaftConfigurationConflict      = errors.New("raft configuration precondition does not match")
+)
+
+// raftConfigurationChange 只描述稳定组内的目标配置，Previous 绑定预期旧版本及成员角色。
+// 编解码与前置校验不追加日志、不更改投票权，也不证明 Learner 已追平或取得变更多数派。
+type raftConfigurationChange struct {
+	Group, Previous [sha256.Size]byte
+	Version         uint64
+	Voters          []uint64
+	Learners        []uint64
+}
+
+// encodeRaftConfigurationChange 返回独立且有界的记录，目标列表顺序不影响编码。
+// 记录不保存 NodeID、地址或业务命令；目标可以移除当前节点，实际失权须由共识协议处理。
+func encodeRaftConfigurationChange(current RaftConfig, voters, learners []uint64) ([]byte, error) {
+	current, err := normalizeRaftConfig(current)
+	if err != nil {
+		return nil, err
+	}
+	if current.Version == ^uint64(0) {
+		return nil, ErrRaftExhausted
+	}
+	voters, learners, err = normalizeRaftMembers(voters, learners)
+	if err != nil || slices.Equal(current.Voters, voters) && slices.Equal(current.Learners, learners) {
+		return nil, ErrInvalidRaftConfigurationChange
+	}
+	data := make([]byte, 0, raftConfigurationChangeBytes+(len(voters)+len(learners))*8)
+	data = append(data, raftConfigurationChangeMagic...)
+	group, previous := raftGroupIdentity(current), raftConfigurationIdentity(current)
+	data = append(data, group[:]...)
+	data = append(data, previous[:]...)
+	data = binary.LittleEndian.AppendUint64(data, current.Version+1)
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(voters)))
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(learners)))
+	for _, members := range [][]uint64{voters, learners} {
+		for _, id := range members {
+			data = binary.LittleEndian.AppendUint64(data, id)
+		}
+	}
+	return data, nil
+}
+
+// decodeRaftConfigurationChange 在分配成员列表前校验完整长度，不借用输入缓冲。
+// 解码只接纳规范顺序；损坏、未知格式和尾随字节不回退为普通业务命令。
+func decodeRaftConfigurationChange(data []byte) (raftConfigurationChange, error) {
+	if len(data) < raftConfigurationChangeBytes || len(data) > raftConfigurationChangeBytes+maxRaftMembers*8 || string(data[:8]) != raftConfigurationChangeMagic {
+		return raftConfigurationChange{}, ErrInvalidRaftConfigurationChange
+	}
+	voters := int(binary.LittleEndian.Uint16(data[80:]))
+	learners := int(binary.LittleEndian.Uint16(data[82:]))
+	if !validRaftMemberCount(voters, learners) || len(data) != raftConfigurationChangeBytes+(voters+learners)*8 {
+		return raftConfigurationChange{}, ErrInvalidRaftConfigurationChange
+	}
+	change := raftConfigurationChange{Version: binary.LittleEndian.Uint64(data[72:])}
+	copy(change.Group[:], data[8:40])
+	copy(change.Previous[:], data[40:72])
+	// 两类成员共用一次有界分配，容量截断以免 append 覆盖另一类成员。
+	members := make([]uint64, voters+learners)
+	for i := range members {
+		members[i] = binary.LittleEndian.Uint64(data[raftConfigurationChangeBytes+i*8:])
+	}
+	change.Voters, change.Learners = members[:voters:voters], members[voters:]
+	if !change.valid() {
+		return raftConfigurationChange{}, ErrInvalidRaftConfigurationChange
+	}
+	return change, nil
+}
+
+func (c raftConfigurationChange) valid() bool {
+	return c.Group != [sha256.Size]byte{} && c.Previous != [sha256.Size]byte{} && c.Version > 1 && validRaftMembers(c.Voters, c.Learners)
+}
+
+// check 核对记录的预期旧配置；版本相同但成员或角色不同时也不能复用该记录。
+// 通过仅表示内容与前置条件有效，不能代替接纳、持久化、提交及应用各阶段的授权。
+func (c raftConfigurationChange) check(current RaftConfig) error {
+	if !c.valid() {
+		return ErrInvalidRaftConfigurationChange
+	}
+	current, err := normalizeRaftConfig(current)
+	if err != nil {
+		return err
+	}
+	if c.Group != raftGroupIdentity(current) {
+		return ErrRaftIdentity
+	}
+	if current.Version == ^uint64(0) {
+		return ErrRaftExhausted
+	}
+	if c.Version != current.Version+1 || c.Previous != raftConfigurationIdentity(current) {
+		return ErrRaftConfigurationConflict
+	}
+	if slices.Equal(current.Voters, c.Voters) && slices.Equal(current.Learners, c.Learners) {
+		return ErrInvalidRaftConfigurationChange
+	}
+	return nil
+}
