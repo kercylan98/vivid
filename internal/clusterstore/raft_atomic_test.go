@@ -13,7 +13,7 @@ import (
 func campaignStorageNode(t testing.TB, node *RaftNode) {
 	t.Helper()
 	nodes := map[uint64]*RaftNode{node.config.NodeID: node}
-	for _, id := range node.config.Voters {
+	for _, id := range raftMembers(node.config) {
 		if id == node.config.NodeID {
 			continue
 		}

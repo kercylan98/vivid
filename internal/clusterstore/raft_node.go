@@ -92,6 +92,7 @@ type raftPeer struct {
 
 // RaftNode 是串行共识核心，无后台任务、时钟或网络，不直接执行业务。
 // 配置日志可调整初始已登记成员的角色；公共驱动和新成员通信尚未开放。
+// 节点间按可信、非 Byzantine 故障模型复制；成员身份与日志校验不是多数派授权证明。
 // 独占 storage，调用方不得并行访问或修改它；出站消息归调用方所有，错误时不发送消息。
 // 调用方负责竞选退避、心跳周期及传输，不能将本地 Propose 成功视为已经提交。
 type RaftNode struct {
@@ -582,8 +583,9 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 		return false
 	}
 	if !n.quorum().voter(m.From) {
-		// Learner 只能返回复制确认；错误角色的更高任期不能扰动选举或授予 Leader 权限。
-		if !n.member(m.From) || m.Type != RaftAppendResponse && m.Type != RaftSnapshotResponse {
+		// 本地 Learner 视图可能落后于远端晋升，允许已登记成员复制日志以补齐配置。
+		// 复制准入不授予投票权；选举、读确认和快照仍按本地已发布配置校验。
+		if !n.member(m.From) || m.Type != RaftAppendRequest && m.Type != RaftAppendResponse && m.Type != RaftSnapshotResponse {
 			return false
 		}
 	}

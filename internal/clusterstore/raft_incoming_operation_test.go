@@ -2,6 +2,7 @@ package clusterstore
 
 import (
 	"io"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,7 +12,17 @@ import (
 
 func newIncomingDriver(t *testing.T) (*RaftActor, *operationTestContext, *storageSyncGate) {
 	t.Helper()
-	node, storage, _ := newProposalNode(t, []uint64{1, 2, 3})
+	return newIncomingConfigurationDriver(t, []uint64{1, 2, 3}, nil)
+}
+
+func newIncomingConfigurationDriver(t *testing.T, voters, learners []uint64) (*RaftActor, *operationTestContext, *storageSyncGate) {
+	t.Helper()
+	storage, err := CreateRaftStorage(filepath.Join(t.TempDir(), "incoming.wal"), RaftConfig{GroupID: "proposal", NodeID: 1, Voters: voters, Learners: learners})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, storage.Close()) })
+	node, err := NewRaftNode(storage)
+	require.NoError(t, err)
+	campaignStorageNode(t, node)
 	ctx := &operationTestContext{system: &operationTestSystem{box: &operationTestMailbox{replies: make(chan vivid.Envelop, 2048)}, notifications: make(chan vivid.Message, 2048)}, sender: &proposalRouteRef{id: 2}, self: &proposalRouteRef{id: 1}}
 	budget, err := NewSnapshotTransferBudget(SnapshotTransferLimits{})
 	require.NoError(t, err)

@@ -154,7 +154,10 @@ func (n *RaftNode) appendConfiguration(kind RaftEntryType, data []byte) (uint64,
 }
 
 // fixedRaftMessage 保留公共 Actor 驱动的阶段边界，不因核心支持配置日志而暗中开放变更。
-func fixedRaftMessage(m RaftMessage) bool {
+func (n *RaftNode) fixedRaftMessage(m RaftMessage) bool {
+	if m.Type == RaftAppendRequest && !n.config.voter(m.From) {
+		return false
+	}
 	for _, entry := range m.Entries {
 		if entry.Type != RaftEntryNormal {
 			return false

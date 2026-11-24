@@ -69,12 +69,10 @@ func TestRaftLearner_InvalidMessagesDuringPersistence(t *testing.T) {
 	require.NoError(t, err)
 	election, err := node.prepareCampaign()
 	require.NoError(t, err)
-	for _, kind := range []RaftMessageType{RaftVoteRequest, RaftVoteResponse, RaftReadResponse, RaftAppendRequest} {
+	for _, kind := range []RaftMessageType{RaftVoteRequest, RaftVoteResponse, RaftReadResponse} {
 		message := RaftMessage{Cluster: node.cluster, Type: kind, From: 3, To: 1, Term: 99}
 		if kind == RaftReadResponse {
 			message.Index, message.Request = 1, 1
-		} else if kind == RaftAppendRequest {
-			message.Request = 1
 		}
 		require.True(t, validRaftMessage(message))
 		require.False(t, node.observePersistence(message))
@@ -235,7 +233,7 @@ func TestRaftLearner_ReplicationQuorum(t *testing.T) {
 func TestRaftLearner_RejectsLeaderMessagesAndSnapshot(t *testing.T) {
 	network, sender, receiver, budget := transferConfigurationFixture(t, 0, SnapshotTransferLimits{}, []uint64{1, 2}, []uint64{3})
 	leader := network.nodes[1]
-	for _, kind := range []RaftMessageType{RaftVoteRequest, RaftAppendRequest, RaftReadRequest} {
+	for _, kind := range []RaftMessageType{RaftVoteRequest, RaftReadRequest} {
 		message := network.nodes[3].message(kind, 1, 1, 0, 0)
 		message.Term = 99
 		if kind == RaftVoteRequest {

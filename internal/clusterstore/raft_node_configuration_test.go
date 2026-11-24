@@ -200,7 +200,7 @@ func runConfigurationNetwork(t testing.TB, operations []byte) {
 	}
 	clear(network.blocked)
 	drainConfigurationNetwork(t, network)
-	// 此处验证安全性；落后旧配置接纳原 Learner Leader 的授权由跨配置通信另行解决。
+	// 随机网络验证安全性；未提交晋升尚未传播时的选举恢复仍需单独解决。
 }
 
 func TestRaftNodeConfiguration_RandomNetwork(t *testing.T) {
@@ -419,20 +419,12 @@ func TestRaftNodeConfiguration_PersistenceBoundaryAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	packet := RaftMessage{Cluster: node.cluster, Type: RaftAppendRequest, From: 2, To: 1, Term: 1, Request: 1, Index: 1, LogTerm: 1,
 		Entries: []RaftEntry{{Index: 2, Term: 1, Type: RaftEntryConfiguration, Data: data}}}
-	// 原 Learner 尚未取得提案资格，不能作为 Leader 投递配置。
-	_, err = node.prepareIncoming(packet)
-	require.ErrorIs(t, err, ErrInvalidRaftMessage)
-	// 从另一已登记投票成员接收，分别固定准备、刷盘、发布边界。
-	config.Voters, config.Learners = []uint64{1, 2}, []uint64{3}
-	require.NoError(t, storage.Close())
-	storage, err = CreateRaftStorage(filepath.Join(t.TempDir(), "incoming.wal"), config)
+	// 原 Learner 可补齐本地缺失的晋升日志，但公共固定成员驱动仍拒绝。
+	require.False(t, node.fixedRaftMessage(packet))
+	encoded, err := EncodeRaftPacket(packet)
 	require.NoError(t, err)
-	require.NoError(t, storage.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Commit: 1}, Entries: []RaftEntry{{Index: 1, Term: 1}}}))
-	node, err = NewRaftNode(storage)
+	packet, err = DecodeRaftPacket(encoded)
 	require.NoError(t, err)
-	data, err = encodeRaftConfigurationChange(storage.config, []uint64{1, 3}, []uint64{2})
-	require.NoError(t, err)
-	packet.Cluster, packet.Entries[0].Data = node.cluster, data
 	incoming, err := node.prepareIncoming(packet)
 	require.NoError(t, err)
 	require.Nil(t, node.configuration)
@@ -442,8 +434,8 @@ func TestRaftNodeConfiguration_PersistenceBoundaryAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, out, 1)
 	require.EqualValues(t, 2, node.configuration.jointIndex)
-	require.Equal(t, []uint64{1, 3}, node.quorum().incoming)
-	require.Equal(t, []uint64{1, 2}, node.quorum().outgoing)
+	require.Equal(t, []uint64{1, 2, 3}, node.quorum().incoming)
+	require.Equal(t, []uint64{1}, node.quorum().outgoing)
 	path = storage.path
 	require.NoError(t, storage.Close())
 	storage, err = OpenRaftStorage(path, config)

@@ -366,7 +366,7 @@ func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) 
 		}
 	} else {
 		message, err := DecodeRaftPacket(data)
-		if err != nil || !a.sender(ctx, message.From) || !fixedRaftMessage(message) || !a.node.validMessage(message) {
+		if err != nil || !a.sender(ctx, message.From) || !a.node.fixedRaftMessage(message) || !a.node.validMessage(message) {
 			return
 		}
 		out, err := a.node.Step(message)
