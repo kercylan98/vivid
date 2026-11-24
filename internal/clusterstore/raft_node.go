@@ -9,7 +9,7 @@ const maxRaftMessageEntries = 64
 
 var (
 	ErrRaftNotLeader      = errors.New("raft node is not the leader")
-	ErrRaftNotVoter       = errors.New("raft learner cannot campaign")
+	ErrRaftNotVoter       = errors.New("raft non-voter cannot campaign")
 	ErrInvalidRaftMessage = errors.New("invalid raft message")
 	ErrRaftExhausted      = errors.New("raft term, index or request sequence exhausted")
 	ErrRaftNodeFailed     = errors.New("raft node is unavailable after fatal failure")
@@ -36,7 +36,7 @@ const (
 	RaftReadResponse
 )
 
-// RaftMessage 的 Cluster 同时绑定稳定组身份、配置版本与投票成员，不提供认证。
+// RaftMessage 的 Cluster 绑定初始组身份、版本与成员角色，不随已登记成员的角色变更而改变，也不提供认证。
 // Append 的 Index/LogTerm 表示前一条位置/任期；Vote 表示候选者末尾位置/任期。
 // 响应回显 Request；Append 成功时 Match 为本次匹配末尾，失败时 Hint 为重试位置。
 // Snapshot 请求的 Index/LogTerm 与快照末尾一致，确认只表示已持久化，不代表业务已应用。
@@ -58,6 +58,7 @@ type RaftStatus struct {
 	ConfigurationVersion                           uint64
 	Role                                           RaftRole
 	Learner                                        bool
+	Joint, Removed                                 bool
 }
 
 // RaftPeerStatus 暴露复制进度；SnapshotRequired 表示普通日志复制已无法补齐。
@@ -70,6 +71,7 @@ type RaftPeerStatus struct {
 type raftNodeStorage interface {
 	Configuration() RaftConfig
 	ConfigurationIndex() (uint64, error)
+	configurationProgress() *raftConfigurationProgress
 	State() (RaftHardState, error)
 	LastIndex() (uint64, error)
 	LogBase() (uint64, uint64, error)
@@ -88,24 +90,26 @@ type raftPeer struct {
 	snapshot                bool
 }
 
-// RaftNode 是固定成员的串行共识核心，无后台任务、时钟或网络，不直接执行业务。
+// RaftNode 是串行共识核心，无后台任务、时钟或网络，不直接执行业务。
+// 配置日志可调整初始已登记成员的角色；公共驱动和新成员通信尚未开放。
 // 独占 storage，调用方不得并行访问或修改它；出站消息归调用方所有，错误时不发送消息。
 // 调用方负责竞选退避、心跳周期及传输，不能将本地 Propose 成功视为已经提交。
 type RaftNode struct {
-	storage  raftNodeStorage
-	config   RaftConfig
-	members  []uint64 // 规范化后的全部复制目标，与只含投票成员的多数派边界分开
-	cluster  [sha256.Size]byte
-	hard     RaftHardState
-	role     RaftRole
-	leader   uint64
-	sequence uint64
-	votes    map[uint64]bool
-	peers    map[uint64]*raftPeer
-	failed   error
-	read     *raftReadRound
-	pending  *raftPersistence
-	termHint uint64 // 已校验但尚未持久化的任期，只能用于停止旧角色，不能授予新权限
+	configuration *raftConfigurationProgress
+	storage       raftNodeStorage
+	config        RaftConfig
+	members       []uint64 // 规范化后的全部复制目标，与只含投票成员的多数派边界分开
+	cluster       [sha256.Size]byte
+	hard          RaftHardState
+	role          RaftRole
+	leader        uint64
+	sequence      uint64
+	votes         map[uint64]bool
+	peers         map[uint64]*raftPeer
+	failed        error
+	read          *raftReadRound
+	pending       *raftPersistence
+	termHint      uint64 // 已校验但尚未持久化的任期，只能用于停止旧角色，不能授予新权限
 }
 
 func NewRaftNode(storage *RaftStorage) (*RaftNode, error) {
@@ -124,14 +128,11 @@ func newRaftNode(storage raftNodeStorage) (*RaftNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	configuration, err := storage.ConfigurationIndex()
-	if err != nil {
+	node := &RaftNode{storage: storage, config: config, members: raftMembers(config), hard: hard, cluster: raftGroupToken(config), peers: make(map[uint64]*raftPeer)}
+	if err := node.refreshConfiguration(); err != nil {
 		return nil, err
 	}
-	if configuration != 0 {
-		return nil, ErrRaftConfigurationUnsupported
-	}
-	return &RaftNode{storage: storage, config: config, members: raftMembers(config), hard: hard, cluster: raftGroupToken(config), peers: make(map[uint64]*raftPeer)}, nil
+	return node, nil
 }
 
 func (n *RaftNode) Status() (RaftStatus, error) {
@@ -146,7 +147,7 @@ func (n *RaftNode) Status() (RaftStatus, error) {
 	if err != nil {
 		return RaftStatus{}, n.fail(err)
 	}
-	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, ConfigurationVersion: n.config.Version, Role: n.role, Learner: !n.config.voter(n.config.NodeID)}, nil
+	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, ConfigurationVersion: n.configurationVersion(), Role: n.role, Learner: n.member(n.config.NodeID) && !n.quorum().voter(n.config.NodeID), Removed: !n.member(n.config.NodeID), Joint: n.configuration != nil && n.configuration.jointIndex != 0}, nil
 }
 
 func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {
@@ -156,7 +157,7 @@ func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {
 	var result []RaftPeerStatus
 	for _, id := range n.members {
 		if peer := n.peers[id]; peer != nil {
-			result = append(result, RaftPeerStatus{ID: id, Match: peer.match, SnapshotRequired: peer.snapshot, Learner: !n.config.voter(id)})
+			result = append(result, RaftPeerStatus{ID: id, Match: peer.match, SnapshotRequired: peer.snapshot, Learner: !n.quorum().voter(id)})
 		}
 	}
 	return result, nil
@@ -441,6 +442,9 @@ func (n *RaftNode) commitIndex() (uint64, error) {
 }
 
 func (n *RaftNode) broadcast() ([]RaftMessage, error) {
+	if n.role != RaftLeader {
+		return nil, nil
+	}
 	var messages []RaftMessage
 	for _, id := range n.members {
 		if id == n.config.NodeID {
@@ -563,7 +567,7 @@ func (n *RaftNode) save(hard RaftHardState, entries []RaftEntry) error {
 		return n.saveError(err)
 	}
 	n.hard = hard
-	return nil
+	return n.refreshConfiguration()
 }
 
 func (n *RaftNode) saveError(err error) error {
@@ -577,15 +581,18 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 	if m.Cluster != n.cluster || m.To != n.config.NodeID || m.From == n.config.NodeID || m.Term == 0 {
 		return false
 	}
-	if !n.config.voter(m.From) {
+	if !n.quorum().voter(m.From) {
 		// Learner 只能返回复制确认；错误角色的更高任期不能扰动选举或授予 Leader 权限。
-		if !n.config.member(m.From) || m.Type != RaftAppendResponse && m.Type != RaftSnapshotResponse {
+		if !n.member(m.From) || m.Type != RaftAppendResponse && m.Type != RaftSnapshotResponse {
 			return false
 		}
 	}
 	for _, entry := range m.Entries {
 		if entry.Type != RaftEntryNormal {
-			return false // 配置应用接通前拒绝整批，不能先观察任期或确认其中的普通条目。
+			record, err := decodeRaftConfigurationChange(entry.Data)
+			if err != nil || record.Group != raftGroupIdentity(n.config) || !n.supportsConfiguration(record.Voters, record.Learners) {
+				return false
+			}
 		}
 	}
 	return validRaftMessage(m)

@@ -1,6 +1,6 @@
 ---
 title: 基准测试
-description: 协调存储、快照、复制包、Actor 消息与虚拟 Actor 冷激活的测量范围、图表和复现方法。
+description: 协调存储、内存共识、快照、复制包、Actor 消息与虚拟 Actor 冷激活的测量范围、图表和复现方法。
 ---
 
 本页展示当前实现的基准状态，包括耗时、内存分配、样本范围与复现方法。图表保留每次采样，表格报告中位数。结果仅适用于下述环境与负载，不是部署环境的延迟、吞吐或容量保证；代码变化后应重新测量。
@@ -57,6 +57,12 @@ description: 协调存储、快照、复制包、Actor 消息与虚拟 Actor 冷
 
 联合项只测量内部判据，当前尚不提供动态成员变更入口；结果不能代表配置切换耗时或可部署的集群规模。
 
+## 内存共识往返
+
+`BenchmarkRaftNode_Commit/Memory` 使用三个内存节点，逐条提交 64 字节普通条目，送达全部副本确认与提交通知。`BenchmarkRaftRead_Quorum` 使用三个内存节点，测量一轮完整读确认。两项均经过共识消息校验与处理，但不包含 Actor、网络、磁盘或业务状态机应用，不能代替真实集群的写入或读取延迟。
+
+<BenchmarkResults group="core" />
+
 ## 复制包编解码
 
 `BenchmarkRaftPacket_EncodeDecode` 每次编码并解码一个普通复制包，包含一个 64 字节的普通条目及完整性校验。消息预先创建，计时包含输出缓冲与解码条目分配，不包含 Remoting 信封、网络、持久化或状态机应用。
@@ -95,6 +101,10 @@ go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftSnapshotExport$'
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkSnapshotPacket_EncodeDecode$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftQuorum$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftNode_Commit$/^Memory$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftRead_Quorum$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftPacket_EncodeDecode$' -benchmem '-benchtime=300ms' '-count=3'
 

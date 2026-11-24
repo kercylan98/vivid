@@ -19,7 +19,7 @@ func (a *RaftActor) prepareWireOperation(operation *raftOperation) bool {
 	if err != nil {
 		return false
 	}
-	if !a.sender(&operation.context, packet.From) || !a.node.validMessage(packet) {
+	if !a.sender(&operation.context, packet.From) || !fixedRaftMessage(packet) || !a.node.validMessage(packet) {
 		return true
 	}
 	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
@@ -114,7 +114,7 @@ func (a *RaftActor) duringPersistence(ctx vivid.ActorContext, message vivid.Mess
 		}
 		// 这里只观察完整普通共识包；快照分块仍由原串行传输流程校验和安装。
 		packet, err := DecodeRaftPacket(m.Data)
-		if err == nil && a.sender(ctx, packet.From) && a.node.observePersistence(packet) {
+		if err == nil && a.sender(ctx, packet.From) && fixedRaftMessage(packet) && a.node.observePersistence(packet) {
 			q.status = a.runtimeStatus()
 		}
 	case raftActorTick:

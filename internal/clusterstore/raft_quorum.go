@@ -30,9 +30,9 @@ func newRaftJointQuorum(current RaftConfig, change raftConfigurationChange) (raf
 	return raftQuorum{incoming: slices.Clone(change.Voters), outgoing: current.Voters}, nil
 }
 
-// quorum 当前只接入固定配置，联合配置的持久化及应用边界尚未开放。
+// quorum 只使用已经持久化发布的配置进度。
 func (n *RaftNode) quorum() raftQuorum {
-	return raftQuorum{incoming: n.config.Voters}
+	return configurationQuorum(n.config, n.configuration)
 }
 
 func (q raftQuorum) voter(id uint64) bool {

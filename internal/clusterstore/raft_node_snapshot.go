@@ -23,6 +23,9 @@ func (n *RaftNode) Compact(data []byte) error {
 	if err := n.storage.Compact(data); err != nil {
 		return n.snapshotError(err)
 	}
+	if err := n.refreshConfiguration(); err != nil {
+		return err
+	}
 	base, _, err := n.storage.LogBase()
 	if err != nil {
 		return n.fail(err)
@@ -81,6 +84,9 @@ func (n *RaftNode) snapshotRequest(m RaftMessage) ([]RaftMessage, error) {
 			return nil, n.fail(err)
 		}
 		n.hard = hard
+		if err := n.refreshConfiguration(); err != nil {
+			return nil, err
+		}
 	} else {
 		// 已提交的位置不能被旧快照替换；仍保留本地日志时核对其末尾任期。
 		base, _, err := n.storage.LogBase()

@@ -307,12 +307,21 @@ func (s *RaftStorage) restoreCheckpoint(data []byte) error {
 	if err != nil {
 		return errors.Join(ErrInvalidRaftState, err)
 	}
+	if hard.Vote != 0 {
+		quorum := configurationQuorum(s.config, configuration)
+		// 历史票也可能来自压缩位置之后、甚至已被覆盖的临时晋升，只校验可识别的成员身份。
+		if !s.config.member(hard.Vote) && !quorum.voter(hard.Vote) {
+			return ErrInvalidRaftState
+		}
+	}
 	var digest [sha256.Size]byte
 	copy(digest[:], data[49:81])
 	if _, err := s.readSnapshot(digest, index); err != nil {
 		return err
 	}
 	target := RaftStorage{config: s.config, state: raftPersistentState{baseIndex: index, baseTerm: term, configuration: configuration, baseConfiguration: configuration}}
+	// 检查点中的票可能授予已退出的成员，恢复不能把历史投票当作新配置中的再次授票。
+	target.state.hard.Term, target.state.hard.Vote = hard.Term, hard.Vote
 	change, err := target.prepare(RaftUpdate{HardState: hard})
 	if err != nil {
 		return errors.Join(ErrInvalidRaftState, err)

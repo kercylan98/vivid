@@ -255,7 +255,13 @@ func (a *RaftActor) start(ctx raftRuntimeContext) {
 	if provider, ok := ctx.System().(vivid.MetricsProvider); ok && provider.IsMetricsEnabled() {
 		storage = newRaftStorageMetrics(storage, provider.Metrics())
 	}
-	a.node, err = newRaftNode(storage)
+	configuration, err := storage.ConfigurationIndex()
+	if err == nil && configuration != 0 {
+		err = ErrRaftConfigurationUnsupported
+	}
+	if err == nil {
+		a.node, err = newRaftNode(storage)
+	}
 	if err == nil {
 		a.transfer, err = NewRaftSnapshotTransfer(a.node, a.opts.SnapshotBudget)
 	}
@@ -360,7 +366,7 @@ func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) 
 		}
 	} else {
 		message, err := DecodeRaftPacket(data)
-		if err != nil || !a.sender(ctx, message.From) || !a.node.validMessage(message) {
+		if err != nil || !a.sender(ctx, message.From) || !fixedRaftMessage(message) || !a.node.validMessage(message) {
 			return
 		}
 		out, err := a.node.Step(message)

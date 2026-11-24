@@ -11,7 +11,7 @@ func (n *RaftNode) campaignUpdate() (RaftHardState, uint64, uint64, []RaftEntry,
 	if err := n.available(); err != nil {
 		return RaftHardState{}, 0, 0, nil, err
 	}
-	if !n.config.voter(n.config.NodeID) {
+	if !n.quorum().voter(n.config.NodeID) {
 		return RaftHardState{}, 0, 0, nil, ErrRaftNotVoter
 	}
 	if n.pending != nil {
@@ -67,7 +67,10 @@ func (n *RaftNode) campaignMessages(last, term uint64) ([]RaftMessage, error) {
 		return n.leaderMessages(last)
 	}
 	var messages []RaftMessage
-	for _, id := range n.config.Voters {
+	for _, id := range n.members {
+		if !n.quorum().voter(id) {
+			continue
+		}
 		if id != n.config.NodeID {
 			messages = append(messages, n.message(RaftVoteRequest, id, 0, last, term))
 		}
@@ -76,7 +79,7 @@ func (n *RaftNode) campaignMessages(last, term uint64) ([]RaftMessage, error) {
 }
 
 func (n *RaftNode) electionVote(m RaftMessage) bool {
-	if n.role != RaftCandidate || m.Reject || !n.config.voter(m.From) {
+	if n.role != RaftCandidate || m.Reject || !n.quorum().voter(m.From) {
 		return false
 	}
 	n.votes[m.From] = true

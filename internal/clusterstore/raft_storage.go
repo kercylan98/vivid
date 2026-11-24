@@ -332,8 +332,9 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 	if hard.Term < state.hard.Term || hard.Commit < state.hard.Commit || hard.Commit < state.baseIndex || hard.Term < state.baseTerm || hard.Term == 0 && hard.Vote != 0 || hard.Term == state.hard.Term && state.hard.Vote != 0 && hard.Vote != state.hard.Vote {
 		return raftChange{}, ErrInvalidRaftUpdate
 	}
-	if hard.Vote != 0 {
-		if !s.config.voter(s.config.NodeID) || !s.config.voter(hard.Vote) {
+	if hard.Vote != 0 && (hard.Term != state.hard.Term || hard.Vote != state.hard.Vote) {
+		quorum := configurationQuorum(s.config, state.configuration)
+		if !quorum.voter(s.config.NodeID) || !quorum.voter(hard.Vote) {
 			return raftChange{}, ErrInvalidRaftUpdate
 		}
 	}

@@ -77,7 +77,7 @@ func (n *RaftNode) advancePersistence(p *raftPersistence) error {
 		return n.saveError(err)
 	}
 	n.hard = p.hard
-	return nil
+	return n.refreshConfiguration()
 }
 
 // observePersistence 只撤销旧角色，不授票、不应答，也不提前发布新任期。

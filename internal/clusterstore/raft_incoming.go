@@ -82,7 +82,7 @@ func (n *RaftNode) voteUpdate(m RaftMessage, hard RaftHardState) (RaftHardState,
 	if err != nil {
 		return hard, reply, n.fail(err)
 	}
-	reply.Reject = !(n.config.voter(n.config.NodeID) && (hard.Vote == 0 || hard.Vote == m.From) && (m.LogTerm > term || m.LogTerm == term && m.Index >= last))
+	reply.Reject = !(n.quorum().voter(n.config.NodeID) && (hard.Vote == 0 || hard.Vote == m.From) && (m.LogTerm > term || m.LogTerm == term && m.Index >= last))
 	if !reply.Reject {
 		hard.Vote = m.From
 	}

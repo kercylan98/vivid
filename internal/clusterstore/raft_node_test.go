@@ -22,6 +22,9 @@ type memoryRaftStorage struct {
 }
 
 func (s *memoryRaftStorage) Configuration() RaftConfig { return s.config }
+func (s *memoryRaftStorage) configurationProgress() *raftConfigurationProgress {
+	return s.state.configuration
+}
 func (s *memoryRaftStorage) ConfigurationIndex() (uint64, error) {
 	return s.state.configurationIndex(), nil
 }
@@ -117,7 +120,8 @@ func (s *memoryRaftStorage) InstallSnapshot(snapshot RaftSnapshot) error {
 }
 
 func (s *memoryRaftStorage) installSnapshot(snapshot RaftSnapshot, hard RaftHardState, suffix []RaftEntry, configuration *raftConfigurationProgress) error {
-	storage := RaftStorage{config: s.config, state: raftPersistentState{baseIndex: snapshot.Index, baseTerm: snapshot.Term, configuration: configuration, baseConfiguration: configuration}}
+	// 与真实检查点一致，保留已有历史票，不将角色变化前的票当作新授票。
+	storage := RaftStorage{config: s.config, state: raftPersistentState{hard: RaftHardState{Term: hard.Term, Vote: hard.Vote}, baseIndex: snapshot.Index, baseTerm: snapshot.Term, configuration: configuration, baseConfiguration: configuration}}
 	change, err := storage.prepare(RaftUpdate{HardState: hard, Entries: suffix})
 	if err != nil {
 		return err

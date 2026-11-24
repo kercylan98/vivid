@@ -1,6 +1,9 @@
 package clusterstore
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
 var (
 	ErrRaftReadNotReady = errors.New("raft leader has not committed an entry in its current term")
@@ -49,8 +52,16 @@ func (n *RaftNode) retryRead() []RaftMessage {
 		return nil
 	}
 	var messages []RaftMessage
-	for _, id := range n.config.Voters {
+	quorum := n.quorum()
+	for _, id := range quorum.incoming {
 		if !n.read.acknowledged[id] {
+			messages = append(messages, n.message(RaftReadRequest, id, n.read.request, n.read.index, 0))
+		}
+	}
+	// 稳定配置直接遍历投票集合；联合阶段只补充旧组独有成员，避免重复发送。
+	for _, id := range quorum.outgoing {
+		_, incoming := slices.BinarySearch(quorum.incoming, id)
+		if !incoming && !n.read.acknowledged[id] {
 			messages = append(messages, n.message(RaftReadRequest, id, n.read.request, n.read.index, 0))
 		}
 	}
@@ -71,7 +82,7 @@ func (n *RaftNode) readRequest(m RaftMessage) []RaftMessage {
 
 func (n *RaftNode) readResponse(m RaftMessage) {
 	read := n.read
-	if n.role != RaftLeader || read == nil || read.ready || m.Reject || m.Term != read.term || m.Request != read.request || m.Index != read.index || !n.config.voter(m.From) {
+	if n.role != RaftLeader || read == nil || read.ready || m.Reject || m.Term != read.term || m.Request != read.request || m.Index != read.index || !n.quorum().voter(m.From) {
 		return
 	}
 	read.acknowledged[m.From] = true
