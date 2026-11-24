@@ -34,7 +34,7 @@ type RaftConfig struct {
 	NodeID   uint64
 	Version  uint64
 	Voters   []uint64
-	Learners []uint64 // 只接收复制，不参与竞选、授票或多数派确认
+	Learners []uint64 // 不参与竞选或本地多数派；可保存对其他成员的选票，支持落后配置恢复
 }
 
 // RaftHardState 的 Vote 为当前 Term 已投给的成员，0 表示本任期尚未投票。
@@ -333,8 +333,13 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 		return raftChange{}, ErrInvalidRaftUpdate
 	}
 	if hard.Vote != 0 && (hard.Term != state.hard.Term || hard.Vote != state.hard.Vote) {
-		quorum := configurationQuorum(s.config, state.configuration)
-		if !quorum.voter(s.config.NodeID) || !quorum.voter(hard.Vote) {
+		// 自投票必须具有本地竞选资格，回应其他成员则不要求本地已经收到其晋升日志。
+		// 每任期唯一选票仍由前面的硬状态检查保证，存储接纳不代表该票可计入多数派。
+		if hard.Vote == s.config.NodeID {
+			if !configurationQuorum(s.config, state.configuration).voter(hard.Vote) {
+				return raftChange{}, ErrInvalidRaftUpdate
+			}
+		} else if !configurationMember(s.config, state.configuration, s.config.NodeID) || !configurationMember(s.config, state.configuration, hard.Vote) {
 			return raftChange{}, ErrInvalidRaftUpdate
 		}
 	}

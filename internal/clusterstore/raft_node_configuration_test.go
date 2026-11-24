@@ -200,7 +200,16 @@ func runConfigurationNetwork(t testing.TB, operations []byte) {
 	}
 	clear(network.blocked)
 	drainConfigurationNetwork(t, network)
-	// 随机网络验证安全性；未提交晋升尚未传播时的选举恢复仍需单独解决。
+	leader := recoverConfigurationElection(t, network)
+	index, out, err := leader.Propose([]byte("recovered"))
+	require.NoError(t, err)
+	network.queue = out
+	drainConfigurationNetwork(t, network)
+	for id, node := range network.nodes {
+		require.Equal(t, index, node.hard.Commit, "恢复后 node %d 须追平已提交日志", id)
+		require.Equal(t, leader.configurationVersion(), node.configurationVersion())
+		require.Equal(t, leader.quorum(), node.quorum())
+	}
 }
 
 func TestRaftNodeConfiguration_RandomNetwork(t *testing.T) {

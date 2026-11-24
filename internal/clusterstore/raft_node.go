@@ -583,9 +583,9 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 		return false
 	}
 	if !n.quorum().voter(m.From) {
-		// 本地 Learner 视图可能落后于远端晋升，允许已登记成员复制日志以补齐配置。
-		// 复制准入不授予投票权；选举、读确认和快照仍按本地已发布配置校验。
-		if !n.member(m.From) || m.Type != RaftAppendRequest && m.Type != RaftAppendResponse && m.Type != RaftSnapshotResponse {
+		// 本地 Learner 视图可能落后于远端晋升，已登记成员可请求选票及补齐配置日志。
+		// 请求准入不改变竞选资格或计票集合；选票、读确认和快照仍按已发布角色校验。
+		if !n.member(m.From) || m.Type != RaftVoteRequest && m.Type != RaftAppendRequest && m.Type != RaftAppendResponse && m.Type != RaftSnapshotResponse {
 			return false
 		}
 	}

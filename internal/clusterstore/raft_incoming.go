@@ -82,7 +82,9 @@ func (n *RaftNode) voteUpdate(m RaftMessage, hard RaftHardState) (RaftHardState,
 	if err != nil {
 		return hard, reply, n.fail(err)
 	}
-	reply.Reject = !(n.quorum().voter(n.config.NodeID) && (hard.Vote == 0 || hard.Vote == m.From) && (m.LogTerm > term || m.LogTerm == term && m.Index >= last))
+	// Learner 的本地配置可能尚未收到晋升，仍须保存每任期唯一选票以支持配置恢复。
+	// 选票是否有效由候选者的已发布投票集合决定，本地不因此获得竞选资格。
+	reply.Reject = !(n.member(n.config.NodeID) && (hard.Vote == 0 || hard.Vote == m.From) && (m.LogTerm > term || m.LogTerm == term && m.Index >= last))
 	if !reply.Reject {
 		hard.Vote = m.From
 	}

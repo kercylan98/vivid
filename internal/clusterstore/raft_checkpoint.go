@@ -308,9 +308,8 @@ func (s *RaftStorage) restoreCheckpoint(data []byte) error {
 		return errors.Join(ErrInvalidRaftState, err)
 	}
 	if hard.Vote != 0 {
-		quorum := configurationQuorum(s.config, configuration)
 		// 历史票也可能来自压缩位置之后、甚至已被覆盖的临时晋升，只校验可识别的成员身份。
-		if !s.config.member(hard.Vote) && !quorum.voter(hard.Vote) {
+		if !s.config.member(hard.Vote) && !configurationMember(s.config, configuration, hard.Vote) {
 			return ErrInvalidRaftState
 		}
 	}

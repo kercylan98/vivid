@@ -18,6 +18,24 @@ func configurationQuorum(initial RaftConfig, progress *raftConfigurationProgress
 	return raftQuorum{incoming: progress.stable.Voters}
 }
 
+// configurationMember 查询已发布配置中的通信成员，不能用它代替投票多数派判据。
+func configurationMember(initial RaftConfig, progress *raftConfigurationProgress, id uint64) bool {
+	if progress == nil {
+		return initial.member(id)
+	}
+	if progress.stable.member(id) {
+		return true
+	}
+	if progress.jointIndex != 0 {
+		if _, found := slices.BinarySearch(progress.pending.Voters, id); found {
+			return true
+		}
+		_, found := slices.BinarySearch(progress.pending.Learners, id)
+		return found
+	}
+	return false
+}
+
 // supportsConfiguration 保留初始通信身份边界，只允许已登记成员之间的角色变更与移除。
 // 新成员接入、跨启动配置的通信及公共驱动应用另行接通。
 func (n *RaftNode) supportsConfiguration(voters, learners []uint64) bool {
@@ -155,7 +173,10 @@ func (n *RaftNode) appendConfiguration(kind RaftEntryType, data []byte) (uint64,
 
 // fixedRaftMessage 保留公共 Actor 驱动的阶段边界，不因核心支持配置日志而暗中开放变更。
 func (n *RaftNode) fixedRaftMessage(m RaftMessage) bool {
-	if m.Type == RaftAppendRequest && !n.config.voter(m.From) {
+	if (m.Type == RaftAppendRequest || m.Type == RaftVoteRequest) && !n.config.voter(m.From) {
+		return false
+	}
+	if m.Type == RaftVoteRequest && !n.config.voter(n.config.NodeID) {
 		return false
 	}
 	for _, entry := range m.Entries {

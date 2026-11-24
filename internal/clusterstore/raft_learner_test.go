@@ -33,10 +33,10 @@ func TestRaftLearner_ConfigurationAndRecovery(t *testing.T) {
 	changedGroup, err := RaftControlGroup(changed)
 	require.NoError(t, err)
 	require.NotEqual(t, group, changedGroup, "相同成员但不同角色仍是不同配置")
-	for _, hard := range []RaftHardState{{Term: 1, Vote: 1}, {Term: 1, Vote: 3}} {
-		require.ErrorIs(t, storage.Save(RaftUpdate{HardState: hard}), ErrInvalidRaftUpdate, "Learner 不可保存投票")
-	}
-	require.NoError(t, storage.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Commit: 1}, Entries: []RaftEntry{{Index: 1, Term: 1}}}))
+	require.ErrorIs(t, storage.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Vote: 3}}), ErrInvalidRaftUpdate, "Learner 不可保存自投票")
+	require.NoError(t, storage.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Vote: 1}}))
+	require.ErrorIs(t, storage.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Vote: 2}}), ErrInvalidRaftUpdate, "Learner 也不能同任期改票")
+	require.NoError(t, storage.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Vote: 1, Commit: 1}, Entries: []RaftEntry{{Index: 1, Term: 1}}}))
 	require.NoError(t, storage.Compact(remoteSnapshot(1, 1).Data))
 	require.NoError(t, storage.InstallSnapshot(remoteSnapshot(2, 1)))
 	require.NoError(t, storage.Close())
@@ -58,7 +58,7 @@ func TestRaftLearner_ConfigurationAndRecovery(t *testing.T) {
 	voter, err := CreateRaftStorage(filepath.Join(t.TempDir(), "voter.wal"), canonical)
 	require.NoError(t, err)
 	defer voter.Close()
-	require.ErrorIs(t, voter.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Vote: 3}}), ErrInvalidRaftUpdate, "投票成员不可把票投给 Learner")
+	require.NoError(t, voter.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Vote: 3}}), "可保存给本地 Learner 视图成员的选票，不能据此授予它竞选资格")
 }
 
 func TestRaftLearner_InvalidMessagesDuringPersistence(t *testing.T) {
@@ -69,7 +69,7 @@ func TestRaftLearner_InvalidMessagesDuringPersistence(t *testing.T) {
 	require.NoError(t, err)
 	election, err := node.prepareCampaign()
 	require.NoError(t, err)
-	for _, kind := range []RaftMessageType{RaftVoteRequest, RaftVoteResponse, RaftReadResponse} {
+	for _, kind := range []RaftMessageType{RaftVoteResponse, RaftReadResponse} {
 		message := RaftMessage{Cluster: node.cluster, Type: kind, From: 3, To: 1, Term: 99}
 		if kind == RaftReadResponse {
 			message.Index, message.Request = 1, 1
@@ -148,13 +148,13 @@ func TestRaftLearner_ElectionAndReadQuorum(t *testing.T) {
 	require.NoError(t, incoming.persist())
 	rejected, err := diskNode.advanceIncoming(incoming)
 	require.NoError(t, err)
-	require.True(t, rejected[0].Reject)
-	require.Zero(t, diskNode.hard.Vote)
+	require.False(t, rejected[0].Reject)
+	require.EqualValues(t, 1, diskNode.hard.Vote)
 	request.Term++
 	rejected, err = learner.Step(request)
 	require.NoError(t, err)
-	require.True(t, rejected[0].Reject)
-	require.Zero(t, learner.hard.Vote)
+	require.False(t, rejected[0].Reject)
+	require.EqualValues(t, 1, learner.hard.Vote)
 	candidate := network.nodes[1]
 	invalid := learner.message(RaftVoteResponse, 1, 0, 0, 0)
 	invalid.Term = 99
@@ -213,7 +213,7 @@ func TestRaftLearner_ReplicationQuorum(t *testing.T) {
 	require.Equal(t, RaftPeerStatus{ID: 4, Match: index, Learner: true}, peers[2])
 	network.nodes[4], err = newRaftNode(network.disks[4])
 	require.NoError(t, err)
-	require.Zero(t, network.nodes[4].hard.Vote)
+	require.Zero(t, network.nodes[4].hard.Vote, "普通复制不能自动产生选票")
 	network.blocked[4], network.blocked[5] = true, true
 	index, out, err = leader.Propose([]byte("voters-only"))
 	require.NoError(t, err)
@@ -230,17 +230,13 @@ func TestRaftLearner_ReplicationQuorum(t *testing.T) {
 	}
 }
 
-func TestRaftLearner_RejectsLeaderMessagesAndSnapshot(t *testing.T) {
+func TestRaftLearner_RejectsReadAndSnapshot(t *testing.T) {
 	network, sender, receiver, budget := transferConfigurationFixture(t, 0, SnapshotTransferLimits{}, []uint64{1, 2}, []uint64{3})
 	leader := network.nodes[1]
-	for _, kind := range []RaftMessageType{RaftVoteRequest, RaftReadRequest} {
+	for _, kind := range []RaftMessageType{RaftReadRequest} {
 		message := network.nodes[3].message(kind, 1, 1, 0, 0)
 		message.Term = 99
-		if kind == RaftVoteRequest {
-			message.Request = 0
-		} else if kind == RaftReadRequest {
-			message.Index = 1
-		}
+		message.Index = 1
 		require.True(t, validRaftMessage(message))
 		_, err := leader.Step(message)
 		require.ErrorIs(t, err, ErrInvalidRaftMessage)

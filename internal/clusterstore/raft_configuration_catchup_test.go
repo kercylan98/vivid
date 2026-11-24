@@ -110,7 +110,7 @@ func TestRaftConfigurationCatchup_PersistenceObservation(t *testing.T) {
 	require.EqualValues(t, 99, node.hard.Term)
 	require.Zero(t, node.hard.Vote)
 	require.False(t, node.quorum().voter(3))
-	for _, kind := range []RaftMessageType{RaftVoteRequest, RaftVoteResponse, RaftReadRequest, RaftReadResponse} {
+	for _, kind := range []RaftMessageType{RaftVoteResponse, RaftReadRequest, RaftReadResponse} {
 		invalid := message
 		invalid.Type, invalid.Index = kind, 1
 		if kind == RaftVoteRequest || kind == RaftVoteResponse {
@@ -294,38 +294,43 @@ func TestRaftConfigurationCatchup_RejectsUnregisteredSender(t *testing.T) {
 }
 
 func TestRaftConfigurationCatchup_PublicDriverRejectsLearner(t *testing.T) {
-	for _, mode := range []string{"receive", "operation", "busy"} {
-		t.Run(mode, func(t *testing.T) {
-			driver, ctx, gate := newIncomingConfigurationDriver(t, []uint64{1, 2}, []uint64{3})
-			if mode == "busy" {
-				ctx.message = incomingWire(t, driver, RaftVoteRequest)
-				driver.OnReceive(ctx)
-				waitStorageSave(t, gate.entered)
-			}
-			packet := RaftMessage{Cluster: driver.node.cluster, Type: RaftAppendRequest, From: 3, To: 1, Term: 100, Request: 1, Index: 1, LogTerm: 1}
-			require.True(t, driver.node.validMessage(packet), "核心合法的普通复制不能绕过公共驱动的固定角色边界")
-			data, err := EncodeRaftPacket(packet)
-			require.NoError(t, err)
-			ctx.sender = driver.opts.Routes[3]
-			hard, role, hint := driver.node.hard, driver.node.role, driver.node.termHint
-			if mode == "receive" {
-				driver.receive(ctx, data, time.Now())
-			} else {
-				ctx.message = &RaftWire{Data: data}
-				driver.OnReceive(ctx)
-			}
-			require.Equal(t, hard, driver.node.hard)
-			require.Equal(t, role, driver.node.role)
-			require.Equal(t, hint, driver.node.termHint)
-			require.Empty(t, ctx.system.box.replies)
-			if mode == "busy" {
-				close(gate.resume)
-				receiveOperation(t, driver, ctx)
-				response, err := DecodeRaftPacket(operationReply(t, ctx).(*RaftWire).Data)
+	for _, kind := range []RaftMessageType{RaftAppendRequest, RaftVoteRequest} {
+		for _, mode := range []string{"receive", "operation", "busy"} {
+			t.Run(fmt.Sprintf("kind=%d/%s", kind, mode), func(t *testing.T) {
+				driver, ctx, gate := newIncomingConfigurationDriver(t, []uint64{1, 2}, []uint64{3})
+				if mode == "busy" {
+					ctx.message = incomingWire(t, driver, RaftVoteRequest)
+					driver.OnReceive(ctx)
+					waitStorageSave(t, gate.entered)
+				}
+				packet := RaftMessage{Cluster: driver.node.cluster, Type: RaftAppendRequest, From: 3, To: 1, Term: 100, Request: 1, Index: 1, LogTerm: 1}
+				if kind == RaftVoteRequest {
+					packet.Type, packet.Request = kind, 0
+				}
+				require.True(t, driver.node.validMessage(packet), "核心合法的请求不能绕过公共驱动的固定角色边界")
+				data, err := EncodeRaftPacket(packet)
 				require.NoError(t, err)
-				require.False(t, response.Reject, "被拒绝复制不得撤销原授票")
-				require.EqualValues(t, 4, driver.node.hard.Term)
-			}
-		})
+				ctx.sender = driver.opts.Routes[3]
+				hard, role, hint := driver.node.hard, driver.node.role, driver.node.termHint
+				if mode == "receive" {
+					driver.receive(ctx, data, time.Now())
+				} else {
+					ctx.message = &RaftWire{Data: data}
+					driver.OnReceive(ctx)
+				}
+				require.Equal(t, hard, driver.node.hard)
+				require.Equal(t, role, driver.node.role)
+				require.Equal(t, hint, driver.node.termHint)
+				require.Empty(t, ctx.system.box.replies)
+				if mode == "busy" {
+					close(gate.resume)
+					receiveOperation(t, driver, ctx)
+					response, err := DecodeRaftPacket(operationReply(t, ctx).(*RaftWire).Data)
+					require.NoError(t, err)
+					require.False(t, response.Reject, "被拒绝请求不得撤销原授票")
+					require.EqualValues(t, 4, driver.node.hard.Term)
+				}
+			})
+		}
 	}
 }

@@ -138,8 +138,8 @@ func TestRaftNodeConfiguration_PromotedVoteCheckpoint(t *testing.T) {
 	packet = RaftMessage{Cluster: node.cluster, Type: RaftVoteRequest, From: 1, To: 4, Term: 4, Index: 4, LogTerm: 3}
 	out, err = node.Step(packet)
 	require.NoError(t, err)
-	require.True(t, out[0].Reject, "已降级成员下一任期不得再授票")
-	require.Zero(t, node.hard.Vote)
+	require.False(t, out[0].Reject, "已降级但仍登记的成员可持久化回应，是否计票由候选者配置决定")
+	require.EqualValues(t, 1, node.hard.Vote)
 }
 
 func TestRaftNodeConfiguration_TransientPromotionVoteCheckpoint(t *testing.T) {
