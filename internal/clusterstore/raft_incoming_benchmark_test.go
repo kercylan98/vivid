@@ -7,6 +7,16 @@ import (
 
 // BenchmarkRaftIncoming 包含状态准备、真实 WAL 刷盘与应答接纳，不包含 Actor、网络与状态机应用。
 func BenchmarkRaftIncoming(b *testing.B) {
+	benchmarkRaftIncoming(b, false)
+}
+
+// BenchmarkRaftIncomingIO 使用相同入站负载诊断真实写入与 Sync，额外计时会影响结果。
+// 只用于定位本地 I/O 成本，不能替代未插桩基准或解释为 CPU 执行时间。
+func BenchmarkRaftIncomingIO(b *testing.B) {
+	benchmarkRaftIncoming(b, true)
+}
+
+func benchmarkRaftIncoming(b *testing.B, diagnostic bool) {
 	for _, tc := range []struct {
 		name    string
 		kind    RaftMessageType
@@ -24,6 +34,11 @@ func BenchmarkRaftIncoming(b *testing.B) {
 			}
 			var term, index, logTerm uint64
 			data := make([]byte, 64)
+			var measured *raftBenchmarkIO
+			if diagnostic {
+				measured = &raftBenchmarkIO{journalFile: storage.journal.file}
+				storage.journal.file = measured
+			}
 			b.ReportAllocs()
 			for b.Loop() {
 				if term == 0 || tc.newTerm {
@@ -49,12 +64,22 @@ func BenchmarkRaftIncoming(b *testing.B) {
 					index, logTerm = index+1, term
 					if index%1024 == 0 {
 						b.StopTimer()
-						if err := node.Compact(nil); err != nil {
+						if measured != nil {
+							storage.journal.file = measured.journalFile
+						}
+						if err := compactRaftBenchmark(node); err != nil {
 							b.Fatal(err)
+						}
+						if measured != nil {
+							measured.journalFile = storage.journal.file
+							storage.journal.file = measured
 						}
 						b.StartTimer()
 					}
 				}
+			}
+			if measured != nil {
+				measured.report(b)
 			}
 		})
 	}

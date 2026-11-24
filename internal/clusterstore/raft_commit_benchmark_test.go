@@ -51,7 +51,7 @@ func BenchmarkRaftMajorityCommit(b *testing.B) {
 		}
 		if index%1024 == 0 {
 			b.StopTimer()
-			if err := node.Compact(nil); err != nil {
+			if err := compactRaftBenchmark(node); err != nil {
 				b.Fatal(err)
 			}
 			b.StartTimer()

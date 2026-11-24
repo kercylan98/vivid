@@ -31,7 +31,7 @@ description: 协调存储、Actor 消息与虚拟 Actor 冷激活的测量范围
 
 <BenchmarkResults group="coordination" />
 
-提交项包含两次本地 Sync，存储耗时受设备与运行环境影响。[协调节点](/docs/cluster/coordination#持久化与超时)说明持久化、诊断与请求等待的使用边界。
+提交项包含两次本地 Sync，存储耗时受设备与运行环境影响。以上核心基准的周期压缩使用提交位置的空记录快照控制日志保留，不计时，也不验证业务状态恢复。[协调节点](/docs/cluster/coordination#持久化与超时)说明持久化、诊断与请求等待的使用边界。
 
 ## Actor 写入与冷激活
 
@@ -66,3 +66,13 @@ go test ./internal/actor '-run=^$' '-bench=^(BenchmarkContext_Tell|BenchmarkSyst
 原始数据包含当前实现的全部样本、命令参数与源码指纹；图表和数值表由同一份数据生成。
 
 <BenchmarkDataLink />
+
+## 持久化耗时诊断
+
+当本地 WAL 基准波动较大时，可使用相同入站负载的 `BenchmarkRaftIncomingIO`。它报告实际写入与 `Sync` 的次数、字节数和耗时，以及其余处理的墙钟耗时；额外计时会影响结果，因此不替代上方未插桩基准，也不能将剩余耗时解释为 CPU 时间。
+
+```powershell
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftIncomingIO$' -benchmem '-benchtime=300x' '-count=6'
+```
+
+`write-ns/op`、`sync-ns/op` 和 `non-io-ns/op` 分别对应写入、刷盘和其余处理；`writes/op`、`syncs/op` 和 `wal-B/op` 为每次操作的实际写入次数、刷盘次数和 WAL 写入字节数。文件创建、恢复与周期压缩不计入这些指标，结果仍包含运行时调度和系统等待的影响。

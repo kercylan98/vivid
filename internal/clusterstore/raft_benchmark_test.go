@@ -6,6 +6,13 @@ import (
 	"testing"
 )
 
+// compactRaftBenchmark 仅为不执行状态机的核心基准回收日志，以提交位置构造空记录快照。
+// 调用方须停止计时，不代表业务负载已应用或可恢复。
+func compactRaftBenchmark(node *RaftNode) error {
+	store := Store{index: node.hard.Commit}
+	return node.Compact(store.Snapshot())
+}
+
 func BenchmarkRaftStorage_Save(b *testing.B) {
 	for _, batch := range []int{1, 32} {
 		b.Run(fmt.Sprint(batch), func(b *testing.B) {
