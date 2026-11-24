@@ -69,6 +69,7 @@ type RaftPeerStatus struct {
 
 type raftNodeStorage interface {
 	Configuration() RaftConfig
+	ConfigurationIndex() (uint64, error)
 	State() (RaftHardState, error)
 	LastIndex() (uint64, error)
 	LogBase() (uint64, uint64, error)
@@ -122,6 +123,13 @@ func newRaftNode(storage raftNodeStorage) (*RaftNode, error) {
 	hard, err := storage.State()
 	if err != nil {
 		return nil, err
+	}
+	configuration, err := storage.ConfigurationIndex()
+	if err != nil {
+		return nil, err
+	}
+	if configuration != 0 {
+		return nil, ErrRaftConfigurationUnsupported
 	}
 	return &RaftNode{storage: storage, config: config, members: raftMembers(config), hard: hard, cluster: raftGroupToken(config), peers: make(map[uint64]*raftPeer)}, nil
 }
@@ -575,6 +583,11 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 			return false
 		}
 	}
+	for _, entry := range m.Entries {
+		if entry.Type != RaftEntryNormal {
+			return false // 配置应用接通前拒绝整批，不能先观察任期或确认其中的普通条目。
+		}
+	}
 	return validRaftMessage(m)
 }
 
@@ -604,7 +617,7 @@ func validRaftMessage(m RaftMessage) bool {
 		}
 		index, term, size := m.Index, m.LogTerm, raftUpdateHeaderBytes
 		for _, entry := range m.Entries {
-			if index == ^uint64(0) || entry.Index != index+1 || entry.Term == 0 || entry.Term < term || entry.Term > m.Term || len(entry.Data) > maxRaftEntryBytes {
+			if index == ^uint64(0) || entry.Index != index+1 || entry.Term == 0 || entry.Term < term || entry.Term > m.Term || !validRaftEntry(entry) {
 				return false
 			}
 			index, term = entry.Index, entry.Term

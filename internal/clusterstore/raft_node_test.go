@@ -22,7 +22,10 @@ type memoryRaftStorage struct {
 	snapshot RaftSnapshot
 }
 
-func (s *memoryRaftStorage) Configuration() RaftConfig     { return s.config }
+func (s *memoryRaftStorage) Configuration() RaftConfig { return s.config }
+func (s *memoryRaftStorage) ConfigurationIndex() (uint64, error) {
+	return s.state.configurationIndex(), nil
+}
 func (s *memoryRaftStorage) State() (RaftHardState, error) { return s.state.hard, nil }
 func (s *memoryRaftStorage) LastIndex() (uint64, error)    { return s.state.lastIndex(), nil }
 func (s *memoryRaftStorage) LogBase() (uint64, uint64, error) {
@@ -87,6 +90,9 @@ func (s *memoryRaftStorage) Compact(data []byte) error {
 	index := store.Index()
 	if index <= s.state.baseIndex || index > s.state.hard.Commit {
 		return ErrInvalidRaftUpdate
+	}
+	if err := s.state.checkSnapshotConfiguration(index); err != nil {
+		return err
 	}
 	term, err := s.Term(index)
 	if err != nil {

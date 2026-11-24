@@ -26,6 +26,12 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 			return store, err
 		}
 		for _, entry := range entries {
+			if entry.Type == RaftEntryConfiguration {
+				return store, ErrRaftConfigurationUnsupported
+			}
+			if entry.Type != RaftEntryNormal {
+				return store, ErrInvalidRaftState
+			}
 			command, err := DecodeCommand(entry.Data)
 			if err != nil {
 				return store, err

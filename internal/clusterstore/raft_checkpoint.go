@@ -86,6 +86,9 @@ func (s *RaftStorage) compact(data []byte, stage func(string) error) error {
 	if index <= s.state.baseIndex || index > s.state.hard.Commit {
 		return ErrInvalidRaftUpdate
 	}
+	if err := s.state.checkSnapshotConfiguration(index); err != nil {
+		return err
+	}
 	term, err := s.Term(index)
 	if err != nil {
 		return err
@@ -136,6 +139,9 @@ func (s *RaftStorage) prepareSnapshot(snapshot RaftSnapshot) (RaftHardState, []R
 	}
 	if snapshot.Index <= hard.Commit || snapshot.Term > hard.Term || snapshot.Term < committedTerm {
 		return RaftHardState{}, nil, ErrInvalidRaftUpdate
+	}
+	if err := s.state.checkSnapshotConfiguration(snapshot.Index); err != nil {
+		return RaftHardState{}, nil, err
 	}
 	var suffix []RaftEntry
 	if snapshot.Index <= s.state.lastIndex() {

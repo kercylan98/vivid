@@ -45,11 +45,12 @@ type RaftHardState struct {
 	Commit uint64
 }
 
-// RaftEntry 保存共识日志中的位置、任期与不透明负载，空负载仍是有效条目。
+// RaftEntry 保存位置、任期、用途与负载；用途独立于负载内容，不通过前缀猜测。
 type RaftEntry struct {
 	Index uint64
 	Term  uint64
 	Data  []byte
+	Type  RaftEntryType
 }
 
 // RaftUpdate 中的状态与条目共用一个持久化批次；HardState 必须提供完整值。
@@ -338,7 +339,7 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 	var previous uint64
 	diverged := false
 	for i, entry := range update.Entries {
-		if entry.Index <= state.baseIndex || entry.Index-state.baseIndex > maxRaftEntries || entry.Term == 0 || entry.Term > hard.Term || len(entry.Data) > maxRaftEntryBytes {
+		if entry.Index <= state.baseIndex || entry.Index-state.baseIndex > maxRaftEntries || entry.Term == 0 || entry.Term > hard.Term || !validRaftEntry(entry) {
 			return raftChange{}, ErrInvalidRaftUpdate
 		}
 		if i == 0 {
@@ -361,7 +362,7 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 			return raftChange{}, ErrRaftCapacity
 		}
 		position := int(entry.Index - state.baseIndex - 1)
-		if position < len(state.entries) && entry.Term == state.entries[position].Term && !bytes.Equal(entry.Data, state.entries[position].Data) {
+		if position < len(state.entries) && entry.Term == state.entries[position].Term && (entry.Type != state.entries[position].Type || !bytes.Equal(entry.Data, state.entries[position].Data)) {
 			return raftChange{}, ErrInvalidRaftUpdate
 		}
 		if !diverged {

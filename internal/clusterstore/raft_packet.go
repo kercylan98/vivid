@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	raftPacketMagic       = "VIVIDRM1"
+	raftPacketMagic       = "VIVIDRM2"
 	raftPacketHeaderBytes = 124
 	maxRaftPacketBytes    = (4 << 20) - (64 << 10) // 为 Remoting 信封及两个有界引用预留空间
 	maxRaftRouteBytes     = 4 << 10
@@ -76,6 +76,7 @@ func EncodeRaftPacket(m RaftMessage) ([]byte, error) {
 		binary.LittleEndian.PutUint64(data[offset:], entry.Index)
 		binary.LittleEndian.PutUint64(data[offset+8:], entry.Term)
 		binary.LittleEndian.PutUint32(data[offset+16:], uint32(len(entry.Data)))
+		data[offset+20] = byte(entry.Type)
 		copy(data[offset+raftEntryHeaderBytes:], entry.Data)
 		offset += raftEntryHeaderBytes + len(entry.Data)
 	}
@@ -106,7 +107,7 @@ func DecodeRaftPacket(data []byte) (RaftMessage, error) {
 		if len(data) < raftEntryHeaderBytes {
 			return RaftMessage{}, ErrInvalidRaftMessage
 		}
-		entry := RaftEntry{Index: binary.LittleEndian.Uint64(data), Term: binary.LittleEndian.Uint64(data[8:])}
+		entry := RaftEntry{Index: binary.LittleEndian.Uint64(data), Term: binary.LittleEndian.Uint64(data[8:]), Type: RaftEntryType(data[20])}
 		size := uint64(binary.LittleEndian.Uint32(data[16:]))
 		data = data[raftEntryHeaderBytes:]
 		if size > maxRaftEntryBytes || size > uint64(len(data)) {

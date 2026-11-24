@@ -6,12 +6,12 @@ import (
 )
 
 const (
-	raftRecordMagic       = "VIVIDRF1"
+	raftRecordMagic       = "VIVIDRF2"
 	raftConfigRecord      = 5
 	raftUpdateRecord      = 2
 	raftConfigHeaderBytes = 31
 	raftUpdateHeaderBytes = 37
-	raftEntryHeaderBytes  = 20
+	raftEntryHeaderBytes  = 21
 )
 
 func encodeRaftConfig(config RaftConfig) []byte {
@@ -70,6 +70,7 @@ func encodeRaftUpdate(update RaftUpdate) []byte {
 		data = binary.LittleEndian.AppendUint64(data, entry.Index)
 		data = binary.LittleEndian.AppendUint64(data, entry.Term)
 		data = binary.LittleEndian.AppendUint32(data, uint32(len(entry.Data)))
+		data = append(data, byte(entry.Type))
 		data = append(data, entry.Data...)
 	}
 	return data
@@ -95,11 +96,16 @@ func decodeRaftUpdate(data []byte) (RaftUpdate, error) {
 		index := binary.LittleEndian.Uint64(data)
 		term := binary.LittleEndian.Uint64(data[8:])
 		length := uint64(binary.LittleEndian.Uint32(data[16:]))
+		kind := RaftEntryType(data[20])
 		data = data[raftEntryHeaderBytes:]
 		if length > maxRaftEntryBytes || length > uint64(len(data)) {
 			return RaftUpdate{}, ErrInvalidRaftState
 		}
-		update.Entries = append(update.Entries, RaftEntry{Index: index, Term: term, Data: data[:length:length]})
+		entry := RaftEntry{Index: index, Term: term, Data: data[:length:length], Type: kind}
+		if !validRaftEntry(entry) {
+			return RaftUpdate{}, ErrInvalidRaftState
+		}
+		update.Entries = append(update.Entries, entry)
 		data = data[length:]
 	}
 	if len(data) != 0 {
