@@ -170,7 +170,7 @@ func TestRaftSnapshotConfiguration_DigestAndBounds(t *testing.T) {
 	require.Equal(t, sha256.Sum256(plain.Data), actual)
 }
 
-func TestRaftSnapshotConfiguration_FixedRuntimeRejects(t *testing.T) {
+func TestRaftSnapshotConfiguration_UnsupportedMembersReject(t *testing.T) {
 	source := configurationCheckpointFixture(t, filepath.Join(t.TempDir(), "source.wal"))
 	defer source.Close()
 	network := newRaftNetwork(t, 3)
@@ -189,7 +189,7 @@ func TestRaftSnapshotConfiguration_FixedRuntimeRejects(t *testing.T) {
 	limited, err := NewRaftSnapshotTransfer(node, small)
 	require.NoError(t, err)
 	_, _, err = limited.Step(packet, time.Now())
-	require.ErrorIs(t, err, ErrSnapshotTransferCapacity, "须在分配完整配置缓冲前预留全部额度")
+	require.ErrorIs(t, err, ErrInvalidRaftMessage, "未知初始成员须在观察任期和申请额度前拒绝")
 	require.Nil(t, limited.incoming)
 	require.Equal(t, SnapshotTransferUsage{}, small.Usage())
 	limited.Close()
@@ -206,7 +206,7 @@ func TestRaftSnapshotConfiguration_FixedRuntimeRejects(t *testing.T) {
 	packet.ID.Request++
 	packet.ID.Digest[0]++
 	_, _, err = transfer.Step(packet, time.Now())
-	require.ErrorIs(t, err, ErrInvalidSnapshotPacket)
+	require.ErrorIs(t, err, ErrInvalidRaftMessage)
 	require.Equal(t, SnapshotTransferUsage{}, budget.Usage())
 }
 

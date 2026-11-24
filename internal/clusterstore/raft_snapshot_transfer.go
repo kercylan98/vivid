@@ -106,8 +106,12 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 		return nil, nil, ErrInvalidSnapshotPacket
 	}
 	if p.Type == SnapshotChunk {
-		if p.ID.To != t.node.config.NodeID || !t.member(p.ID.From) || !t.node.config.voter(p.ID.From) {
+		if p.ID.To != t.node.config.NodeID || !t.member(p.ID.From) {
 			return nil, nil, ErrInvalidSnapshotPacket
+		}
+		// 配置元数据完整位于首块内，在观察任期和申请整份额度之前检查。
+		if p.Offset == 0 && !t.node.acceptSnapshotConfiguration(RaftSnapshot{Index: p.ID.Index, Term: p.ID.LogTerm, Data: p.Data}) {
+			return nil, nil, ErrInvalidRaftMessage
 		}
 		if err := t.node.writable(); err != nil {
 			return nil, nil, err
@@ -122,7 +126,7 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 		frame, err := t.receive(p, now)
 		return frame, nil, err
 	}
-	if p.ID.From != t.node.config.NodeID || !t.node.config.voter(p.ID.From) || !t.member(p.ID.To) {
+	if p.ID.From != t.node.config.NodeID || !t.node.quorum().voter(p.ID.From) || !t.member(p.ID.To) {
 		return nil, nil, ErrInvalidSnapshotPacket
 	}
 	if err := t.node.writable(); err != nil {
@@ -238,7 +242,7 @@ func (t *RaftSnapshotTransfer) member(id uint64) bool {
 	if id == t.node.config.NodeID {
 		return false
 	}
-	return t.node.config.member(id)
+	return t.node.member(id)
 }
 
 // Expire 使用调用方的本地单调时间，清理超时、任期/角色变化或再次压缩失效的会话。
@@ -267,12 +271,15 @@ func (t *RaftSnapshotTransfer) Expire(now time.Time) error {
 	}
 	if t.incoming != nil {
 		session := t.incoming
-		if session.id.Term != t.node.hard.Term || t.node.role != RaftFollower || t.node.leader != session.id.From || !now.Before(session.deadline) {
+		if session.id.Term != t.node.hard.Term || t.node.role != RaftFollower || t.node.leader != session.id.From || !t.member(session.id.From) || !now.Before(session.deadline) {
 			t.dropIncoming()
 		}
 	}
 	if t.last.Term != t.node.hard.Term {
 		t.last, t.completed = SnapshotTransferID{}, false
+	}
+	if t.completed && !t.member(t.last.From) {
+		t.completed = false
 	}
 	return nil
 }

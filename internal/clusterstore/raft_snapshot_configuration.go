@@ -1,9 +1,37 @@
 package clusterstore
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 )
+
+// snapshotConfiguration 只检查完整位于首块内的配置，不加载或恢复业务内容。
+// 接纳前和安装前共用检查，旧快照只确认已有前缀，不能替换本地已提交的配置。
+func (s *RaftStorage) snapshotConfiguration(snapshot RaftSnapshot) (*raftConfigurationProgress, error) {
+	_, metadata, err := splitRaftSnapshot(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	configuration, err := decodeRaftCheckpointConfiguration(metadata, s.config, snapshot.Index)
+	if err != nil {
+		return nil, err
+	}
+	if snapshot.Index > s.state.hard.Commit {
+		if configuration == nil {
+			err = s.state.checkSnapshotConfiguration(snapshot.Index)
+		} else {
+			err = s.checkSnapshotProgress(configuration)
+		}
+	} else if snapshot.Index >= s.state.baseIndex {
+		var expected *raftConfigurationProgress
+		expected, err = s.configurationAt(snapshot.Index)
+		if err == nil && !bytes.Equal(metadata, encodeRaftCheckpointConfiguration(expected)) {
+			err = ErrRaftConfigurationConflict
+		}
+	}
+	return configuration, err
+}
 
 const (
 	raftSnapshotMagic       = "VIVIDSN1"

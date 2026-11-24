@@ -230,7 +230,7 @@ func TestRaftLearner_ReplicationQuorum(t *testing.T) {
 	}
 }
 
-func TestRaftLearner_RejectsReadAndSnapshot(t *testing.T) {
+func TestRaftLearner_RejectsReadAndPublicSnapshot(t *testing.T) {
 	network, sender, receiver, budget := transferConfigurationFixture(t, 0, SnapshotTransferLimits{}, []uint64{1, 2}, []uint64{3})
 	leader := network.nodes[1]
 	for _, kind := range []RaftMessageType{RaftReadRequest} {
@@ -250,14 +250,12 @@ func TestRaftLearner_RejectsReadAndSnapshot(t *testing.T) {
 	usage := budget.Usage()
 	packet.ID.From, packet.ID.To, packet.ID.Term = 3, 1, 99
 	require.True(t, packet.valid())
-	ack, _, err := sender.Step(packet, now)
-	require.ErrorIs(t, err, ErrInvalidSnapshotPacket)
-	require.Nil(t, ack)
+	require.False(t, leader.fixedSnapshotPacket(packet), "公共固定驱动仍不允许 Learner 发起快照")
 	require.Equal(t, usage, budget.Usage())
 	require.Equal(t, RaftLeader, leader.role)
 	// 原始合法块仍可接收，证明拒绝没有破坏后续追赶。
 	packet = decodeTransferFrame(t, frame)
-	ack, _, err = receiver.Step(packet, now)
+	ack, _, err := receiver.Step(packet, now)
 	require.NoError(t, err)
 	require.NotNil(t, ack)
 	frame.Release()

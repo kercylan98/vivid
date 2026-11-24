@@ -119,6 +119,11 @@ func (s *memoryRaftStorage) InstallSnapshot(snapshot RaftSnapshot) error {
 	return s.installSnapshot(snapshot, hard, suffix, configuration)
 }
 
+func (s *memoryRaftStorage) snapshotConfiguration(snapshot RaftSnapshot) (*raftConfigurationProgress, error) {
+	storage := RaftStorage{config: s.config, state: s.state}
+	return storage.snapshotConfiguration(snapshot)
+}
+
 func (s *memoryRaftStorage) installSnapshot(snapshot RaftSnapshot, hard RaftHardState, suffix []RaftEntry, configuration *raftConfigurationProgress) error {
 	// 与真实检查点一致，保留已有历史票，不将角色变化前的票当作新授票。
 	storage := RaftStorage{config: s.config, state: raftPersistentState{hard: RaftHardState{Term: hard.Term, Vote: hard.Vote}, baseIndex: snapshot.Index, baseTerm: snapshot.Term, configuration: configuration, baseConfiguration: configuration}}

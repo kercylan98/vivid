@@ -72,6 +72,7 @@ type raftNodeStorage interface {
 	Configuration() RaftConfig
 	ConfigurationIndex() (uint64, error)
 	configurationProgress() *raftConfigurationProgress
+	snapshotConfiguration(RaftSnapshot) (*raftConfigurationProgress, error)
 	State() (RaftHardState, error)
 	LastIndex() (uint64, error)
 	LogBase() (uint64, uint64, error)
@@ -583,9 +584,9 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 		return false
 	}
 	if !n.quorum().voter(m.From) {
-		// 本地 Learner 视图可能落后于远端晋升，已登记成员可请求选票及补齐配置日志。
-		// 请求准入不改变竞选资格或计票集合；选票、读确认和快照仍按已发布角色校验。
-		if !n.member(m.From) || m.Type != RaftVoteRequest && m.Type != RaftAppendRequest && m.Type != RaftAppendResponse && m.Type != RaftSnapshotResponse {
+		// 本地 Learner 视图可能落后于远端晋升，已登记成员可请求选票及补齐日志或快照。
+		// 请求准入不改变竞选资格或计票集合；选票和读确认仍按已发布角色校验。
+		if !n.member(m.From) || m.Type != RaftVoteRequest && m.Type != RaftAppendRequest && m.Type != RaftAppendResponse && m.Type != RaftSnapshotRequest && m.Type != RaftSnapshotResponse {
 			return false
 		}
 	}
@@ -596,6 +597,9 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 				return false
 			}
 		}
+	}
+	if m.Type == RaftSnapshotRequest && m.Snapshot != nil && !n.acceptSnapshotConfiguration(*m.Snapshot) {
+		return false
 	}
 	return validRaftMessage(m)
 }
@@ -615,7 +619,7 @@ func validRaftMessage(m RaftMessage) bool {
 	case RaftAppendResponse:
 		return m.Request != 0 && m.LogTerm == 0 && m.Commit == 0 && len(m.Entries) == 0 && (m.Reject && m.Match == 0 || !m.Reject && m.Hint == 0)
 	case RaftSnapshotRequest:
-		return m.Request != 0 && m.Snapshot != nil && m.Index == m.Snapshot.Index && m.LogTerm == m.Snapshot.Term && m.LogTerm <= m.Term && m.Commit == 0 && len(m.Entries) == 0 && !m.Reject && m.Match == 0 && m.Hint == 0 && !isRaftConfigurationSnapshot(m.Snapshot.Data) && validateRaftSnapshot(*m.Snapshot) == nil
+		return m.Request != 0 && m.Snapshot != nil && m.Index == m.Snapshot.Index && m.LogTerm == m.Snapshot.Term && m.LogTerm <= m.Term && m.Commit == 0 && len(m.Entries) == 0 && !m.Reject && m.Match == 0 && m.Hint == 0 && validateRaftSnapshot(*m.Snapshot) == nil
 	case RaftSnapshotResponse:
 		return m.Request != 0 && m.Index != 0 && m.LogTerm == 0 && m.Commit == 0 && len(m.Entries) == 0 && m.Hint == 0 && (m.Reject && m.Match == 0 || !m.Reject && m.Match == m.Index)
 	case RaftReadRequest, RaftReadResponse:

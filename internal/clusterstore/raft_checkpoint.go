@@ -150,18 +150,11 @@ func (s *RaftStorage) prepareSnapshot(snapshot RaftSnapshot) (RaftHardState, []R
 	if snapshot.Index <= hard.Commit || snapshot.Term > hard.Term || snapshot.Term < committedTerm {
 		return RaftHardState{}, nil, nil, ErrInvalidRaftUpdate
 	}
-	_, metadata, _ := splitRaftSnapshot(snapshot)
-	configuration, err := decodeRaftCheckpointConfiguration(metadata, s.config, snapshot.Index)
+	configuration, err := s.snapshotConfiguration(snapshot)
 	if err != nil {
 		return RaftHardState{}, nil, nil, err
 	}
-	if configuration == nil {
-		if err := s.state.checkSnapshotConfiguration(snapshot.Index); err != nil {
-			return RaftHardState{}, nil, nil, err
-		}
-	} else if err := s.checkSnapshotProgress(configuration); err != nil {
-		return RaftHardState{}, nil, nil, err
-	}
+	_, metadata, _ := splitRaftSnapshot(snapshot)
 	var suffix []RaftEntry
 	if snapshot.Index <= s.state.lastIndex() {
 		term := s.state.entries[snapshot.Index-s.state.baseIndex-1].Term

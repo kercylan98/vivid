@@ -173,7 +173,7 @@ func (n *RaftNode) appendConfiguration(kind RaftEntryType, data []byte) (uint64,
 
 // fixedRaftMessage 保留公共 Actor 驱动的阶段边界，不因核心支持配置日志而暗中开放变更。
 func (n *RaftNode) fixedRaftMessage(m RaftMessage) bool {
-	if (m.Type == RaftAppendRequest || m.Type == RaftVoteRequest) && !n.config.voter(m.From) {
+	if (m.Type == RaftAppendRequest || m.Type == RaftVoteRequest || m.Type == RaftSnapshotRequest) && !n.config.voter(m.From) {
 		return false
 	}
 	if m.Type == RaftVoteRequest && !n.config.voter(n.config.NodeID) {
@@ -185,4 +185,11 @@ func (n *RaftNode) fixedRaftMessage(m RaftMessage) bool {
 		}
 	}
 	return m.Snapshot == nil || !isRaftConfigurationSnapshot(m.Snapshot.Data)
+}
+
+func (n *RaftNode) fixedSnapshotPacket(p SnapshotPacket) bool {
+	if !n.config.voter(p.ID.From) {
+		return false
+	}
+	return p.Type != SnapshotChunk || p.Offset != 0 || !isRaftConfigurationSnapshot(p.Data)
 }

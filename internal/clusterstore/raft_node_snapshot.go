@@ -2,6 +2,11 @@ package clusterstore
 
 import "errors"
 
+func (n *RaftNode) acceptSnapshotConfiguration(snapshot RaftSnapshot) bool {
+	progress, err := n.storage.snapshotConfiguration(snapshot)
+	return err == nil && (progress == nil || n.supportsConfiguration(progress.stable.Voters, progress.stable.Learners) && (progress.jointIndex == 0 || n.supportsConfiguration(progress.pending.Voters, progress.pending.Learners)))
+}
+
 // Snapshot 返回最近持久化的快照副本；应用位置落后于基准时应先恢复它，再消费 Committed。
 func (n *RaftNode) Snapshot() (RaftSnapshot, error) {
 	if err := n.available(); err != nil {

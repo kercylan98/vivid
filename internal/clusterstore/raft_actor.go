@@ -353,7 +353,7 @@ func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) 
 		if packet.Type == SnapshotChunkAck {
 			from = packet.ID.To
 		}
-		if !a.sender(ctx, from) {
+		if !a.sender(ctx, from) || !a.node.fixedSnapshotPacket(packet) {
 			return
 		}
 		frame, out, err := a.transfer.Step(packet, now)
