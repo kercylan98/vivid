@@ -15,7 +15,7 @@ description: 协调存储、Actor 消息与虚拟 Actor 冷激活的测量范围
 | CPU | Intel Core i5-10400F @ 2.90GHz，12 个逻辑处理器 |
 | WAL | 本机文件与真实 Sync；设备型号未记录 |
 | 采样 | 每项 3 次，保留全部样本 |
-| 计时 | 协调核心固定 100 次，Actor 写入与冷激活固定 300 次，读取与 Tell 每次 300ms |
+| 计时 | 协调核心固定 100 次，Actor 写入与冷激活固定 300 次，多数派判据、读取与 Tell 每次 300ms |
 
 正式采样不与构建、回归测试或剖析并行。`ns/op` 是基准计时范围内的平均耗时；`B/op` 与 `allocs/op` 是累计分配的平均值，不代表存活内存。Actor 基准还可能计入系统后台消息的分配。三次样本不能用于推导 P99 或生产稳定性。
 
@@ -32,6 +32,14 @@ description: 协调存储、Actor 消息与虚拟 Actor 冷激活的测量范围
 <BenchmarkResults group="coordination" />
 
 提交项包含两次本地 Sync，存储耗时受设备与运行环境影响。以上核心基准的周期压缩使用提交位置的空记录快照控制日志保留，不计时，也不验证业务状态恢复。[协调节点](/docs/cluster/coordination#持久化与超时)说明持久化、诊断与请求等待的使用边界。
+
+## 多数派判据
+
+`BenchmarkRaftQuorum` 每次计算一次选票结果和一次多数派复制位置，覆盖 3 与 256 个投票成员。联合项使用两组互不重叠的成员，每组分别计算多数派；成员与进度预先创建，不包含选举往返、日志访问、持久化、Actor 或网络。
+
+<BenchmarkResults group="quorum" />
+
+联合项只测量内部判据，当前尚不提供动态成员变更入口；结果不能代表配置切换耗时或可部署的集群规模。
 
 ## Actor 写入与冷激活
 
@@ -57,6 +65,8 @@ description: 协调存储、Actor 消息与虚拟 Actor 冷激活的测量范围
 
 ```powershell
 go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit|BenchmarkRaftResponseTerm|BenchmarkRaftElection|BenchmarkRaftLearnerReplication)$' -benchmem '-benchtime=100x' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftQuorum$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkSystem_RaftExecute|BenchmarkVirtualPlacementTCP)$' -benchmem '-benchtime=300x' '-count=3'
 

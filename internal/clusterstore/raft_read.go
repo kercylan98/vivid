@@ -39,7 +39,7 @@ func (n *RaftNode) beginRead() ([]RaftMessage, error) {
 	n.sequence++
 	n.read = &raftReadRound{
 		request: n.sequence, term: n.hard.Term, index: n.hard.Commit,
-		acknowledged: map[uint64]bool{n.config.NodeID: true}, ready: len(n.config.Voters) == 1,
+		acknowledged: map[uint64]bool{n.config.NodeID: true}, ready: n.quorum().single(n.config.NodeID),
 	}
 	return n.retryRead(), nil
 }
@@ -75,5 +75,5 @@ func (n *RaftNode) readResponse(m RaftMessage) {
 		return
 	}
 	read.acknowledged[m.From] = true
-	read.ready = len(read.acknowledged) > len(n.config.Voters)/2
+	read.ready = n.quorum().result(read.acknowledged) == raftVoteWon
 }

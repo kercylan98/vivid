@@ -36,7 +36,7 @@ func (n *RaftNode) campaignUpdate() (RaftHardState, uint64, uint64, []RaftEntry,
 		return hard, 0, 0, nil, n.fail(err)
 	}
 	var entries []RaftEntry
-	if len(n.config.Voters) == 1 {
+	if n.quorum().single(n.config.NodeID) {
 		if last == ^uint64(0) {
 			return hard, 0, 0, nil, n.fail(ErrRaftExhausted)
 		}
@@ -63,7 +63,7 @@ func (n *RaftNode) prepareCampaign() (*raftElection, error) {
 func (n *RaftNode) campaignMessages(last, term uint64) ([]RaftMessage, error) {
 	n.role, n.leader = RaftCandidate, 0
 	n.votes = map[uint64]bool{n.config.NodeID: true}
-	if len(n.config.Voters) == 1 {
+	if n.quorum().single(n.config.NodeID) {
 		return n.leaderMessages(last)
 	}
 	var messages []RaftMessage
@@ -80,7 +80,7 @@ func (n *RaftNode) electionVote(m RaftMessage) bool {
 		return false
 	}
 	n.votes[m.From] = true
-	return len(n.votes) > len(n.config.Voters)/2
+	return n.quorum().result(n.votes) == raftVoteWon
 }
 
 func (n *RaftNode) leaderUpdate() (RaftHardState, uint64, []RaftEntry, error) {
@@ -92,7 +92,7 @@ func (n *RaftNode) leaderUpdate() (RaftHardState, uint64, []RaftEntry, error) {
 		return n.hard, 0, nil, n.fail(ErrRaftExhausted)
 	}
 	hard := n.hard
-	if len(n.config.Voters) == 1 {
+	if n.quorum().single(n.config.NodeID) {
 		hard.Commit = last + 1
 	}
 	return hard, last, []RaftEntry{{Index: last + 1, Term: hard.Term}}, nil

@@ -28,7 +28,7 @@ func (n *RaftNode) prepareProposal(data []byte) (*raftProposal, error) {
 		return nil, ErrRaftExhausted
 	}
 	hard := n.hard
-	if len(n.config.Voters) == 1 {
+	if n.quorum().single(n.config.NodeID) {
 		hard.Commit = last + 1
 	}
 	proposal := &raftProposal{index: last + 1}

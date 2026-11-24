@@ -3,7 +3,6 @@ package clusterstore
 import (
 	"crypto/sha256"
 	"errors"
-	"sort"
 )
 
 const maxRaftMessageEntries = 64
@@ -419,15 +418,7 @@ func (n *RaftNode) commitIndex() (uint64, error) {
 	if last <= n.hard.Commit {
 		return n.hard.Commit, nil
 	}
-	matches := make([]uint64, 0, len(n.config.Voters))
-	matches = append(matches, last)
-	for _, id := range n.config.Voters {
-		if id != n.config.NodeID {
-			matches = append(matches, n.peers[id].match)
-		}
-	}
-	sort.Slice(matches, func(i, j int) bool { return matches[i] < matches[j] })
-	index := matches[(len(matches)-1)/2]
+	index := n.quorum().matched(n.config.NodeID, last, n.peers)
 	if index <= n.hard.Commit {
 		return n.hard.Commit, nil
 	}
@@ -552,7 +543,7 @@ func (n *RaftNode) fail(err error) error { n.failed = err; return err }
 // 多投票成员仍由复制确认推进提交，不能以本地追加替代多数派。
 func (n *RaftNode) saveLocalEntry(entry RaftEntry) error {
 	hard := n.hard
-	if len(n.config.Voters) == 1 {
+	if n.quorum().single(n.config.NodeID) {
 		hard.Commit = entry.Index
 	}
 	return n.save(hard, []RaftEntry{entry})
