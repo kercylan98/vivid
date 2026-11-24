@@ -96,6 +96,14 @@ func (c raftConfigurationChange) check(current RaftConfig) error {
 	if err != nil {
 		return err
 	}
+	return c.checkConfiguration(current)
+}
+
+// checkConfiguration 仅接收内部规范化配置，不以本地节点是否仍在成员中限制日志恢复。
+func (c raftConfigurationChange) checkConfiguration(current RaftConfig) error {
+	if !c.valid() {
+		return ErrInvalidRaftConfigurationChange
+	}
 	if c.Group != raftGroupIdentity(current) {
 		return ErrRaftIdentity
 	}

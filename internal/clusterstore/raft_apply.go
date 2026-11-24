@@ -26,7 +26,7 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 			return store, err
 		}
 		for _, entry := range entries {
-			if entry.Type == RaftEntryConfiguration {
+			if entry.Type == RaftEntryConfiguration || entry.Type == RaftEntryConfigurationFinal {
 				return store, ErrRaftConfigurationUnsupported
 			}
 			if entry.Type != RaftEntryNormal {

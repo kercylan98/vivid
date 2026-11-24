@@ -118,7 +118,11 @@ func (s *memoryRaftStorage) InstallSnapshot(snapshot RaftSnapshot) error {
 
 func (s *memoryRaftStorage) installSnapshot(snapshot RaftSnapshot, hard RaftHardState, suffix []RaftEntry) {
 	entries := append([]RaftEntry(nil), suffix...)
-	s.state = raftPersistentState{baseIndex: snapshot.Index, baseTerm: snapshot.Term, hard: hard, entries: entries}
+	configuration := s.state.configuration
+	if len(suffix) == 0 {
+		configuration = nil
+	}
+	s.state = raftPersistentState{baseIndex: snapshot.Index, baseTerm: snapshot.Term, hard: hard, entries: entries, configuration: configuration}
 	for _, entry := range entries {
 		s.state.bytes += len(entry.Data)
 	}

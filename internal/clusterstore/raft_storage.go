@@ -75,19 +75,21 @@ type RaftStorage struct {
 }
 
 type raftPersistentState struct {
-	baseIndex uint64
-	baseTerm  uint64
-	hard      RaftHardState
-	entries   []RaftEntry
-	bytes     int
+	baseIndex     uint64
+	baseTerm      uint64
+	hard          RaftHardState
+	entries       []RaftEntry
+	bytes         int
+	configuration *raftConfigurationProgress
 }
 
 type raftChange struct {
-	hard     RaftHardState
-	prefix   int
-	bytes    int
-	entries  []RaftEntry
-	reserved []RaftEntry
+	hard          RaftHardState
+	prefix        int
+	bytes         int
+	entries       []RaftEntry
+	reserved      []RaftEntry
+	configuration *raftConfigurationProgress
 }
 
 // CreateRaftStorage 显式创建新节点，先持久化固定身份，不覆盖已有文件。
@@ -338,6 +340,7 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 	encodedBytes := raftUpdateHeaderBytes
 	var previous uint64
 	diverged := false
+	configurationAdded := false
 	for i, entry := range update.Entries {
 		if entry.Index <= state.baseIndex || entry.Index-state.baseIndex > maxRaftEntries || entry.Term == 0 || entry.Term > hard.Term || !validRaftEntry(entry) {
 			return raftChange{}, ErrInvalidRaftUpdate
@@ -384,9 +387,17 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 			return raftChange{}, ErrRaftCapacity
 		}
 		change.entries = append(change.entries, entry)
+		configurationAdded = configurationAdded || entry.Type != RaftEntryNormal
 	}
 	if hard.Commit > state.baseIndex+uint64(change.prefix+len(change.entries)) {
 		return raftChange{}, ErrInvalidRaftUpdate
+	}
+	if configurationAdded || state.configuration != nil {
+		var err error
+		change.configuration, err = s.prepareConfiguration(&change)
+		if err != nil {
+			return raftChange{}, errors.Join(ErrInvalidRaftUpdate, err)
+		}
 	}
 	for i := range change.entries {
 		change.entries[i].Data = bytes.Clone(change.entries[i].Data)
@@ -411,4 +422,5 @@ func (s *raftPersistentState) install(change raftChange) {
 	s.entries = append(change.reserved, change.entries...)
 	s.hard = change.hard
 	s.bytes = change.bytes
+	s.configuration = change.configuration
 }

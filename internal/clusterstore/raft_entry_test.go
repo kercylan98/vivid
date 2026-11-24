@@ -35,6 +35,7 @@ func TestRaftEntry_TypeRoundTrip(t *testing.T) {
 		{Index: 1, Term: 1, Data: []byte{}},
 		{Index: 2, Term: 1, Data: configuration}, // 普通负载即使含配置前缀，也不能被隐式改成配置条目。
 		{Index: 3, Term: 1, Data: configuration, Type: RaftEntryConfiguration},
+		{Index: 4, Term: 1, Data: configuration, Type: RaftEntryConfigurationFinal},
 	}
 	update := RaftUpdate{HardState: RaftHardState{Term: 1, Commit: 1}, Entries: entries}
 	decoded, err := decodeRaftUpdate(encodeRaftUpdate(update))
@@ -110,7 +111,7 @@ func TestRaftEntry_InvalidTypeAndPayload(t *testing.T) {
 	require.Equal(t, before, after, "无效类型和配置正文不得产生持久化副作用")
 	packet, err := EncodeRaftPacket(RaftMessage{Type: RaftAppendRequest, From: 1, To: 2, Term: 1, Request: 1, Entries: []RaftEntry{{Index: 1, Term: 1}}})
 	require.NoError(t, err)
-	for _, kind := range []byte{byte(RaftEntryConfiguration), 255} {
+	for _, kind := range []byte{byte(RaftEntryConfiguration), byte(RaftEntryConfigurationFinal), 255} {
 		invalid := bytes.Clone(packet)
 		invalid[raftPacketHeaderBytes+20] = kind
 		binary.LittleEndian.PutUint32(invalid[12:], packetChecksum(invalid))
@@ -180,7 +181,7 @@ func TestRaftEntry_ConfigurationCannotBeAppliedOrCompacted(t *testing.T) {
 	restored, err := OpenRaftStorage(path, raftTestConfig())
 	require.NoError(t, err, "运行时拒绝恢复后不能保留 WAL 锁")
 	require.NoError(t, restored.Close())
-	for _, kind := range []RaftEntryType{RaftEntryConfiguration, 255} {
+	for _, kind := range []RaftEntryType{RaftEntryConfiguration, RaftEntryConfigurationFinal, 255} {
 		network := newRaftNetwork(t, 1)
 		network.campaign(t, 1)
 		node := network.nodes[1]
@@ -190,7 +191,7 @@ func TestRaftEntry_ConfigurationCannotBeAppliedOrCompacted(t *testing.T) {
 		network.disks[1].state.entries[index-1].Type = kind
 		var applied []uint64
 		store, err := replayRaftStore(node, &Store{}, func(entry RaftEntry, _ Result) { applied = append(applied, entry.Index) })
-		if kind == RaftEntryConfiguration {
+		if kind == RaftEntryConfiguration || kind == RaftEntryConfigurationFinal {
 			require.ErrorIs(t, err, ErrRaftConfigurationUnsupported)
 		} else {
 			require.ErrorIs(t, err, ErrInvalidRaftState)
@@ -203,44 +204,50 @@ func TestRaftEntry_ConfigurationCannotBeAppliedOrCompacted(t *testing.T) {
 }
 
 func TestRaftEntry_ConfigurationRejectedBeforeTermObservation(t *testing.T) {
-	node, storage, _ := newProposalNode(t, []uint64{1, 2, 3})
-	configuration, err := encodeRaftConfigurationChange(node.config, []uint64{1, 2, 4}, []uint64{3})
-	require.NoError(t, err)
-	packet := RaftMessage{Cluster: node.cluster, Type: RaftAppendRequest, From: 2, To: 1, Term: node.hard.Term + 100, Request: 1,
-		Entries: []RaftEntry{{Index: 1, Term: 1}, {Index: 2, Term: 1, Type: RaftEntryConfiguration, Data: configuration}}}
-	data, err := EncodeRaftPacket(packet)
-	require.NoError(t, err)
-	packet, err = DecodeRaftPacket(data)
-	require.NoError(t, err, "配置条目结构合法，拒绝须来自当前运行时边界")
-	before, err := node.Status()
-	require.NoError(t, err)
-	hard, hint, saves := node.hard, node.termHint, storage.journal.Sequence()
-	out, err := node.Step(packet)
-	require.ErrorIs(t, err, ErrInvalidRaftMessage)
-	require.Empty(t, out)
-	incoming, err := node.prepareIncoming(packet)
-	require.ErrorIs(t, err, ErrInvalidRaftMessage)
-	require.Nil(t, incoming)
-	proposal, err := node.prepareProposal([]byte("pending"))
-	require.NoError(t, err)
-	require.False(t, node.observePersistence(packet))
-	require.False(t, proposal.revoked)
-	require.NoError(t, proposal.persist())
-	_, _, err = node.advanceProposal(proposal)
-	require.NoError(t, err)
-	after, err := node.Status()
-	require.NoError(t, err)
-	after.LastIndex = before.LastIndex // 唯一新增日志来自本地提案，不来自被拒绝的配置包。
-	require.Equal(t, before, after)
-	require.Equal(t, hard, node.hard)
-	require.Equal(t, hint, node.termHint)
-	require.Equal(t, saves+1, storage.journal.Sequence())
+	for _, kind := range []RaftEntryType{RaftEntryConfiguration, RaftEntryConfigurationFinal} {
+		node, storage, _ := newProposalNode(t, []uint64{1, 2, 3})
+		configuration, err := encodeRaftConfigurationChange(node.config, []uint64{1, 2, 4}, []uint64{3})
+		require.NoError(t, err)
+		packet := RaftMessage{Cluster: node.cluster, Type: RaftAppendRequest, From: 2, To: 1, Term: node.hard.Term + 100, Request: 1,
+			Entries: []RaftEntry{{Index: 1, Term: 1}, {Index: 2, Term: 1, Type: kind, Data: configuration}}}
+		data, err := EncodeRaftPacket(packet)
+		require.NoError(t, err)
+		packet, err = DecodeRaftPacket(data)
+		require.NoError(t, err, "配置条目结构合法，拒绝须来自当前运行时边界")
+		before, err := node.Status()
+		require.NoError(t, err)
+		hard, hint, saves := node.hard, node.termHint, storage.journal.Sequence()
+		out, err := node.Step(packet)
+		require.ErrorIs(t, err, ErrInvalidRaftMessage)
+		require.Empty(t, out)
+		incoming, err := node.prepareIncoming(packet)
+		require.ErrorIs(t, err, ErrInvalidRaftMessage)
+		require.Nil(t, incoming)
+		proposal, err := node.prepareProposal([]byte("pending"))
+		require.NoError(t, err)
+		require.False(t, node.observePersistence(packet))
+		require.False(t, proposal.revoked)
+		require.NoError(t, proposal.persist())
+		_, _, err = node.advanceProposal(proposal)
+		require.NoError(t, err)
+		after, err := node.Status()
+		require.NoError(t, err)
+		after.LastIndex = before.LastIndex // 唯一新增日志来自本地提案，不来自被拒绝的配置包。
+		require.Equal(t, before, after)
+		require.Equal(t, hard, node.hard)
+		require.Equal(t, hint, node.termHint)
+		require.Equal(t, saves+1, storage.journal.Sequence())
+	}
 }
 
 func FuzzRaftEntry_UpdateDecode(f *testing.F) {
 	f.Add(encodeRaftUpdate(RaftUpdate{HardState: RaftHardState{Term: 1}, Entries: []RaftEntry{{Index: 1, Term: 1}}}))
 	f.Add(encodeRaftUpdate(RaftUpdate{HardState: RaftHardState{Term: 1}, Entries: []RaftEntry{
 		{Index: 1, Term: 1, Type: RaftEntryConfiguration, Data: raftConfigurationPayload(f)},
+	}}))
+	f.Add(encodeRaftUpdate(RaftUpdate{HardState: RaftHardState{Term: 1, Commit: 1}, Entries: []RaftEntry{
+		{Index: 1, Term: 1, Type: RaftEntryConfiguration, Data: raftConfigurationPayload(f)},
+		{Index: 2, Term: 1, Type: RaftEntryConfigurationFinal, Data: raftConfigurationPayload(f)},
 	}}))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 16<<10 {

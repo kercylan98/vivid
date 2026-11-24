@@ -7,8 +7,9 @@ var ErrRaftConfigurationUnsupported = errors.New("raft configuration entries are
 type RaftEntryType uint8
 
 const (
-	RaftEntryNormal        RaftEntryType = iota // 空负载为共识空操作，其余负载由业务状态机解释
-	RaftEntryConfiguration                      // 配置记录不进入业务状态机，尚未开放运行时应用
+	RaftEntryNormal             RaftEntryType = iota // 空负载为共识空操作，其余负载由业务状态机解释
+	RaftEntryConfiguration                           // 进入联合配置，不进入业务状态机，尚未开放运行时应用
+	RaftEntryConfigurationFinal                      // 完成同一次变更，提交后才允许接纳下一次配置记录
 )
 
 // validRaftEntry 只校验条目格式，不判断配置前置条件、追赶进度或多数派授权。
@@ -19,7 +20,7 @@ func validRaftEntry(entry RaftEntry) bool {
 	switch entry.Type {
 	case RaftEntryNormal:
 		return true
-	case RaftEntryConfiguration:
+	case RaftEntryConfiguration, RaftEntryConfigurationFinal:
 		_, err := decodeRaftConfigurationChange(entry.Data)
 		return err == nil
 	}
@@ -37,7 +38,7 @@ func (s *RaftStorage) ConfigurationIndex() (uint64, error) {
 
 func (s *raftPersistentState) configurationIndex() uint64 {
 	for _, entry := range s.entries {
-		if entry.Type == RaftEntryConfiguration {
+		if entry.Type == RaftEntryConfiguration || entry.Type == RaftEntryConfigurationFinal {
 			return entry.Index
 		}
 	}
