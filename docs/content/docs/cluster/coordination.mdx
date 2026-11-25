@@ -58,7 +58,7 @@ NodeID 跨重启保持稳定，不是启动实例 ID。本成员地址须与 Rem
 
 ## 启动、查询与停止
 
-`Start()` 确认本地监听和 WAL 初始化成功，失败会回滚组件；它不等待成员加入、选主或多数派。Leader 自动提交初始地址登记，`CoordinationStatus.RegistrationRevision` 非零表示本地已提交并应用该登记，0 表示尚未完成；该版本不授予投票、健康或业务授权。`ClusterReady()` 等待初始成员加入结果，不代表协调组已经可读写。
+`Start()` 确认本地监听和 WAL 初始化成功，失败会回滚组件；它不等待成员加入、选主或多数派。Leader 自动提交初始地址登记，`CoordinationStatus.RegistrationRevision` 非零表示本地已提交、应用并构造联络引用，0 表示尚未完成；构造引用不拨号，也不表示目标可达或已获准加入。该版本不授予投票、健康或业务授权。`ClusterReady()` 等待初始成员加入结果，不代表协调组已经可读写。
 
 ```go
 status, err := system.CoordinationStatus(time.Second).Result()

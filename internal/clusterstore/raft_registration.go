@@ -1,6 +1,10 @@
 package clusterstore
 
-import "bytes"
+import (
+	"bytes"
+
+	"github.com/kercylan98/vivid"
+)
 
 // checkInitialRegistration 将已提交登记锚定到原启动声明，不把登记表当成投票配置。
 func checkInitialRegistration(config RaftConfig, data []byte) error {
@@ -75,9 +79,9 @@ func (a *RaftActor) finishRegistrationOperation(operation *raftOperation) {
 	a.checkReads(&operation.context)
 }
 
-// publishRegistration 在已提交应用后发布登记版本；现有路由不可因新登记而擅自变更。
-// 未知编号的引用构造、通信引导和复制资格尚未开放，不能仅凭本地表扩张 Routes。
-func (a *RaftActor) publishRegistration() {
+// publishRegistration 在提交、应用及完整引用构造后一次发布联络表与登记版本。
+// 引用只提供地址与路径，不能代替当前成员、启动身份或投票资格检查。
+func (a *RaftActor) publishRegistration(ctx raftRuntimeContext) {
 	if len(a.registration) == 0 {
 		return
 	}
@@ -89,5 +93,51 @@ func (a *RaftActor) publishRegistration() {
 		a.fail(ErrRaftIdentity)
 		return
 	}
+	routes, err := a.registrationRoutes(ctx, record.Value)
+	if err != nil {
+		a.fail(err)
+		return
+	}
+	a.opts.Routes = routes
 	a.registrationRevision = record.Revision
+}
+
+// registrationRoutes 保留已有引用，只在低频登记变化时构造新引用，不触发拨号或创建 Actor。
+// 候选表完全独立，任一构造或校验失败都不能留下部分成员，也不能覆盖旧引用。
+func (a *RaftActor) registrationRoutes(ctx raftRuntimeContext, data []byte) (map[uint64]vivid.ActorRef, error) {
+	members, err := decodeRegisteredMembers(data)
+	if err != nil {
+		return nil, err
+	}
+	local := a.opts.Routes[a.opts.Config.NodeID]
+	if local == nil {
+		return nil, ErrInvalidRaftConfig
+	}
+	path := local.GetPath()
+	if path == "" {
+		return nil, ErrInvalidRaftConfig
+	}
+	routes := make(map[uint64]vivid.ActorRef, len(members))
+	for _, member := range members {
+		ref := a.opts.Routes[member.ID]
+		if ref == nil {
+			ref, err = ctx.System().CreateRef(member.Address, path)
+			if err != nil {
+				return nil, err
+			}
+			if ref != nil {
+				ref = ref.Clone()
+			}
+		}
+		if ref == nil || ref.IsVirtual() || ref.GetAddress() != member.Address || ref.GetPath() != path || len(ref.String()) > maxRaftRouteBytes {
+			return nil, ErrInvalidRaftConfig
+		}
+		routes[member.ID] = ref
+	}
+	for id := range a.opts.Routes {
+		if routes[id] == nil {
+			return nil, ErrMemberRegistrationConflict
+		}
+	}
+	return routes, nil
 }

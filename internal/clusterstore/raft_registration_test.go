@@ -120,9 +120,7 @@ func TestRaftRegistration_ReplayRejectsConflictingAnchor(t *testing.T) {
 
 func TestRaftRegistration_AutoWaitsForPublication(t *testing.T) {
 	driver, ctx, gate, _ := newOperationDriver(t)
-	driver.opts.Config.Registration = []RegisteredMember{{ID: 1, Address: "node-a:9101"}}
-	command := memberRegistration(t, 0, driver.opts.Config.Registration...)
-	driver.registration = command.Value
+	configureRegistrationRoutes(t, driver)
 	startOperations := func() {
 		driver.nextOperation(ctx)
 	}

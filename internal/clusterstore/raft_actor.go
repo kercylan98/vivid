@@ -2,6 +2,7 @@ package clusterstore
 
 import (
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"sync/atomic"
 	"time"
@@ -53,7 +54,7 @@ type RaftRuntimeStatus struct {
 	PendingReads         int
 	Busy                 bool   // 共识操作尚未交接，其他状态取自最近完成的操作
 	PendingConfiguration bool   // 本地仍有等待稳定结果的成员变更请求
-	RegistrationRevision uint64 // 本地已经应用并校验的登记位置，不提供通信或投票授权
+	RegistrationRevision uint64 // 本地已应用并发布联络表的登记位置，不提供通信或投票授权
 	QueuedOperations     int
 	QueuedBytes          uint64 // 包含在途请求负载，不含邮箱与出站协议
 	Err                  error
@@ -121,8 +122,9 @@ type RaftActor struct {
 	heartbeatDeadline    time.Time
 	status               RaftStatus
 	err                  error
-	registration         []byte // 规范化初始登记，只在管理与恢复边界使用
-	registrationRevision uint64 // 最近校验并发布的登记版本
+	registration         []byte                    // 规范化初始登记，只在管理与恢复边界使用
+	registrationRevision uint64                    // 最近校验并发布的登记版本
+	initialRoutes        map[uint64]vivid.ActorRef // 锚定路径的原始联络表，重建时不沿用旧运行期表
 }
 
 func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
@@ -173,7 +175,17 @@ func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
 			return nil, ErrInvalidRaftConfig
 		}
 	}
-	return &RaftActor{opts: options, status: RaftStatus{ID: config.NodeID}}, nil
+	actor := &RaftActor{opts: options, status: RaftStatus{ID: config.NodeID}}
+	if len(config.Registration) != 0 {
+		actor.initialRoutes = maps.Clone(routes)
+		path := routes[config.NodeID].GetPath()
+		for _, ref := range routes {
+			if path == "" || ref.GetPath() != path {
+				return nil, ErrInvalidRaftConfig
+			}
+		}
+	}
+	return actor, nil
 }
 
 func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitted time.Time) {
@@ -245,6 +257,9 @@ func (a *RaftActor) start(ctx raftRuntimeContext) {
 		return
 	}
 	a.lifetime, a.err = &raftActorLifetime{}, nil
+	if a.initialRoutes != nil {
+		a.opts.Routes = maps.Clone(a.initialRoutes)
+	}
 	a.registration, a.registrationRevision = nil, 0
 	if len(a.opts.Config.Registration) != 0 {
 		command, err := RegisterMembersCommand(0, a.opts.Config.Registration)
@@ -579,7 +594,7 @@ func (a *RaftActor) apply(ctx raftRuntimeContext) {
 		a.fail(err)
 		return
 	}
-	a.publishRegistration()
+	a.publishRegistration(ctx)
 }
 
 func (a *RaftActor) fail(err error) {
