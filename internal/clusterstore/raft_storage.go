@@ -28,7 +28,8 @@ var (
 )
 
 // RaftConfig 分别保存稳定组名、节点身份、带版本的成员配置及可选初始地址锚点。
-// 成员编号必须非零且角色互斥，NodeID 须属于成员；Version 为 0 时使用初始版本 1，不支持直接修改成员配置。
+// 成员编号必须非零且角色互斥，普通 NodeID 须属于成员，待接纳副本由 Bootstrap 单独绑定。
+// Version 为 0 时使用初始版本 1，不支持直接修改成员配置。
 type RaftConfig struct {
 	GroupID      string
 	NodeID       uint64
@@ -36,6 +37,7 @@ type RaftConfig struct {
 	Voters       []uint64
 	Learners     []uint64           // 不参与竞选或本地多数派；可保存对其他成员的选票，支持落后配置恢复
 	Registration []RegisteredMember // 可选的初始地址锚点；托管节点与客户端须使用相同声明
+	Bootstrap    *RaftBootstrap     // 内部待接纳接收副本，不能通过该字段自行加入投票配置
 }
 
 // RaftHardState 的 Vote 为当前 Term 已投给的成员，0 表示本任期尚未投票。
@@ -184,6 +186,10 @@ func (s *RaftStorage) Configuration() RaftConfig {
 	config.Voters = append([]uint64(nil), config.Voters...)
 	config.Learners = append([]uint64(nil), config.Learners...)
 	config.Registration = append([]RegisteredMember(nil), config.Registration...)
+	if config.Bootstrap != nil {
+		copy := *config.Bootstrap
+		config.Bootstrap = &copy
+	}
 	return config
 }
 
@@ -328,6 +334,9 @@ func lockRaftStorage(path string) (string, *os.File, error) {
 
 func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 	state, hard := &s.state, update.HardState
+	if s.config.bootstrapping() && hard.Vote != 0 {
+		return raftChange{}, ErrInvalidRaftUpdate
+	}
 	if len(update.Entries) > maxRaftEntries {
 		return raftChange{}, ErrRaftCapacity
 	}

@@ -2,6 +2,7 @@ package clusterstore
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 )
 
@@ -9,6 +10,7 @@ const (
 	raftRecordMagic            = "VIVIDRF3"
 	raftConfigRecord           = 5
 	raftRegisteredConfigRecord = 6
+	raftBootstrapConfigRecord  = 7
 	raftUpdateRecord           = 2
 	raftConfigHeaderBytes      = 31
 	raftUpdateHeaderBytes      = 37
@@ -36,11 +38,18 @@ func encodeRaftConfig(config RaftConfig) []byte {
 		command, _ := RegisterMembersCommand(0, config.Registration)
 		data = append(data, command.Value...)
 	}
+	if config.Bootstrap != nil {
+		data[8] = raftBootstrapConfigRecord
+		data = binary.LittleEndian.AppendUint64(data, config.Bootstrap.Revision)
+		data = append(data, config.Bootstrap.Digest[:]...)
+		data = append(data, config.Bootstrap.Address...)
+		data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Bootstrap.Address)))
+	}
 	return data
 }
 
 func validRaftConfigRecord(data []byte) bool {
-	if len(data) < raftConfigHeaderBytes || string(data[:8]) != raftRecordMagic || data[8] != raftConfigRecord && data[8] != raftRegisteredConfigRecord {
+	if len(data) < raftConfigHeaderBytes || string(data[:8]) != raftRecordMagic || data[8] != raftConfigRecord && data[8] != raftRegisteredConfigRecord && data[8] != raftBootstrapConfigRecord {
 		return false
 	}
 	groupBytes := int(binary.LittleEndian.Uint16(data[9:]))
@@ -57,9 +66,22 @@ func validRaftConfigRecord(data []byte) bool {
 	for i := range config.Learners {
 		config.Learners[i] = binary.LittleEndian.Uint64(data[raftConfigHeaderBytes+groupBytes+(count+i)*8:])
 	}
-	if data[8] == raftRegisteredConfigRecord {
+	registrationEnd := len(data)
+	if data[8] == raftBootstrapConfigRecord {
+		if len(data)-end < 8+sha256.Size+3 {
+			return false
+		}
+		size := int(binary.LittleEndian.Uint16(data[len(data)-2:]))
+		registrationEnd = len(data) - 2 - size - 8 - sha256.Size
+		if size == 0 || size > maxMemberAddressBytes || registrationEnd < end {
+			return false
+		}
+		config.Bootstrap = &RaftBootstrap{Revision: binary.LittleEndian.Uint64(data[registrationEnd:]), Address: string(data[len(data)-2-size : len(data)-2])}
+		copy(config.Bootstrap.Digest[:], data[registrationEnd+8:registrationEnd+8+sha256.Size])
+	}
+	if data[8] == raftRegisteredConfigRecord || data[8] == raftBootstrapConfigRecord {
 		var err error
-		config.Registration, err = decodeRegisteredMembers(data[end:])
+		config.Registration, err = decodeRegisteredMembers(data[end:registrationEnd])
 		if err != nil {
 			return false
 		}

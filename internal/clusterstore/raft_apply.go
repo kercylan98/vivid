@@ -34,13 +34,14 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 			if restored.Index() != snapshot.Index {
 				return store, ErrInvalidSnapshot
 			}
-			if record, exists := restored.records[memberRegistrationKey]; exists {
-				if err := checkInitialRegistration(node.config, record.Value); err != nil {
-					return store, err
-				}
+			if err := checkStoreRegistration(node.config, restored); err != nil {
+				return store, err
 			}
 			store = restored
 			continue
+		}
+		if err == nil && len(entries) == 0 && node.config.bootstrapping() {
+			err = checkStoreRegistration(node.config, store)
 		}
 		if err != nil || len(entries) == 0 {
 			return store, err

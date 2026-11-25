@@ -59,6 +59,7 @@ type RaftStatus struct {
 	Role                                           RaftRole
 	Learner                                        bool
 	Joint, Removed                                 bool
+	Bootstrapping                                  bool // 仅接收原组复制，尚未成为成员
 }
 
 // RaftPeerStatus 暴露复制进度；SnapshotRequired 表示普通日志复制已无法补齐。
@@ -92,7 +93,7 @@ type raftPeer struct {
 }
 
 // RaftNode 是串行共识核心，无后台任务、时钟或网络，不直接执行业务。
-// 配置日志可调整初始已登记成员的角色；新成员通信及公开成员管理尚未开放。
+// 配置日志可调整初始已登记成员的角色；内部待接纳副本只能接收，未知成员加入尚未开放。
 // 节点间按可信、非 Byzantine 故障模型复制；成员身份与日志校验不是多数派授权证明。
 // 独占 storage，调用方不得并行访问或修改它；出站消息归调用方所有，错误时不发送消息。
 // 调用方负责竞选退避、心跳周期及传输，不能将本地 Propose 成功视为已经提交。
@@ -149,7 +150,7 @@ func (n *RaftNode) Status() (RaftStatus, error) {
 	if err != nil {
 		return RaftStatus{}, n.fail(err)
 	}
-	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, ConfigurationVersion: n.configurationVersion(), Role: n.role, Learner: n.member(n.config.NodeID) && !n.quorum().voter(n.config.NodeID), Removed: !n.member(n.config.NodeID), Joint: n.configuration != nil && n.configuration.jointIndex != 0}, nil
+	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, ConfigurationVersion: n.configurationVersion(), Role: n.role, Learner: n.member(n.config.NodeID) && !n.quorum().voter(n.config.NodeID), Removed: !n.member(n.config.NodeID) && !n.config.bootstrapping(), Bootstrapping: n.config.bootstrapping(), Joint: n.configuration != nil && n.configuration.jointIndex != 0}, nil
 }
 
 func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {
@@ -581,6 +582,9 @@ func (n *RaftNode) saveError(err error) error {
 
 func (n *RaftNode) validMessage(m RaftMessage) bool {
 	if m.Cluster != n.cluster || m.To != n.config.NodeID || m.From == n.config.NodeID || m.Term == 0 {
+		return false
+	}
+	if n.config.bootstrapping() && m.Type != RaftAppendRequest && m.Type != RaftSnapshotRequest {
 		return false
 	}
 	if !n.quorum().voter(m.From) {

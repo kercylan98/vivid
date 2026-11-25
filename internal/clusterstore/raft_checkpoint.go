@@ -306,6 +306,9 @@ func (s *RaftStorage) restoreCheckpoint(data []byte) error {
 	if index == 0 || term == 0 || hard.Term < term || hard.Commit != index {
 		return ErrInvalidRaftState
 	}
+	if s.config.bootstrapping() && hard.Vote != 0 {
+		return ErrInvalidRaftState
+	}
 	configuration, err := decodeRaftCheckpointConfiguration(data[raftCheckpointBytes:], s.config, index)
 	if err != nil {
 		return errors.Join(ErrInvalidRaftState, err)

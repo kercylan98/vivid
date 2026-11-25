@@ -55,7 +55,7 @@ func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
 	}
 	var err error
 	config.Voters, config.Learners, err = normalizeRaftMembers(config.Voters, config.Learners)
-	if err != nil || !config.member(config.NodeID) {
+	if err != nil || !config.member(config.NodeID) && !config.bootstrapping() {
 		return RaftConfig{}, ErrInvalidRaftConfig
 	}
 	if len(config.Registration) != 0 {
@@ -77,6 +77,18 @@ func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
 				return RaftConfig{}, ErrInvalidRaftConfig
 			}
 		}
+	}
+	if config.bootstrapping() {
+		bootstrap := *config.Bootstrap
+		if config.Version != 1 || config.member(config.NodeID) || len(config.Registration) == 0 || !validMemberAddress(bootstrap.Address) || bootstrap.Revision == 0 || bootstrap.Digest == [sha256.Size]byte{} {
+			return RaftConfig{}, ErrInvalidRaftBootstrap
+		}
+		for _, member := range config.Registration {
+			if member.Address == bootstrap.Address {
+				return RaftConfig{}, ErrInvalidRaftBootstrap
+			}
+		}
+		config.Bootstrap = &bootstrap
 	}
 	return config, nil
 }

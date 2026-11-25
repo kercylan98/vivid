@@ -22,7 +22,17 @@ type raftRegistrationAdvance struct{}
 
 func checkStoreRegistration(config RaftConfig, store *Store) error {
 	if record, exists := store.records[memberRegistrationKey]; exists {
-		return checkInitialRegistration(config, record.Value)
+		if err := checkInitialRegistration(config, record.Value); err != nil {
+			return err
+		}
+		if err := checkBootstrapRegistration(config, record); err != nil {
+			return err
+		}
+		if config.Bootstrap != nil && store.Index() >= config.Bootstrap.Revision && record.Revision < config.Bootstrap.Revision {
+			return ErrRaftIdentity
+		}
+	} else if config.Bootstrap != nil && store.Index() >= config.Bootstrap.Revision {
+		return ErrRaftIdentity
 	}
 	return nil
 }
@@ -87,6 +97,9 @@ func (a *RaftActor) publishRegistration(ctx raftRuntimeContext) {
 	}
 	record, exists := a.store.records[memberRegistrationKey]
 	if !exists || record.Revision == a.registrationRevision {
+		return
+	}
+	if a.opts.Config.Bootstrap != nil && record.Revision < a.opts.Config.Bootstrap.Revision {
 		return
 	}
 	if !validMemberRegistration(record.Value) || !extendsMemberRegistration(a.registration, record.Value) {

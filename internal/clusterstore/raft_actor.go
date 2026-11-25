@@ -150,12 +150,16 @@ func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
 	if options.MaxPendingReads == 0 {
 		options.MaxPendingReads = 1024
 	}
-	if options.Path == "" || options.HeartbeatInterval <= 0 || options.ElectionMin <= 0 || options.HeartbeatInterval > options.ElectionMin/3 || options.ElectionMax <= options.ElectionMin || options.MaxPendingBytes < maxRaftPacketBytes || options.MaxPendingExecutions < 1 || options.MaxPendingReads < 1 || len(options.Routes) != len(config.Voters)+len(config.Learners) {
+	members := raftMembers(config)
+	if config.bootstrapping() {
+		members = append(append([]uint64(nil), members...), config.NodeID)
+	}
+	if options.Path == "" || options.HeartbeatInterval <= 0 || options.ElectionMin <= 0 || options.HeartbeatInterval > options.ElectionMin/3 || options.ElectionMax <= options.ElectionMin || options.MaxPendingBytes < maxRaftPacketBytes || options.MaxPendingExecutions < 1 || options.MaxPendingReads < 1 || len(options.Routes) != len(members) {
 		return nil, ErrInvalidRaftConfig
 	}
 	routes := make(map[uint64]vivid.ActorRef, len(options.Routes))
 	addresses := make(map[string]bool, len(options.Routes))
-	for _, id := range raftMembers(config) {
+	for _, id := range members {
 		ref := options.Routes[id]
 		if ref == nil || ref.IsVirtual() || ref.GetAddress() == "" || len(ref.String()) > maxRaftRouteBytes || addresses[ref.GetAddress()] {
 			return nil, ErrInvalidRaftConfig
@@ -174,6 +178,9 @@ func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
 		if routes[member.ID] == nil || routes[member.ID].GetAddress() != member.Address {
 			return nil, ErrInvalidRaftConfig
 		}
+	}
+	if config.Bootstrap != nil && routes[config.NodeID].GetAddress() != config.Bootstrap.Address {
+		return nil, ErrInvalidRaftBootstrap
 	}
 	actor := &RaftActor{opts: options, status: RaftStatus{ID: config.NodeID}}
 	if len(config.Registration) != 0 {

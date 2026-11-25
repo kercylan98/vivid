@@ -83,6 +83,10 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="registration-routes" />
 
+`BenchmarkRaftBootstrap_Prepare` 从已应用的 3 项或 256 项登记准备一个待接纳副本的内部引导身份，包含原组声明校验、登记解码和独立副本构造，不包含 WAL、网络、复制或正式成员接纳。当前尚未开放未知节点加入，此项不能代表完整加入耗时。
+
+<BenchmarkResults group="bootstrap" />
+
 ## 复制包编解码
 
 `BenchmarkRaftPacket_EncodeDecode` 每次编码并解码一个普通复制包，包含一个 64 字节的普通条目及完整性校验。消息预先创建，计时包含输出缓冲与解码条目分配，不包含 Remoting 信封、网络、持久化或状态机应用。
@@ -129,6 +133,8 @@ go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftQuorum$' -benchm
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkMemberRegistration$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftRegistrationRoutes$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftBootstrap_Prepare$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkStore_(CompareAndSwap|Conflict)$' -benchmem '-benchtime=300ms' '-count=3'
 

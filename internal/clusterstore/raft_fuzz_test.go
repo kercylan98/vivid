@@ -17,6 +17,8 @@ func FuzzRaftUpdate_Decode(f *testing.F) {
 	registered, err := normalizeRaftConfig(registeredRaftConfig())
 	require.NoError(f, err)
 	f.Add(encodeRaftConfig(registered))
+	_, _, bootstrap := bootstrapSource(f)
+	f.Add(encodeRaftConfig(bootstrap))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > maxJournalRecordBytes+1 {
 			return
