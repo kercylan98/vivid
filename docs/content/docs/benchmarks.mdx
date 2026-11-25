@@ -45,7 +45,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="snapshot" />
 
-`BenchmarkSnapshotPacket_EncodeDecode` 测量一个 64 KiB 或 256 KiB 块的编码、完整性校验和解码，包含独立输出缓冲分配，不包含重组、网络或 WAL。联合配置项只验证内部快照格式的成本，当前没有公开的动态成员入口。
+`BenchmarkSnapshotPacket_EncodeDecode` 测量一个 64 KiB 或 256 KiB 块的编码、完整性校验和解码，包含独立输出缓冲分配，不包含重组、网络或 WAL。联合配置项只验证快照格式的成本，不测量成员变更。
 
 <BenchmarkResults group="chunks" />
 
@@ -55,7 +55,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="quorum" />
 
-联合项只测量内部判据，当前尚不提供动态成员变更入口；结果不能代表配置切换耗时或可部署的集群规模。
+联合项只测量多数派判据，不能代表配置切换耗时或可部署的集群规模。[成员管理](/docs/cluster/coordination#查询与变更成员)说明当前支持范围。
 
 ## 内存共识往返
 
@@ -68,6 +68,16 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 `BenchmarkRaftApply_Replay` 从空状态机顺序应用预先提交的 1 条或 256 条写入，每条值为 64 字节，并消费一条当选空操作。计时包含已提交日志副本、命令解码、CAS 和状态分配；不包含共识提交、磁盘、Actor 或网络，也不测量配置切换和快照恢复。
 
 <BenchmarkResults group="application" />
+
+`BenchmarkStore_CompareAndSwap` 与 `BenchmarkStore_Conflict` 直接应用预先创建的普通命令，分别测量成功 CAS 与旧版本冲突；键和值固定，不包含命令编解码或日志读取。
+
+<BenchmarkResults group="store" />
+
+## 成员登记状态机
+
+`BenchmarkMemberRegistration` 使用 3 项或 256 项完整编号与地址表。`prepare` 包含校验、排序副本和命令负载构造；`apply` 包含命令校验、CAS、已有登记保护与值副本保存，持续提交相同目标并推进版本。两项均不包含共识、刷盘、Actor 或网络，也不代表新节点加入耗时；当前尚未开放未知节点加入。
+
+<BenchmarkResults group="registration" />
 
 ## 复制包编解码
 
@@ -107,6 +117,12 @@ go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftSnapshotExport$'
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkSnapshotPacket_EncodeDecode$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftQuorum$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkMemberRegistration$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkStore_(CompareAndSwap|Conflict)$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftApply_Replay$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftNode_Commit$/^Memory$' -benchmem '-benchtime=300ms' '-count=3'
 

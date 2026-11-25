@@ -81,6 +81,9 @@ func Restore(data []byte) (*Store, error) {
 		if !validKey(key) {
 			return nil, ErrInvalidSnapshot
 		}
+		if key == memberRegistrationKey && !validMemberRegistration(payload[keyBytes:keyBytes+valueBytes]) {
+			return nil, ErrInvalidSnapshot
+		}
 		if _, exists := store.records[key]; exists {
 			return nil, ErrInvalidSnapshot
 		}

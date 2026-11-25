@@ -91,6 +91,7 @@ const (
 	controlStateCapacity
 	controlLogCapacity
 	controlExecutionTimeout
+	controlMemberRegistrationConflict
 )
 
 func controlError(err error) raftControlError {
@@ -111,6 +112,8 @@ func controlError(err error) raftControlError {
 		return controlExecutionTimeout
 	case errors.Is(err, ErrRaftReadTimeout):
 		return controlReadTimeout
+	case errors.Is(err, ErrMemberRegistrationConflict):
+		return controlMemberRegistrationConflict
 	case errors.Is(err, ErrCapacity):
 		return controlStateCapacity
 	case errors.Is(err, ErrRaftCapacity), errors.Is(err, ErrJournalCapacity), errors.Is(err, ErrRaftExhausted):
@@ -146,6 +149,8 @@ func (e raftControlError) err() error {
 		return ErrRaftCapacity
 	case controlExecutionTimeout:
 		return ErrRaftExecutionTimeout
+	case controlMemberRegistrationConflict:
+		return ErrMemberRegistrationConflict
 	default:
 		return ErrRaftNodeFailed
 	}
@@ -182,7 +187,7 @@ func (m *RaftControlResponse) Record() RaftRuntimeRecord {
 }
 
 func (m *RaftControlResponse) valid() bool {
-	if m.Group == [sha256.Size]byte{} || m.Node == 0 || m.Operation < RaftControlLocate || m.Operation > RaftControlGet || m.Role > RaftLeader || m.code > controlExecutionTimeout || len(m.Value) > maxValueBytes {
+	if m.Group == [sha256.Size]byte{} || m.Node == 0 || m.Operation < RaftControlLocate || m.Operation > RaftControlGet || m.Role > RaftLeader || m.code > controlMemberRegistrationConflict || m.result > controlMemberRegistrationConflict || len(m.Value) > maxValueBytes {
 		return false
 	}
 	if m.code != controlOK {
@@ -192,7 +197,7 @@ func (m *RaftControlResponse) valid() bool {
 	case RaftControlLocate:
 		return m.Index == 0 && m.Revision == 0 && !m.Applied && !m.Exists && len(m.Value) == 0 && m.result == controlOK
 	case RaftControlExecute:
-		return m.Index > 0 && m.Term > 0 && !m.Exists && len(m.Value) == 0 && m.Revision <= m.Index && (m.result == controlOK || m.result == controlStateCapacity) && (!m.Applied || m.result == controlOK && (m.Revision == 0 || m.Revision == m.Index))
+		return m.Index > 0 && m.Term > 0 && !m.Exists && len(m.Value) == 0 && m.Revision <= m.Index && (m.result == controlOK || m.result == controlStateCapacity || m.result == controlMemberRegistrationConflict) && (!m.Applied || m.result == controlOK && (m.Revision == 0 || m.Revision == m.Index))
 	case RaftControlGet:
 		return m.Index > 0 && m.Term > 0 && !m.Applied && m.result == controlOK && (m.Exists && m.Revision > 0 && m.Revision <= m.Index || !m.Exists && m.Revision == 0 && len(m.Value) == 0)
 	}

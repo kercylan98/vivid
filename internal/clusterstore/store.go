@@ -26,6 +26,7 @@ const (
 	Noop Operation = iota // 共识日志中的空操作及配置记录仍推进应用位置
 	Put
 	Delete
+	RegisterMembers // 追加稳定成员登记，不授予投票或通信资格
 )
 
 // Command 的比较与写入属于同一次状态转换；ExpectedRevision 为 0 时要求键不存在。
@@ -86,6 +87,12 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 	if current.Revision != command.ExpectedRevision {
 		return result, nil
 	}
+	if command.Operation == RegisterMembers && exists {
+		if !extendsMemberRegistration(current.Value, command.Value) {
+			result.Err = ErrMemberRegistrationConflict
+			return result, nil
+		}
+	}
 	if command.Operation == Delete {
 		if exists {
 			s.bytes -= len(command.Key) + len(current.Value)
@@ -116,7 +123,11 @@ func validateCommand(command Command) error {
 			return ErrInvalidCommand
 		}
 	case Put, Delete:
-		if !validKey(command.Key) || len(command.Value) > maxValueBytes || command.Operation == Delete && len(command.Value) != 0 {
+		if command.Key == memberRegistrationKey || !validKey(command.Key) || len(command.Value) > maxValueBytes || command.Operation == Delete && len(command.Value) != 0 {
+			return ErrInvalidCommand
+		}
+	case RegisterMembers:
+		if command.Key != memberRegistrationKey || !validMemberRegistration(command.Value) {
 			return ErrInvalidCommand
 		}
 	default:

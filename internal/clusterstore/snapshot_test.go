@@ -183,6 +183,9 @@ func FuzzSnapshot_Restore(f *testing.F) {
 	f.Add(snapshotData(snapshotPayload(1, "key")))
 	var empty Store
 	f.Add(empty.Snapshot())
+	command, _ := RegisterMembersCommand(0, []RegisteredMember{{ID: 1, Address: "node-a:9101"}})
+	_, _ = empty.Apply(1, command)
+	f.Add(empty.Snapshot())
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 2<<20 {
 			return
