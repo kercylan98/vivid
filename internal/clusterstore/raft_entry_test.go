@@ -166,7 +166,7 @@ func TestRaftEntry_InvalidRecoveryDoesNotRewrite(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidRaftMessage)
 }
 
-func TestRaftEntry_ConfigurationCannotBeAppliedOrTransferred(t *testing.T) {
+func TestRaftEntry_ConfigurationPublicBoundaryAndInvalidApplication(t *testing.T) {
 	storage, path := createRaftStorage(t)
 	require.NoError(t, storage.Save(RaftUpdate{HardState: RaftHardState{Term: 1, Commit: 2}, Entries: []RaftEntry{
 		{Index: 1, Term: 1}, {Index: 2, Term: 1, Type: RaftEntryConfiguration, Data: raftConfigurationPayload(t)},
@@ -197,7 +197,7 @@ func TestRaftEntry_ConfigurationCannotBeAppliedOrTransferred(t *testing.T) {
 		var applied []uint64
 		store, err := replayRaftStore(node, &Store{}, func(entry RaftEntry, _ Result) { applied = append(applied, entry.Index) })
 		if kind == RaftEntryConfiguration || kind == RaftEntryConfigurationFinal {
-			require.ErrorIs(t, err, ErrRaftConfigurationUnsupported)
+			require.ErrorIs(t, err, ErrInvalidRaftConfigurationChange)
 		} else {
 			require.ErrorIs(t, err, ErrInvalidRaftState)
 		}

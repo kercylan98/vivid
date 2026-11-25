@@ -107,7 +107,8 @@ func (a *RaftActor) appliedExecution(ctx raftRuntimeContext, entry RaftEntry, re
 		return
 	}
 	response := RaftRuntimeExecution{Index: entry.Index, Term: wait.term, Result: result}
-	if wait.term != entry.Term {
+	// 配置和共识空操作只消费位置，不能替代所等待业务命令的执行结果。
+	if wait.term != entry.Term || entry.Type != RaftEntryNormal || len(entry.Data) == 0 {
 		response.Err = ErrRaftOutcomeUnknown
 	} else if !now.Before(wait.deadline) {
 		response.Err = errors.Join(ErrRaftOutcomeUnknown, ErrRaftExecutionTimeout)

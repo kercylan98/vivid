@@ -8,7 +8,7 @@ type RaftEntryType uint8
 
 const (
 	RaftEntryNormal             RaftEntryType = iota // 空负载为共识空操作，其余负载由业务状态机解释
-	RaftEntryConfiguration                           // 进入联合配置，不进入业务状态机，尚未开放运行时应用
+	RaftEntryConfiguration                           // 进入联合配置，应用时仅推进位置，不执行业务命令
 	RaftEntryConfigurationFinal                      // 完成同一次变更，提交后才允许接纳下一次配置记录
 )
 
@@ -28,7 +28,7 @@ func validRaftEntry(entry RaftEntry) bool {
 }
 
 // ConfigurationIndex 返回配置快照基准或保留日志中的首个配置位置，0 表示没有。
-// 配置运行时尚未接通，压缩后也不能忽略已保存的配置继续使用启动配置。
+// 公共驱动仍限制固定成员，压缩后也不能忽略已保存的配置继续使用启动配置。
 func (s *RaftStorage) ConfigurationIndex() (uint64, error) {
 	if err := s.available(); err != nil {
 		return 0, err

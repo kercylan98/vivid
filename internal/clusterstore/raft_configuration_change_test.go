@@ -177,7 +177,7 @@ func TestRaftConfigurationChange_DoesNotActivate(t *testing.T) {
 	require.NoError(t, err)
 	_, err = decodeRaftConfigurationChange(command)
 	require.ErrorIs(t, err, ErrInvalidRaftConfigurationChange)
-	_, _, err = node.Propose(data) // 核心仍保存不透明负载，尚无配置提案入口。
+	_, _, err = node.Propose(data) // 普通提案保存不透明负载，不能凭负载内容切换条目类型。
 	require.NoError(t, err)
 	status, err := node.Status()
 	require.NoError(t, err)
@@ -185,7 +185,7 @@ func TestRaftConfigurationChange_DoesNotActivate(t *testing.T) {
 	require.EqualValues(t, 1, status.ConfigurationVersion, "本地提交不自动激活记录中的目标")
 	store, err := replayRaftStore(node, &Store{}, nil)
 	require.ErrorIs(t, err, ErrInvalidCommand)
-	require.EqualValues(t, 1, store.Index(), "应用须在未支持的记录前停止，不将其吞作空操作")
+	require.EqualValues(t, 1, store.Index(), "普通条目中的配置负载不能被吞作空操作")
 	require.NoError(t, storage.Close())
 	storage, err = OpenRaftStorage(path, config)
 	require.NoError(t, err)

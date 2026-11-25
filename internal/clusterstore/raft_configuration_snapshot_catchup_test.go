@@ -175,6 +175,14 @@ func TestRaftConfigurationSnapshotCatchup_ChunkedWAL(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, network.nodes[4].quorum(), follower.quorum())
 			require.Equal(t, expected.Index, follower.hard.Commit)
+			store, err := replayRaftStore(follower, &Store{}, func(RaftEntry, Result) { t.Fatal("快照恢复不能伪造逐条业务结果") })
+			require.NoError(t, err)
+			require.Equal(t, expected.Index, store.Index())
+			for i := range 5 {
+				record, exists := store.Get(fmt.Sprint(i))
+				require.True(t, exists)
+				require.Equal(t, bytes.Repeat([]byte{byte(i)}, maxValueBytes), record.Value, "真实分块安装和重启后须恢复完整业务状态")
+			}
 		})
 	}
 }
