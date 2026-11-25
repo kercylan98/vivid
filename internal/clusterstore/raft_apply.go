@@ -34,6 +34,11 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 			if restored.Index() != snapshot.Index {
 				return store, ErrInvalidSnapshot
 			}
+			if record, exists := restored.records[memberRegistrationKey]; exists {
+				if err := checkInitialRegistration(node.config, record.Value); err != nil {
+					return store, err
+				}
+			}
 			store = restored
 			continue
 		}
@@ -46,6 +51,9 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 			switch entry.Type {
 			case RaftEntryNormal:
 				command, err = DecodeCommand(entry.Data)
+				if err == nil && command.Operation == RegisterMembers {
+					err = checkInitialRegistration(node.config, command.Value)
+				}
 			case RaftEntryConfiguration, RaftEntryConfigurationFinal:
 				// 正文必须是配置；不尝试业务解码，也不从内容前缀猜测用途。
 				_, err = decodeRaftConfigurationChange(entry.Data)

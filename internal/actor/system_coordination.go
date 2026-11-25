@@ -116,6 +116,8 @@ func coordinationInitialConfig(options *vivid.ActorSystemClusterOptions, id uint
 	config := clusterstore.RaftConfig{GroupID: options.Name, NodeID: id, Voters: make([]uint64, 0, len(options.CoordinationMembers)), Learners: slices.Clone(options.CoordinationLearners)}
 	slices.Sort(config.Learners)
 	for member := range options.CoordinationMembers {
+		address, _ := utils.NormalizeRemoteAddress(options.CoordinationMembers[member])
+		config.Registration = append(config.Registration, clusterstore.RegisteredMember{ID: member, Address: address})
 		if _, learner := slices.BinarySearch(config.Learners, member); !learner {
 			config.Voters = append(config.Voters, member)
 		}

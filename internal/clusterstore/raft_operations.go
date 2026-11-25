@@ -150,7 +150,7 @@ func (a *RaftActor) operationMessage(ctx vivid.ActorContext, value vivid.Message
 		} else if status.Err != nil {
 			ctx.Reply(vivid.ErrorCoordinationUnavailable.With(status.Err))
 		} else {
-			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied, ConfigurationVersion: status.ConfigurationVersion, Learner: status.Learner, Joint: status.Joint, Removed: status.Removed})
+			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied, ConfigurationVersion: status.ConfigurationVersion, RegistrationRevision: status.RegistrationRevision, Learner: status.Learner, Joint: status.Joint, Removed: status.Removed})
 		}
 	default:
 		if a.duringPersistence(ctx, message) {
@@ -281,8 +281,11 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 		}
 		a.checkConfigurationWait(ctx)
 		configuration := !advanced && a.configurationAdvanceReady()
-		control := (configuration || q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
-		if control && configuration {
+		registration := !advanced && a.registrationAdvanceReady()
+		control := (configuration || registration || q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
+		if control && registration {
+			request.message, advanced = raftRegistrationAdvance{}, true
+		} else if control && configuration {
 			request.message, advanced = raftConfigurationAdvance{}, true
 		} else if control && q.tick != nil {
 			request.message, q.tick = *q.tick, nil
@@ -308,7 +311,7 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 			continue
 		}
 		q.active = operation
-		prepared := a.prepareConfigurationOperation(operation) || a.prepareProposalOperation(operation) || a.prepareWireOperation(operation) || a.prepareCampaignOperation(operation)
+		prepared := a.prepareRegistrationOperation(operation) || a.prepareConfigurationOperation(operation) || a.prepareProposalOperation(operation) || a.prepareWireOperation(operation) || a.prepareCampaignOperation(operation)
 		if prepared && operation.persistence() == nil {
 			q.active = nil
 			q.bytes -= request.size
@@ -384,6 +387,8 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 	q.bytes -= operation.request.size
 	if operation.proposal != nil && operation.err == nil {
 		switch operation.request.message.(type) {
+		case raftRegistrationAdvance:
+			a.finishRegistrationOperation(operation)
 		case RaftRuntimeChangeConfiguration, raftConfigurationAdvance:
 			a.finishConfigurationOperation(operation)
 		default:

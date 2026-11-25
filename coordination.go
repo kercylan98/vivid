@@ -90,6 +90,7 @@ type CoordinationStatus struct {
 	Commit               uint64 // 本地提交位置
 	Applied              uint64 // 本地状态机应用位置
 	ConfigurationVersion uint64 // 本地持久化的投票配置版本，不表示当前具有多数派
+	RegistrationRevision uint64 // 本地已提交并应用的地址登记版本，0 表示尚未完成初始化登记
 	Learner              bool   // 当前成员不参与本地竞选或计票
 	Joint                bool   // 正在联合阶段，提交仍需新旧两组多数派
 	Removed              bool   // 已从当前配置移除

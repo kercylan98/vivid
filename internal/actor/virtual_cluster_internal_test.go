@@ -280,7 +280,7 @@ func TestVirtualCluster_TCPLostAdmissionDoesNotResend(t *testing.T) {
 }
 
 func TestVirtualCluster_PublicThreeNodeLeaderChange(t *testing.T) {
-	n := newRaftRuntimeNetwork(t, false, nil)
+	n := newRaftRuntimeConfigurationAnchored(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2, 3}}, true)
 	t.Cleanup(func() {
 		for id, s := range n.systems {
 			if !s.requestsStopped() {

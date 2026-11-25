@@ -123,6 +123,10 @@ func newRaftRuntimeNetwork(t *testing.T, isolated bool, prepare func(uint64, str
 }
 
 func newRaftRuntimeConfiguration(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
+	return newRaftRuntimeConfigurationAnchored(t, isolated, prepare, config, false, options...)
+}
+
+func newRaftRuntimeConfigurationAnchored(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, anchored bool, options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
 	t.Helper()
 	n := &raftRuntimeNetwork{addresses: make(map[string]uint64), isolated: make(map[uint64]bool), links: make(map[*raftRuntimeLink]bool), systems: make(map[uint64]*System), refs: make(map[uint64]vivid.ActorRef), paths: make(map[uint64]string), backends: make(map[uint64]string), budgets: make(map[uint64]*clusterstore.SnapshotTransferBudget)}
 	n.config = config
@@ -141,6 +145,11 @@ func newRaftRuntimeConfiguration(t *testing.T, isolated bool, prepare func(uint6
 		}
 		if prepare != nil {
 			prepare(id, n.paths[id])
+		}
+	}
+	if anchored {
+		for id := uint64(1); id <= count; id++ {
+			n.config.Registration = append(n.config.Registration, clusterstore.RegisteredMember{ID: id, Address: n.refs[id].GetAddress()})
 		}
 	}
 	t.Cleanup(func() {

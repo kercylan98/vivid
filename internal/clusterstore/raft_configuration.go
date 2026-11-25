@@ -27,13 +27,23 @@ func raftConfigurationIdentity(config RaftConfig) [sha256.Size]byte {
 	return sha256.Sum256(data)
 }
 
-// raftGroupToken 保留当前固定配置的严格通信边界；稳定身份不能单独授予投票或业务准入。
+// raftGroupToken 绑定初始配置及地址锚点，不随已登记成员的运行期角色变化。
+// 稳定身份不能单独授予投票或业务准入，指纹也不提供认证。
 func raftGroupToken(config RaftConfig) [sha256.Size]byte {
 	group, configuration := raftGroupIdentity(config), raftConfigurationIdentity(config)
 	var data [sha256.Size * 2]byte
 	copy(data[:sha256.Size], group[:])
 	copy(data[sha256.Size:], configuration[:])
-	return sha256.Sum256(data[:])
+	if len(config.Registration) == 0 {
+		return sha256.Sum256(data[:])
+	}
+	command, _ := RegisterMembersCommand(0, config.Registration)
+	hash := sha256.New()
+	hash.Write(data[:])
+	hash.Write(command.Value)
+	var token [sha256.Size]byte
+	hash.Sum(token[:0])
+	return token
 }
 
 func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
@@ -47,6 +57,26 @@ func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
 	config.Voters, config.Learners, err = normalizeRaftMembers(config.Voters, config.Learners)
 	if err != nil || !config.member(config.NodeID) {
 		return RaftConfig{}, ErrInvalidRaftConfig
+	}
+	if len(config.Registration) != 0 {
+		command, err := RegisterMembersCommand(0, config.Registration)
+		if err != nil || config.Version == 1 && len(config.Registration) != len(config.Voters)+len(config.Learners) {
+			return RaftConfig{}, ErrInvalidRaftConfig
+		}
+		config.Registration, _ = decodeRegisteredMembers(command.Value)
+		for _, id := range raftMembers(config) {
+			if _, found := slices.BinarySearchFunc(config.Registration, id, func(member RegisteredMember, id uint64) int {
+				if member.ID < id {
+					return -1
+				}
+				if member.ID > id {
+					return 1
+				}
+				return 0
+			}); !found {
+				return RaftConfig{}, ErrInvalidRaftConfig
+			}
+		}
 	}
 	return config, nil
 }

@@ -217,13 +217,13 @@ func TestSystem_CoordinationSurvivesBusinessCleanup(t *testing.T) {
 	listener, err = net.Listen("tcp", o.Members[1])
 	require.NoError(t, err)
 	require.NoError(t, listener.Close())
-	storage, err := clusterstore.OpenRaftStorage(o.Path, clusterstore.RaftConfig{GroupID: o.GroupID, NodeID: 1, Voters: []uint64{1}})
+	storage, err := clusterstore.OpenRaftStorage(o.Path, coordinationInitialConfig(s.options.ClusterOptions, 1))
 	require.NoError(t, err, "停止完成后 WAL 锁已经释放")
 	require.NoError(t, storage.Close())
 }
 
 func TestSystem_CoordinationPublicThreeNodePartitionRecovery(t *testing.T) {
-	n := newRaftRuntimeNetwork(t, false, nil)
+	n := newRaftRuntimeConfigurationAnchored(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2, 3}}, true)
 	// 托管系统各自登记清理，网络只负责最后关闭代理，避免重复停止同一实例。
 	t.Cleanup(func() {
 		for id, s := range n.systems {
@@ -312,7 +312,7 @@ func TestSystem_CoordinationStopDuringStartAndLaterRollback(t *testing.T) {
 			} else {
 				require.ErrorIs(t, receiveRetryResult(t, result), vivid.ErrorActorSystemStartFailed)
 			}
-			storage, err := clusterstore.OpenRaftStorage(o.Path, clusterstore.RaftConfig{GroupID: o.GroupID, NodeID: 1, Voters: []uint64{1}})
+			storage, err := clusterstore.OpenRaftStorage(o.Path, coordinationInitialConfig(s.options.ClusterOptions, 1))
 			require.NoError(t, err)
 			require.NoError(t, storage.Close())
 			listener, err := net.Listen("tcp", o.Members[1])

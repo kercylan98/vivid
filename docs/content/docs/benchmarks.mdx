@@ -15,7 +15,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 | CPU | Intel Core i5-10400F @ 2.90GHz，12 个逻辑处理器 |
 | WAL | 本机文件与真实 Sync；设备型号未记录 |
 | 采样 | 每项 3 次，保留全部样本 |
-| 计时 | 协调核心固定 100 次，快照压缩与恢复固定 30 次，Actor 写入与冷激活固定 300 次，其余每次 300ms |
+| 计时 | 协调核心固定 100 次，快照压缩、恢复及托管启动停止固定 30 次，Actor 写入与冷激活固定 300 次，其余每次 300ms |
 
 正式采样不与构建、回归测试或剖析并行。`ns/op` 是基准计时范围内的平均耗时；`B/op` 与 `allocs/op` 是累计分配的平均值，不代表存活内存。Actor 基准还可能计入系统后台消息的分配。三次样本不能用于推导 P99 或生产稳定性。
 
@@ -91,6 +91,10 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="actor" />
 
+`BenchmarkSystem_CoordinationStartStop` 包含本地监听、首次创建 WAL 与完整停止，不等待选主、多数派或初始化地址登记；不能代表集群就绪耗时。
+
+<BenchmarkResults group="startup" />
+
 ## Actor 读取
 
 `BenchmarkSystem_RaftLocalGet` 与 `BenchmarkSystem_RaftConsistentGet` 均包含 Ask 与 64 字节值的返回副本。本地读取只检查已应用状态，一致性读取在单投票节点上检查当前任期的提交边界；本地读取不能替代一致性读取。此处没有测量真实跨节点多数派读确认。
@@ -131,6 +135,8 @@ go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftRead_Quorum$' -b
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftPacket_EncodeDecode$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkSystem_RaftExecute|BenchmarkVirtualPlacementTCP)$' -benchmem '-benchtime=300x' '-count=3'
+
+go test ./internal/actor '-run=^$' '-bench=^BenchmarkSystem_CoordinationStartStop$' -benchmem '-benchtime=30x' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkContext_Tell|BenchmarkSystem_Raft(LocalGet|ConsistentGet))$' -benchmem '-benchtime=300ms' '-count=3'
 ```

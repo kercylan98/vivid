@@ -58,10 +58,12 @@ func (a *RaftActor) configuration(ctx raftRuntimeContext, public bool) {
 				pending := progress.stable
 				pending.Version = progress.pending.Version
 				pending.Voters, pending.Learners = slices.Clone(progress.pending.Voters), slices.Clone(progress.pending.Learners)
+				pending.Registration = slices.Clone(pending.Registration)
 				result.Pending = &pending
 			}
 		}
 		result.Stable.Voters, result.Stable.Learners = slices.Clone(result.Stable.Voters), slices.Clone(result.Stable.Learners)
+		result.Stable.Registration = slices.Clone(result.Stable.Registration)
 	}
 	if !public {
 		ctx.Reply(result)

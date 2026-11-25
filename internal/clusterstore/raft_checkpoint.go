@@ -87,6 +87,9 @@ func (s *RaftStorage) compact(data []byte, stage func(string) error) error {
 	if err != nil {
 		return err
 	}
+	if err := checkStoreRegistration(s.config, store); err != nil {
+		return err
+	}
 	index := store.Index()
 	if index <= s.state.baseIndex || index > s.state.hard.Commit {
 		return ErrInvalidRaftUpdate
@@ -141,6 +144,13 @@ func validateRaftSnapshot(snapshot RaftSnapshot) error {
 func (s *RaftStorage) prepareSnapshot(snapshot RaftSnapshot) (RaftHardState, []RaftEntry, *raftConfigurationProgress, error) {
 	if err := validateRaftSnapshot(snapshot); err != nil {
 		return RaftHardState{}, nil, nil, err
+	}
+	if len(s.config.Registration) != 0 {
+		data, _, _ := splitRaftSnapshot(snapshot)
+		store, _ := Restore(data) // 已由完整快照校验，安装前核对地址锚点。
+		if err := checkStoreRegistration(s.config, store); err != nil {
+			return RaftHardState{}, nil, nil, err
+		}
 	}
 	hard := s.state.hard
 	committedTerm := s.state.baseTerm
@@ -342,6 +352,9 @@ func (s *RaftStorage) readSnapshotPrefix(digest [sha256.Size]byte, index uint64,
 	}
 	store, err := Restore(body)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkStoreRegistration(s.config, store); err != nil {
 		return nil, err
 	}
 	if store.Index() != index {

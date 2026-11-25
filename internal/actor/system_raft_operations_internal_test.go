@@ -150,7 +150,7 @@ func TestSystem_RaftOperationsStopWaitsForStorage(t *testing.T) {
 	_, err = s.CoordinationStatus(time.Second).Result()
 	require.NoError(t, err, "持久化等待不能占用状态查询入口")
 	require.ErrorIs(t, s.Stop(40*time.Millisecond), vivid.ErrorActorSystemStopFailed)
-	config := clusterstore.RaftConfig{GroupID: o.GroupID, NodeID: o.NodeID, Voters: []uint64{o.NodeID}}
+	config := coordinationInitialConfig(s.options.ClusterOptions, o.NodeID)
 	_, err = clusterstore.OpenRaftStorage(path, config)
 	require.ErrorIs(t, err, clusterstore.ErrJournalInUse)
 	close(gate.resume)
@@ -163,7 +163,7 @@ func TestSystem_RaftOperationsStopWaitsForStorage(t *testing.T) {
 	defer recovered.Close()
 	last, err := recovered.LastIndex()
 	require.NoError(t, err)
-	require.EqualValues(t, 2, last)
+	require.Equal(t, result.(clusterstore.RaftRuntimeExecution).Index, last, "初始化登记也占用日志位置，核对实际业务提案末尾")
 }
 
 func TestSystem_RaftOperationsSlowFollowerDiagnostics(t *testing.T) {

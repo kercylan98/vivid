@@ -36,7 +36,7 @@ const (
 	RaftReadResponse
 )
 
-// RaftMessage 的 Cluster 绑定初始组身份、版本与成员角色，不随已登记成员的角色变更而改变，也不提供认证。
+// RaftMessage 的 Cluster 绑定初始组身份、版本、成员角色及地址锚点，不随角色变更而改变，也不提供认证。
 // Append 的 Index/LogTerm 表示前一条位置/任期；Vote 表示候选者末尾位置/任期。
 // 响应回显 Request；Append 成功时 Match 为本次匹配末尾，失败时 Hint 为重试位置。
 // Snapshot 请求的 Index/LogTerm 与快照末尾一致，确认只表示已持久化，不代表业务已应用。

@@ -6,12 +6,13 @@ import (
 )
 
 const (
-	raftRecordMagic       = "VIVIDRF3"
-	raftConfigRecord      = 5
-	raftUpdateRecord      = 2
-	raftConfigHeaderBytes = 31
-	raftUpdateHeaderBytes = 37
-	raftEntryHeaderBytes  = 21
+	raftRecordMagic            = "VIVIDRF3"
+	raftConfigRecord           = 5
+	raftRegisteredConfigRecord = 6
+	raftUpdateRecord           = 2
+	raftConfigHeaderBytes      = 31
+	raftUpdateHeaderBytes      = 37
+	raftEntryHeaderBytes       = 21
 )
 
 func encodeRaftConfig(config RaftConfig) []byte {
@@ -30,17 +31,23 @@ func encodeRaftConfig(config RaftConfig) []byte {
 	for _, id := range config.Learners {
 		data = binary.LittleEndian.AppendUint64(data, id)
 	}
+	if len(config.Registration) != 0 {
+		data[8] = raftRegisteredConfigRecord
+		command, _ := RegisterMembersCommand(0, config.Registration)
+		data = append(data, command.Value...)
+	}
 	return data
 }
 
 func validRaftConfigRecord(data []byte) bool {
-	if len(data) < raftConfigHeaderBytes || string(data[:8]) != raftRecordMagic || data[8] != raftConfigRecord {
+	if len(data) < raftConfigHeaderBytes || string(data[:8]) != raftRecordMagic || data[8] != raftConfigRecord && data[8] != raftRegisteredConfigRecord {
 		return false
 	}
 	groupBytes := int(binary.LittleEndian.Uint16(data[9:]))
 	count := int(binary.LittleEndian.Uint16(data[27:]))
 	learners := int(binary.LittleEndian.Uint16(data[29:]))
-	if groupBytes > maxRaftGroupBytes || count+learners > maxRaftMembers || len(data) != raftConfigHeaderBytes+groupBytes+(count+learners)*8 {
+	end := raftConfigHeaderBytes + groupBytes + (count+learners)*8
+	if groupBytes > maxRaftGroupBytes || count+learners > maxRaftMembers || len(data) < end || data[8] == raftConfigRecord && len(data) != end {
 		return false
 	}
 	config := RaftConfig{GroupID: string(data[raftConfigHeaderBytes : raftConfigHeaderBytes+groupBytes]), NodeID: binary.LittleEndian.Uint64(data[11:]), Version: binary.LittleEndian.Uint64(data[19:]), Voters: make([]uint64, count), Learners: make([]uint64, learners)}
@@ -49,6 +56,13 @@ func validRaftConfigRecord(data []byte) bool {
 	}
 	for i := range config.Learners {
 		config.Learners[i] = binary.LittleEndian.Uint64(data[raftConfigHeaderBytes+groupBytes+(count+i)*8:])
+	}
+	if data[8] == raftRegisteredConfigRecord {
+		var err error
+		config.Registration, err = decodeRegisteredMembers(data[end:])
+		if err != nil {
+			return false
+		}
 	}
 	canonical, err := normalizeRaftConfig(config)
 	return err == nil && bytes.Equal(data, encodeRaftConfig(canonical))

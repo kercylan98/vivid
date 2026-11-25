@@ -51,8 +51,9 @@ type RaftRuntimeStatus struct {
 	PendingBytes         uint64
 	PendingExecutions    int
 	PendingReads         int
-	Busy                 bool // 共识操作尚未交接，其他状态取自最近完成的操作
-	PendingConfiguration bool // 本地仍有等待稳定结果的成员变更请求
+	Busy                 bool   // 共识操作尚未交接，其他状态取自最近完成的操作
+	PendingConfiguration bool   // 本地仍有等待稳定结果的成员变更请求
+	RegistrationRevision uint64 // 本地已经应用并校验的登记位置，不提供通信或投票授权
 	QueuedOperations     int
 	QueuedBytes          uint64 // 包含在途请求负载，不含邮箱与出站协议
 	Err                  error
@@ -99,27 +100,29 @@ type raftWriteDone struct {
 // RaftActor 在有界后台操作中串行驱动已登记成员共识，所属邮箱负责准入与状态查询。
 // 串行应用已提交协调命令，不将 Leader 状态当作多数派租约；错误通过状态查询暴露。
 type RaftActor struct {
-	operations        *raftActorOperations // 仅由所属邮箱访问，与后台共识状态分开
-	opts              RaftActorOptions
-	storage           *RaftStorage
-	node              *RaftNode
-	store             *Store
-	applied           uint64
-	transfer          *RaftSnapshotTransfer
-	lifetime          *raftActorLifetime
-	timer             vivid.ScheduledTask
-	pending           map[uint64]*raftWrite
-	pendingBytes      uint64
-	readPending       map[uint64]*raftWrite // 与复制分别持有每成员一个写出，共用字节额度
-	reads             []raftReadWait
-	readRequest       uint64
-	executions        map[uint64]raftExecutionWait
-	executionTerm     uint64
-	configurationWait *raftConfigurationWait
-	electionDeadline  time.Time
-	heartbeatDeadline time.Time
-	status            RaftStatus
-	err               error
+	operations           *raftActorOperations // 仅由所属邮箱访问，与后台共识状态分开
+	opts                 RaftActorOptions
+	storage              *RaftStorage
+	node                 *RaftNode
+	store                *Store
+	applied              uint64
+	transfer             *RaftSnapshotTransfer
+	lifetime             *raftActorLifetime
+	timer                vivid.ScheduledTask
+	pending              map[uint64]*raftWrite
+	pendingBytes         uint64
+	readPending          map[uint64]*raftWrite // 与复制分别持有每成员一个写出，共用字节额度
+	reads                []raftReadWait
+	readRequest          uint64
+	executions           map[uint64]raftExecutionWait
+	executionTerm        uint64
+	configurationWait    *raftConfigurationWait
+	electionDeadline     time.Time
+	heartbeatDeadline    time.Time
+	status               RaftStatus
+	err                  error
+	registration         []byte // 规范化初始登记，只在管理与恢复边界使用
+	registrationRevision uint64 // 最近校验并发布的登记版本
 }
 
 func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
@@ -165,6 +168,11 @@ func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
 		}
 	}
 	options.Config, options.Routes = config, routes
+	for _, member := range config.Registration {
+		if routes[member.ID] == nil || routes[member.ID].GetAddress() != member.Address {
+			return nil, ErrInvalidRaftConfig
+		}
+	}
 	return &RaftActor{opts: options, status: RaftStatus{ID: config.NodeID}}, nil
 }
 
@@ -229,7 +237,7 @@ func (a *RaftActor) runtimeStatus() RaftRuntimeStatus {
 			a.status = status
 		}
 	}
-	return RaftRuntimeStatus{RaftStatus: a.status, Applied: a.applied, PendingBytes: a.pendingBytes, PendingExecutions: len(a.executions), PendingReads: len(a.reads), PendingConfiguration: a.configurationWait != nil, Err: a.err}
+	return RaftRuntimeStatus{RaftStatus: a.status, Applied: a.applied, PendingBytes: a.pendingBytes, PendingExecutions: len(a.executions), PendingReads: len(a.reads), PendingConfiguration: a.configurationWait != nil, RegistrationRevision: a.registrationRevision, Err: a.err}
 }
 
 func (a *RaftActor) start(ctx raftRuntimeContext) {
@@ -237,6 +245,15 @@ func (a *RaftActor) start(ctx raftRuntimeContext) {
 		return
 	}
 	a.lifetime, a.err = &raftActorLifetime{}, nil
+	a.registration, a.registrationRevision = nil, 0
+	if len(a.opts.Config.Registration) != 0 {
+		command, err := RegisterMembersCommand(0, a.opts.Config.Registration)
+		if err != nil {
+			a.fail(err)
+			return
+		}
+		a.registration = command.Value
+	}
 	a.pending, a.pendingBytes = make(map[uint64]*raftWrite), 0
 	a.readPending = make(map[uint64]*raftWrite)
 	if _, ok := ctx.System().(raftTransportSystem); !ok {
@@ -521,6 +538,10 @@ func (a *RaftActor) route(message RaftRuntimeRoute) error {
 	if a.opts.Routes[message.ID].Equals(message.Ref) {
 		return nil
 	}
+	if len(a.registration) != 0 {
+		// 当前仅有初始身份的通信引导，不能用本地维护消息绕过已持久化的地址锚点。
+		return ErrMemberRegistrationConflict
+	}
 	a.opts.Routes[message.ID] = message.Ref.Clone()
 	a.transfer.Cancel(message.ID)
 	return nil
@@ -556,7 +577,9 @@ func (a *RaftActor) apply(ctx raftRuntimeContext) {
 	a.store, a.applied = store, store.Index()
 	if err != nil {
 		a.fail(err)
+		return
 	}
+	a.publishRegistration()
 }
 
 func (a *RaftActor) fail(err error) {

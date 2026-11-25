@@ -27,14 +27,15 @@ var (
 	ErrRaftStorageBusy   = errors.New("raft storage has a pending save")
 )
 
-// RaftConfig 分别保存稳定组名、节点身份与带版本的成员配置，不保存通信地址。
+// RaftConfig 分别保存稳定组名、节点身份、带版本的成员配置及可选初始地址锚点。
 // 成员编号必须非零且角色互斥，NodeID 须属于成员；Version 为 0 时使用初始版本 1，不支持直接修改成员配置。
 type RaftConfig struct {
-	GroupID  string
-	NodeID   uint64
-	Version  uint64
-	Voters   []uint64
-	Learners []uint64 // 不参与竞选或本地多数派；可保存对其他成员的选票，支持落后配置恢复
+	GroupID      string
+	NodeID       uint64
+	Version      uint64
+	Voters       []uint64
+	Learners     []uint64           // 不参与竞选或本地多数派；可保存对其他成员的选票，支持落后配置恢复
+	Registration []RegisteredMember // 可选的初始地址锚点；托管节点与客户端须使用相同声明
 }
 
 // RaftHardState 的 Vote 为当前 Term 已投给的成员，0 表示本任期尚未投票。
@@ -182,6 +183,7 @@ func (s *RaftStorage) Configuration() RaftConfig {
 	config := s.config
 	config.Voters = append([]uint64(nil), config.Voters...)
 	config.Learners = append([]uint64(nil), config.Learners...)
+	config.Registration = append([]RegisteredMember(nil), config.Registration...)
 	return config
 }
 

@@ -256,7 +256,7 @@ func TestVirtualRecovery_TCPLostRevokeReplyAndConcurrentReplacement(t *testing.T
 }
 
 func TestVirtualRecovery_ThreeNodeMajorityRequired(t *testing.T) {
-	n := newRaftRuntimeNetwork(t, false, nil)
+	n := newRaftRuntimeConfigurationAnchored(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2, 3}}, true)
 	t.Cleanup(func() {
 		for id, s := range n.systems {
 			if !s.requestsStopped() {
