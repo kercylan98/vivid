@@ -102,6 +102,9 @@ func (a *RaftActor) duringPersistence(ctx vivid.ActorContext, message vivid.Mess
 		return false
 	}
 	switch m := message.(type) {
+	case RaftRuntimeConfigurationRequest:
+		a.configuration(ctx)
+		return true
 	case RaftRuntimeLocalGet:
 		a.localGet(ctx, m)
 		return true
@@ -121,6 +124,7 @@ func (a *RaftActor) duringPersistence(ctx vivid.ActorContext, message vivid.Mess
 		if m.lifetime == a.lifetime {
 			a.expireExecutions(ctx, time.Now())
 			a.expireReads(ctx, time.Now())
+			a.checkConfigurationWait(ctx)
 		}
 	}
 	return false

@@ -47,14 +47,15 @@ type RaftRuntimeResult struct {
 
 type RaftRuntimeStatus struct {
 	RaftStatus
-	Applied           uint64
-	PendingBytes      uint64
-	PendingExecutions int
-	PendingReads      int
-	Busy              bool // 共识操作尚未交接，其他状态取自最近完成的操作
-	QueuedOperations  int
-	QueuedBytes       uint64 // 包含在途请求负载，不含邮箱与出站协议
-	Err               error
+	Applied              uint64
+	PendingBytes         uint64
+	PendingExecutions    int
+	PendingReads         int
+	Busy                 bool // 共识操作尚未交接，其他状态取自最近完成的操作
+	PendingConfiguration bool // 本地仍有等待稳定结果的成员变更请求
+	QueuedOperations     int
+	QueuedBytes          uint64 // 包含在途请求负载，不含邮箱与出站协议
+	Err                  error
 }
 
 // RaftRuntimeRecord 的 Index 是读取时的应用位置；返回值与内部状态互不别名。
@@ -114,6 +115,7 @@ type RaftActor struct {
 	readRequest       uint64
 	executions        map[uint64]raftExecutionWait
 	executionTerm     uint64
+	configurationWait *raftConfigurationWait
 	electionDeadline  time.Time
 	heartbeatDeadline time.Time
 	status            RaftStatus
@@ -171,8 +173,11 @@ func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitte
 		a.apply(ctx)
 		a.checkExecutions(ctx)
 		a.checkReads(ctx)
+		a.checkConfigurationWait(ctx)
 	}()
 	switch message := value.(type) {
+	case RaftRuntimeConfigurationRequest:
+		a.configuration(ctx)
 	case RaftRuntimeExecute:
 		a.execute(ctx, message, admitted)
 	case *RaftControlRequest:
@@ -222,7 +227,7 @@ func (a *RaftActor) runtimeStatus() RaftRuntimeStatus {
 			a.status = status
 		}
 	}
-	return RaftRuntimeStatus{RaftStatus: a.status, Applied: a.applied, PendingBytes: a.pendingBytes, PendingExecutions: len(a.executions), PendingReads: len(a.reads), Err: a.err}
+	return RaftRuntimeStatus{RaftStatus: a.status, Applied: a.applied, PendingBytes: a.pendingBytes, PendingExecutions: len(a.executions), PendingReads: len(a.reads), PendingConfiguration: a.configurationWait != nil, Err: a.err}
 }
 
 func (a *RaftActor) start(ctx raftRuntimeContext) {

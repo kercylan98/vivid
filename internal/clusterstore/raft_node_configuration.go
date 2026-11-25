@@ -116,30 +116,38 @@ func (n *RaftNode) refreshConfiguration() error {
 
 // proposeConfiguration 仅供共识核心推进已登记成员的变更，不是公共集群配置入口。
 func (n *RaftNode) proposeConfiguration(voters, learners []uint64) (uint64, []RaftMessage, error) {
-	if err := n.writable(); err != nil {
+	data, err := n.configurationData(voters, learners)
+	if err != nil {
 		return 0, nil, err
 	}
+	return n.appendConfiguration(RaftEntryConfiguration, data)
+}
+
+func (n *RaftNode) configurationData(voters, learners []uint64) ([]byte, error) {
+	if err := n.writable(); err != nil {
+		return nil, err
+	}
 	if n.role != RaftLeader {
-		return 0, nil, ErrRaftNotLeader
+		return nil, ErrRaftNotLeader
 	}
 	current := n.config
 	if n.configuration != nil {
 		if n.configuration.jointIndex != 0 {
-			return 0, nil, ErrRaftConfigurationInProgress
+			return nil, ErrRaftConfigurationInProgress
 		}
 		current = n.configuration.stable
 	}
 	data, err := encodeRaftConfigurationChange(current, voters, learners)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	if !n.supportsConfiguration(voters, learners) {
-		return 0, nil, ErrRaftConfigurationUnsupported
+		return nil, ErrRaftConfigurationUnsupported
 	}
 	if err := n.checkLearnerPromotion(current, voters); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
-	return n.appendConfiguration(RaftEntryConfiguration, data)
+	return data, nil
 }
 
 // checkLearnerPromotion 只约束新晋升成员，不阻止移除或降级已有投票成员。
@@ -169,17 +177,25 @@ func (n *RaftNode) checkLearnerPromotion(current RaftConfig, voters []uint64) er
 }
 
 func (n *RaftNode) completeConfiguration() (uint64, []RaftMessage, error) {
-	if err := n.writable(); err != nil {
+	data, err := n.configurationCompletionData()
+	if err != nil {
 		return 0, nil, err
 	}
+	return n.appendConfiguration(RaftEntryConfigurationFinal, data)
+}
+
+func (n *RaftNode) configurationCompletionData() ([]byte, error) {
+	if err := n.writable(); err != nil {
+		return nil, err
+	}
 	if n.role != RaftLeader {
-		return 0, nil, ErrRaftNotLeader
+		return nil, ErrRaftNotLeader
 	}
 	progress := n.configuration
 	if progress == nil || progress.jointIndex == 0 || progress.jointIndex > n.hard.Commit || progress.finalIndex != 0 {
-		return 0, nil, ErrRaftConfigurationInProgress
+		return nil, ErrRaftConfigurationInProgress
 	}
-	return n.appendConfiguration(RaftEntryConfigurationFinal, progress.pending.encode())
+	return progress.pending.encode(), nil
 }
 
 func (n *RaftNode) appendConfiguration(kind RaftEntryType, data []byte) (uint64, []RaftMessage, error) {

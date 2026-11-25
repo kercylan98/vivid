@@ -115,6 +115,7 @@ func (a *RaftActor) readOperation(ctx vivid.ActorContext, message vivid.Message)
 	// 空闲入口的已提交状态已经应用，不重复经过写入操作的收尾调用栈。
 	a.checkReads(ctx)
 	a.checkExecutions(ctx)
+	a.checkConfigurationWait(ctx)
 }
 
 func (a *RaftActor) operationMessage(ctx vivid.ActorContext, value vivid.Message) {
@@ -191,6 +192,10 @@ func (a *RaftActor) enqueueOperation(ctx vivid.ActorContext, message vivid.Messa
 	if !valid {
 		return
 	}
+	if m, ok := message.(RaftRuntimeChangeConfiguration); ok && !validRaftMemberCount(len(m.Voters), len(m.Learners)) {
+		a.rejectOperation(ctx, message, ErrInvalidRaftConfigurationRequest)
+		return
+	}
 	count := q.count
 	if q.active != nil {
 		count++
@@ -201,6 +206,10 @@ func (a *RaftActor) enqueueOperation(ctx vivid.ActorContext, message vivid.Messa
 	}
 	// 只在准入成功后复制负载，队列不借用调用方的可变字节。
 	switch m := message.(type) {
+	case RaftRuntimeChangeConfiguration:
+		m.Voters = append([]uint64(nil), m.Voters...)
+		m.Learners = append([]uint64(nil), m.Learners...)
+		message = m
 	case RaftRuntimeExecute:
 		m.Command.Value = bytes.Clone(m.Command.Value)
 		message = m
@@ -224,7 +233,7 @@ func (a *RaftActor) enqueueOperation(ctx vivid.ActorContext, message vivid.Messa
 
 func raftReadOnlyOperation(message vivid.Message) bool {
 	switch m := message.(type) {
-	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog:
+	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest:
 		return true
 	case *RaftControlRequest:
 		return m != nil && (m.Operation == RaftControlLocate || m.Operation == RaftControlGet)
@@ -234,6 +243,8 @@ func raftReadOnlyOperation(message vivid.Message) bool {
 
 func raftOperationSize(message vivid.Message) (uint64, bool) {
 	switch m := message.(type) {
+	case RaftRuntimeChangeConfiguration:
+		return (uint64(len(m.Voters)) + uint64(len(m.Learners))) * 8, true
 	case RaftRuntimeExecute:
 		return uint64(len(m.Command.Key)) + uint64(len(m.Command.Value)), true
 	case *RaftControlRequest:
@@ -253,7 +264,7 @@ func raftOperationSize(message vivid.Message) (uint64, bool) {
 			return uint64(len(m.Ref.String())), true
 		}
 		return 0, true
-	case RaftRuntimeCompact, RaftRuntimeLocalLog:
+	case RaftRuntimeCompact, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest:
 		return 0, true
 	}
 	return 0, false
@@ -261,14 +272,19 @@ func raftOperationSize(message vivid.Message) (uint64, bool) {
 
 func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 	q := a.operations
+	advanced := false
 	for q.active == nil && !q.closing {
 		var request raftOperationRequest
 		if q.status.Err != nil {
 			a.rejectQueuedOperations(ctx, q.status.Err)
 			return
 		}
-		control := (q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
-		if control && q.tick != nil {
+		a.checkConfigurationWait(ctx)
+		configuration := !advanced && a.configurationAdvanceReady()
+		control := (configuration || q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
+		if control && configuration {
+			request.message, advanced = raftConfigurationAdvance{}, true
+		} else if control && q.tick != nil {
 			request.message, q.tick = *q.tick, nil
 		} else if control {
 			for key, message := range q.writes {
@@ -292,10 +308,11 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 			continue
 		}
 		q.active = operation
-		prepared := a.prepareProposalOperation(operation) || a.prepareWireOperation(operation) || a.prepareCampaignOperation(operation)
+		prepared := a.prepareConfigurationOperation(operation) || a.prepareProposalOperation(operation) || a.prepareWireOperation(operation) || a.prepareCampaignOperation(operation)
 		if prepared && operation.persistence() == nil {
 			q.active = nil
 			q.bytes -= request.size
+			a.checkConfigurationWait(&operation.context)
 			q.status = a.runtimeStatus()
 			a.flushOperation(&operation.context)
 			continue
@@ -328,6 +345,11 @@ func (r raftOperationRequest) expired() error {
 	var timeout time.Duration
 	var execution bool
 	switch m := r.message.(type) {
+	case RaftRuntimeChangeConfiguration:
+		if m.Timeout >= 0 && time.Since(r.admitted) >= configurationWaitTimeout(m.Timeout) {
+			return ErrRaftConfigurationTimeout
+		}
+		return nil
 	case RaftRuntimeExecute:
 		timeout, execution = m.Timeout, true
 	case RaftRuntimeGet:
@@ -361,7 +383,12 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 	q.active = nil
 	q.bytes -= operation.request.size
 	if operation.proposal != nil && operation.err == nil {
-		a.finishProposalOperation(operation)
+		switch operation.request.message.(type) {
+		case RaftRuntimeChangeConfiguration, raftConfigurationAdvance:
+			a.finishConfigurationOperation(operation)
+		default:
+			a.finishProposalOperation(operation)
+		}
 	}
 	if (operation.incoming != nil || operation.term != nil) && operation.err == nil {
 		a.finishIncomingOperation(operation)
@@ -375,6 +402,10 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 	if operation.err != nil {
 		a.fail(operation.err)
 		found := false
+		if _, configuration := operation.request.message.(RaftRuntimeChangeConfiguration); configuration {
+			a.endConfigurationWait(&operation.context, operation.err)
+			found = true
+		}
 		for _, reply := range operation.context.replies {
 			found = found || operation.request.sender != nil && reply.ref.Equals(operation.request.sender)
 		}
@@ -384,6 +415,7 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 		a.checkExecutions(&operation.context)
 		a.checkReads(&operation.context)
 	}
+	a.checkConfigurationWait(&operation.context)
 	q.status = a.runtimeStatus()
 	a.flushOperation(&operation.context)
 }
@@ -411,6 +443,7 @@ func (a *RaftActor) stopOperations(ctx vivid.ActorContext) {
 	a.close()
 	a.checkExecutions(ctx)
 	a.checkReads(ctx)
+	a.checkConfigurationWait(ctx)
 	q.status = a.runtimeStatus()
 }
 
@@ -430,6 +463,10 @@ func (a *RaftActor) rejectQueuedOperations(ctx vivid.ActorContext, err error) {
 
 func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Message, err error) {
 	switch m := message.(type) {
+	case RaftRuntimeConfigurationRequest:
+		ctx.Reply(RaftRuntimeConfiguration{Err: err})
+	case RaftRuntimeChangeConfiguration:
+		ctx.Reply(RaftRuntimeConfigurationResult{Err: err})
 	case RaftRuntimeExecute:
 		if errors.Is(err, ErrRaftOperationCapacity) {
 			err = ErrRaftExecutionCapacity
