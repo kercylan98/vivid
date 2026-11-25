@@ -9,11 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kercylan98/vivid"
 	"github.com/stretchr/testify/require"
 )
 
-func TestRaftNodeConfiguration_PublicDriverRejectsRecovery(t *testing.T) {
+func TestRaftNodeConfiguration_DriverRestoresRemovedMember(t *testing.T) {
 	for _, compact := range []bool{false, true} {
 		path := filepath.Join(t.TempDir(), "public.wal")
 		storage, node, incoming := prepareKnownConfiguration(t, path, "commit")
@@ -25,14 +24,14 @@ func TestRaftNodeConfiguration_PublicDriverRejectsRecovery(t *testing.T) {
 			require.NoError(t, node.Compact(store.Snapshot()))
 		}
 		require.NoError(t, storage.Close())
-		ctx := &operationTestContext{system: &operationTestSystem{ActorSystem: &raftEntryTestSystem{}}, self: &proposalRouteRef{id: 1}}
-		driver := &RaftActor{opts: RaftActorOptions{Config: knownConfigurationConfig(), Path: path, Routes: map[uint64]vivid.ActorRef{1: ctx.self}}}
-		t.Cleanup(driver.close)
-		driver.start(ctx)
-		require.ErrorIs(t, driver.err, ErrRaftConfigurationUnsupported)
-		require.Nil(t, driver.node)
+		driver, _ := startConfigurationDriver(t, path, knownConfigurationConfig())
+		require.NoError(t, driver.err)
+		require.EqualValues(t, 3, driver.applied)
+		require.EqualValues(t, 2, driver.node.configurationVersion())
+		require.True(t, driver.runtimeStatus().Removed)
+		driver.close()
 		restored, err := OpenRaftStorage(path, knownConfigurationConfig())
-		require.NoError(t, err, "公共驱动拒绝后释放存储锁")
+		require.NoError(t, err, "驱动完成关闭后释放存储锁")
 		require.NoError(t, restored.Close())
 	}
 }

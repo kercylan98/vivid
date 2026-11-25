@@ -28,7 +28,7 @@ func validRaftEntry(entry RaftEntry) bool {
 }
 
 // ConfigurationIndex 返回配置快照基准或保留日志中的首个配置位置，0 表示没有。
-// 公共驱动仍限制固定成员，压缩后也不能忽略已保存的配置继续使用启动配置。
+// 位置包含尚未提交的配置，不代表已发布的稳定配置版本。
 func (s *RaftStorage) ConfigurationIndex() (uint64, error) {
 	if err := s.available(); err != nil {
 		return 0, err

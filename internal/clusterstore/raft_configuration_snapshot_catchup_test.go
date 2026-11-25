@@ -80,7 +80,7 @@ func TestRaftConfigurationSnapshotCatchup_CompleteMessage(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, out, 1)
 			require.True(t, validRaftMessage(out[0]))
-			require.False(t, follower.fixedRaftMessage(out[0]))
+			require.True(t, follower.validMessage(out[0]))
 			// 完整消息用于核心调用；线上仍必须使用有界分块，不扩张普通包格式。
 			message := out[0]
 			reply, err := follower.Step(message)
@@ -382,7 +382,7 @@ func TestRaftConfigurationSnapshotCatchup_RejectBeforeTermAndBudget(t *testing.T
 	require.Equal(t, SnapshotTransferUsage{}, budget.Usage())
 }
 
-func TestRaftConfigurationSnapshotCatchup_PublicDriver(t *testing.T) {
+func TestRaftConfigurationSnapshotCatchup_DriverAcceptsRegisteredSender(t *testing.T) {
 	network := configurationSnapshotNetwork(t, false, 0)
 	out, err := network.nodes[4].SendSnapshot(3)
 	require.NoError(t, err)
@@ -393,7 +393,7 @@ func TestRaftConfigurationSnapshotCatchup_PublicDriver(t *testing.T) {
 		before := driver.node.hard
 		ctx.sender = &proposalRouteRef{id: from}
 		driver.opts.Routes[from] = ctx.sender
-		// 合法初始 voter 的配置块与原 Learner 的普通块均由公共入口拒绝。
+		// 已登记成员的配置块与原 Learner 的普通块均交由同一传输器校验。
 		body, _, err := splitRaftSnapshot(*snapshot)
 		require.NoError(t, err)
 		progress := *network.nodes[4].configuration
@@ -411,10 +411,21 @@ func TestRaftConfigurationSnapshotCatchup_PublicDriver(t *testing.T) {
 		wire, err := EncodeSnapshotPacket(p)
 		require.NoError(t, err)
 		driver.receive(ctx, wire, time.Now())
-		require.Equal(t, before, driver.node.hard)
-		require.Nil(t, driver.node.configuration)
-		require.Equal(t, SnapshotTransferUsage{}, driver.transfer.budget.Usage())
-		require.Empty(t, ctx.system.box.replies)
+		require.EqualValues(t, 99, driver.node.hard.Term)
+		require.Greater(t, driver.node.hard.Commit, before.Commit)
+		require.Equal(t, snapshot.Index, driver.node.hard.Commit)
+		driver.apply(ctx)
+		require.Equal(t, snapshot.Index, driver.applied)
+		if from == 2 {
+			require.Equal(t, progress.stable.Version, driver.node.configurationVersion())
+		} else {
+			require.Nil(t, driver.node.configuration)
+		}
+		response := operationReply(t, ctx).(*RaftWire)
+		ack, err := DecodeSnapshotPacket(response.Data)
+		require.NoError(t, err)
+		require.True(t, ack.Done)
+		require.False(t, ack.Reject)
 	}
 }
 

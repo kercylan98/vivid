@@ -9,7 +9,7 @@ func (a *RaftActor) prepareCampaignOperation(operation *raftOperation) bool {
 	}
 	storage, _ := a.node.persistenceStorage()
 	now := time.Now()
-	if storage == nil || a.node.role == RaftLeader || !a.node.config.voter(a.node.config.NodeID) || now.Before(a.electionDeadline) {
+	if storage == nil || a.node.role == RaftLeader || !a.node.quorum().voter(a.node.config.NodeID) || now.Before(a.electionDeadline) {
 		return false
 	}
 	a.expireExecutions(&operation.context, now)

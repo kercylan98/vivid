@@ -60,7 +60,7 @@ type RaftUpdate struct {
 	Entries   []RaftEntry
 }
 
-// RaftStorage 串行维护固定成员 Raft 的本地持久状态，不执行选举、复制或状态机应用。
+// RaftStorage 串行维护 Raft 的本地持久状态，不执行选举、复制或状态机应用。
 // 必须通过 CreateRaftStorage 或 OpenRaftStorage 构造，使用后不可复制。
 // 节点目录须独占，WAL 与锁文件不得被外部替换或通过路径别名并行打开。
 type RaftStorage struct {
@@ -114,7 +114,7 @@ func CreateRaftStorage(path string, config RaftConfig) (*RaftStorage, error) {
 	return &RaftStorage{journal: journal, lock: lock, path: path, config: config}, nil
 }
 
-// OpenRaftStorage 恢复时核对预期身份和固定成员；成员顺序不影响匹配。
+// OpenRaftStorage 恢复时核对预期身份和初始登记成员；成员顺序不影响匹配。
 // 任何批次无效都拒绝整个恢复结果，不把本地日志存在视为共识提交。
 func OpenRaftStorage(path string, config RaftConfig) (*RaftStorage, error) {
 	config, err := normalizeRaftConfig(config)

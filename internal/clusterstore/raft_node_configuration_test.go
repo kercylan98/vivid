@@ -264,14 +264,15 @@ func TestRaftNodeConfiguration_SaveFailureDoesNotPublish(t *testing.T) {
 	require.NotEmpty(t, recovered.quorum().outgoing)
 }
 
-func TestRaftNodeConfiguration_PublicDriverRejectsKnownChange(t *testing.T) {
+func TestRaftNodeConfiguration_DriverRejectsUnknownTarget(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		driver, ctx, gate := newIncomingDriver(t)
-		data, err := encodeRaftConfigurationChange(driver.node.config, []uint64{1, 2}, []uint64{3})
+		data, err := encodeRaftConfigurationChange(driver.node.config, []uint64{1, 2, 4}, []uint64{3})
 		require.NoError(t, err)
 		packet := RaftMessage{Cluster: driver.node.cluster, Type: RaftAppendRequest, From: 2, To: 1, Term: 100, Request: 8, Index: 1, LogTerm: 1,
 			Entries: []RaftEntry{{Index: 2, Term: 100, Type: RaftEntryConfiguration, Data: data}}}
-		require.True(t, driver.node.validMessage(packet), "核心可接纳的已登记成员变更仍须被公共驱动拒绝")
+		require.True(t, validRaftMessage(packet))
+		require.False(t, driver.node.validMessage(packet), "目标中未登记的成员须在观察任期前拒绝")
 		if busy {
 			ctx.message = incomingWire(t, driver, RaftVoteRequest)
 			driver.OnReceive(ctx)
@@ -438,8 +439,8 @@ func TestRaftNodeConfiguration_PersistenceBoundaryAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	packet := RaftMessage{Cluster: node.cluster, Type: RaftAppendRequest, From: 2, To: 1, Term: 1, Request: 1, Index: 1, LogTerm: 1,
 		Entries: []RaftEntry{{Index: 2, Term: 1, Type: RaftEntryConfiguration, Data: data}}}
-	// 原 Learner 可补齐本地缺失的晋升日志，但公共固定成员驱动仍拒绝。
-	require.False(t, node.fixedRaftMessage(packet))
+	// 原 Learner 可补齐本地缺失的晋升日志，不按初始角色拒绝。
+	require.True(t, node.validMessage(packet))
 	encoded, err := EncodeRaftPacket(packet)
 	require.NoError(t, err)
 	packet, err = DecodeRaftPacket(encoded)

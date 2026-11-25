@@ -92,7 +92,7 @@ type raftPeer struct {
 }
 
 // RaftNode 是串行共识核心，无后台任务、时钟或网络，不直接执行业务。
-// 配置日志可调整初始已登记成员的角色；公共驱动和新成员通信尚未开放。
+// 配置日志可调整初始已登记成员的角色；新成员通信及公开成员管理尚未开放。
 // 节点间按可信、非 Byzantine 故障模型复制；成员身份与日志校验不是多数派授权证明。
 // 独占 storage，调用方不得并行访问或修改它；出站消息归调用方所有，错误时不发送消息。
 // 调用方负责竞选退避、心跳周期及传输，不能将本地 Propose 成功视为已经提交。
@@ -219,7 +219,7 @@ func (n *RaftNode) Propose(data []byte) (uint64, []RaftMessage, error) {
 	return index, messages, err
 }
 
-// Step 处理一个完整消息，所有必要刷盘完成后才返回应答；拒绝不属于固定组的消息。
+// Step 处理一个完整消息，所有必要刷盘完成后才返回应答；拒绝组身份或成员不匹配的消息。
 func (n *RaftNode) Step(m RaftMessage) ([]RaftMessage, error) {
 	if err := n.available(); err != nil {
 		return nil, err

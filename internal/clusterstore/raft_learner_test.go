@@ -230,7 +230,7 @@ func TestRaftLearner_ReplicationQuorum(t *testing.T) {
 	}
 }
 
-func TestRaftLearner_RejectsReadAndPublicSnapshot(t *testing.T) {
+func TestRaftLearner_RejectsReadAndUnknownSnapshot(t *testing.T) {
 	network, sender, receiver, budget := transferConfigurationFixture(t, 0, SnapshotTransferLimits{}, []uint64{1, 2}, []uint64{3})
 	leader := network.nodes[1]
 	for _, kind := range []RaftMessageType{RaftReadRequest} {
@@ -248,9 +248,10 @@ func TestRaftLearner_RejectsReadAndPublicSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	packet := decodeTransferFrame(t, frame)
 	usage := budget.Usage()
-	packet.ID.From, packet.ID.To, packet.ID.Term = 3, 1, 99
+	packet.ID.From, packet.ID.To, packet.ID.Term = 4, 1, 99
 	require.True(t, packet.valid())
-	require.False(t, leader.fixedSnapshotPacket(packet), "公共固定驱动仍不允许 Learner 发起快照")
+	_, _, err = sender.Step(packet, now)
+	require.ErrorIs(t, err, ErrInvalidSnapshotPacket, "未知发送方不能观察任期或占用接收额度")
 	require.Equal(t, usage, budget.Usage())
 	require.Equal(t, RaftLeader, leader.role)
 	// 原始合法块仍可接收，证明拒绝没有破坏后续追赶。

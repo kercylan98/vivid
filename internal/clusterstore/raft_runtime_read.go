@@ -110,6 +110,10 @@ func (a *RaftActor) checkReads(ctx raftRuntimeContext) {
 			a.cancelRead()
 			return
 		}
+		// 配置发布会作废核心读轮次；保留等待预算，在当前多数派下重新确认。
+		if a.readRequest != 0 && (a.node.read == nil || a.node.read.request != a.readRequest) {
+			a.cancelRead()
+		}
 		active := false
 		for _, wait := range a.reads {
 			active = active || a.readRequest != 0 && wait.round == a.readRequest

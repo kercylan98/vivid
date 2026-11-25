@@ -13,7 +13,7 @@ import (
 
 var ErrRaftRuntimeClosed = errors.New("raft runtime is closed")
 
-// RaftActorOptions 的 Routes 绑定全部固定成员的 NodeID 与通信引用，各成员使用独立 ActorSystem。
+// RaftActorOptions 的 Routes 绑定全部初始登记成员的 NodeID 与通信引用，各成员使用独立 ActorSystem。
 // Create 只用于首次显式创建；同一实例重启时恢复已有 WAL，不自动重建缺失文件。
 type RaftActorOptions struct {
 	Path                 string
@@ -95,7 +95,7 @@ type raftWriteDone struct {
 	write    *raftWrite
 }
 
-// RaftActor 在有界后台操作中串行驱动固定成员共识，所属邮箱负责准入与状态查询。
+// RaftActor 在有界后台操作中串行驱动已登记成员共识，所属邮箱负责准入与状态查询。
 // 串行应用已提交协调命令，不将 Leader 状态当作多数派租约；错误通过状态查询暴露。
 type RaftActor struct {
 	operations        *raftActorOperations // 仅由所属邮箱访问，与后台共识状态分开
@@ -255,13 +255,7 @@ func (a *RaftActor) start(ctx raftRuntimeContext) {
 	if provider, ok := ctx.System().(vivid.MetricsProvider); ok && provider.IsMetricsEnabled() {
 		storage = newRaftStorageMetrics(storage, provider.Metrics())
 	}
-	configuration, err := storage.ConfigurationIndex()
-	if err == nil && configuration != 0 {
-		err = ErrRaftConfigurationUnsupported
-	}
-	if err == nil {
-		a.node, err = newRaftNode(storage)
-	}
+	a.node, err = newRaftNode(storage)
 	if err == nil {
 		a.transfer, err = NewRaftSnapshotTransfer(a.node, a.opts.SnapshotBudget)
 	}
@@ -300,7 +294,7 @@ func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 		return
 	}
 	if a.node.role != RaftLeader {
-		if a.node.config.voter(a.node.config.NodeID) && !now.Before(a.electionDeadline) {
+		if a.node.quorum().voter(a.node.config.NodeID) && !now.Before(a.electionDeadline) {
 			out, err := a.node.Campaign()
 			if err != nil {
 				a.fail(err)
@@ -353,7 +347,7 @@ func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) 
 		if packet.Type == SnapshotChunkAck {
 			from = packet.ID.To
 		}
-		if !a.sender(ctx, from) || !a.node.fixedSnapshotPacket(packet) {
+		if !a.sender(ctx, from) {
 			return
 		}
 		frame, out, err := a.transfer.Step(packet, now)
@@ -366,7 +360,7 @@ func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) 
 		}
 	} else {
 		message, err := DecodeRaftPacket(data)
-		if err != nil || !a.sender(ctx, message.From) || !a.node.fixedRaftMessage(message) || !a.node.validMessage(message) {
+		if err != nil || !a.sender(ctx, message.From) || !a.node.validMessage(message) {
 			return
 		}
 		out, err := a.node.Step(message)

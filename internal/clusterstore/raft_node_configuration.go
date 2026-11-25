@@ -42,7 +42,7 @@ func configurationMember(initial RaftConfig, progress *raftConfigurationProgress
 }
 
 // supportsConfiguration 保留初始通信身份边界，只允许已登记成员之间的角色变更与移除。
-// 新成员接入、跨启动配置的通信及公共驱动应用另行接通。
+// 新成员接入及跨启动配置的通信另行接通。
 func (n *RaftNode) supportsConfiguration(voters, learners []uint64) bool {
 	for _, members := range [][]uint64{voters, learners} {
 		for _, id := range members {
@@ -203,27 +203,4 @@ func (n *RaftNode) appendConfiguration(kind RaftEntryType, data []byte) (uint64,
 	}
 	out, err := n.broadcast()
 	return index, out, err
-}
-
-// fixedRaftMessage 保留公共 Actor 驱动的阶段边界，不因核心支持配置日志而暗中开放变更。
-func (n *RaftNode) fixedRaftMessage(m RaftMessage) bool {
-	if (m.Type == RaftAppendRequest || m.Type == RaftVoteRequest || m.Type == RaftSnapshotRequest) && !n.config.voter(m.From) {
-		return false
-	}
-	if m.Type == RaftVoteRequest && !n.config.voter(n.config.NodeID) {
-		return false
-	}
-	for _, entry := range m.Entries {
-		if entry.Type != RaftEntryNormal {
-			return false
-		}
-	}
-	return m.Snapshot == nil || !isRaftConfigurationSnapshot(m.Snapshot.Data)
-}
-
-func (n *RaftNode) fixedSnapshotPacket(p SnapshotPacket) bool {
-	if !n.config.voter(p.ID.From) {
-		return false
-	}
-	return p.Type != SnapshotChunk || p.Offset != 0 || !isRaftConfigurationSnapshot(p.Data)
 }
