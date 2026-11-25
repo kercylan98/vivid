@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -41,16 +40,16 @@ func (s *System) initializeVirtualCluster() error {
 		return vivid.ErrorIllegalArgument.With(err)
 	}
 	routes := make(map[uint64]vivid.ActorRef, len(cluster.CoordinationMembers))
-	voters := make([]uint64, 0, len(cluster.CoordinationMembers))
 	for id, member := range cluster.CoordinationMembers {
 		ref, err := NewRef(member, "/"+coordinationActorName)
 		if err != nil {
 			return vivid.ErrorIllegalArgument.With(err)
 		}
-		routes[id], voters = ref, append(voters, id)
+		routes[id] = ref
 	}
-	slices.Sort(voters)
-	client, err := newVirtualOwnershipClient(s, clusterstore.RaftConfig{GroupID: cluster.Name, NodeID: voters[0], Voters: voters}, routes, owner)
+	config := coordinationInitialConfig(cluster, 0)
+	config.NodeID = config.Voters[0]
+	client, err := newVirtualOwnershipClient(s, config, routes, owner)
 	if err != nil {
 		return err
 	}

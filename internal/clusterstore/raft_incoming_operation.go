@@ -103,7 +103,10 @@ func (a *RaftActor) duringPersistence(ctx vivid.ActorContext, message vivid.Mess
 	}
 	switch m := message.(type) {
 	case RaftRuntimeConfigurationRequest:
-		a.configuration(ctx)
+		a.configuration(ctx, false)
+		return true
+	case CoordinationConfigurationRequest:
+		a.configuration(ctx, true)
 		return true
 	case RaftRuntimeLocalGet:
 		a.localGet(ctx, m)

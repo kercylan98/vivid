@@ -105,6 +105,14 @@ type ActorSystem interface {
 	// Leader 仅为本地观察，不保证当前仍有多数派；启动成功也不等于选主完成。
 	// 业务收尾中仍可查询，协调节点停止后返回错误；未启用时返回 ErrorCoordinationNotEnabled。
 	CoordinationStatus(timeout ...time.Duration) Future[CoordinationStatus]
+
+	// CoordinationConfiguration 查询本地托管节点的稳定配置与联合目标，等待规则沿用 Ask。
+	CoordinationConfiguration(timeout ...time.Duration) Future[CoordinationConfiguration]
+
+	// ChangeCoordinationConfiguration 在本地托管 Leader 上提交一次完整目标，不自动转发或重试。
+	// 成功等待稳定并应用；变更预算由 change.Timeout 控制，不套用默认 Ask 超时。
+	// 结果未知时先查询实际配置，不能盲目重发；Close 只结束当前等待。
+	ChangeCoordinationConfiguration(change CoordinationConfigurationChange) Future[CoordinationConfigurationResult]
 }
 
 // PrimaryActorSystem 定义了“主”ActorSystem 的扩展接口，代表系统的具体实现，提供创建子 Actor 的能力。

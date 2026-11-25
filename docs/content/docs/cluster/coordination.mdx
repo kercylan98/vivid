@@ -1,9 +1,9 @@
 ---
 title: 协调节点
-description: 在统一集群配置中托管固定投票成员，管理存储创建、恢复与停止
+description: 在统一集群中托管协调节点，声明初始角色、查询与变更成员配置
 ---
 
-集群通过固定投票成员保存框架协调元数据。成员发现、协调存储与虚拟 Actor 共用集群名称和配置入口；投票成员须显式指定，不能根据发现的业务节点自动增删。
+集群通过显式登记的协调成员保存框架元数据。成员发现、协调存储与虚拟 Actor 共用集群名称和配置入口；成员发现不会自动授予投票资格。
 
 ## 配置
 
@@ -18,6 +18,7 @@ system := bootstrap.NewActorSystem(
             2: "127.0.0.1:9102",
             3: "127.0.0.1:9103",
         }),
+        vivid.WithActorSystemClusterCoordinationLearners(3),
         vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{
             NodeID: 1,
             Path: "node-1.wal",
@@ -27,11 +28,11 @@ system := bootstrap.NewActorSystem(
 )
 ```
 
-示例使用根包 `vivid` 和 `pkg/bootstrap`。各节点配置相同集群名称和 `CoordinationMembers`；只有参与投票的节点配置 `WithActorSystemClusterCoordination`，分别使用自己的稳定 NodeID、广告地址和 WAL。业务节点与发送节点可以不参与投票。未显式配置 Seeds 时，非本机的协调成员地址也作为默认发现入口，无须重复填写地址。
+示例使用根包 `vivid` 和 `pkg/bootstrap`。各节点配置相同名称、成员地址表和初始 Learner 列表。未列为 Learner 的登记成员初始参与投票，至少保留一个 voter；Learner 复制数据但不参与竞选或计票。每个托管协调副本的节点都配置 `WithActorSystemClusterCoordination`，使用自己的稳定 NodeID、广告地址和 WAL。业务节点可以只使用成员配置，不托管协调副本。未显式配置 Seeds 时，非本机的协调成员地址也作为默认发现入口。
 
 多节点初始部署或全部重启时，保留一个可用的 Bootstrap 入口，其余节点加入它；Bootstrap 只控制成员发现，不授予协调 Leader 或投票资格。
 
-NodeID 是跨重启保持的稳定编号，不是每次启动生成的实例 ID。本成员地址须与 Remoting 广告地址一致，不能使用通配地址。WAL 父目录须存在；创建不覆盖已有文件，恢复不自动创建缺失文件。恢复须匹配集群名称、节点编号、初始登记成员与配置版本；所有协调节点须使用相同协议版本，WAL 格式须与运行程序一致，框架不自动转换不匹配的格式。当前没有公开的成员变更管理 API，不能通过改启动配置扩缩容。节点使用原始登记配置恢复，实际投票角色以已持久化的配置为准。
+NodeID 跨重启保持稳定，不是启动实例 ID。本成员地址须与 Remoting 广告地址一致，不能使用通配地址。WAL 父目录须存在；创建不覆盖已有文件，恢复不补建缺失文件。恢复使用相同名称、编号、初始成员和初始角色声明，实际角色来自持久化配置；不能通过改启动表扩缩容。所有节点须使用相同协议版本，框架不自动转换不匹配的 WAL 格式。当前支持已登记成员的角色变更与移除，尚不支持未知节点加入或丢失 WAL 后直接复用编号。
 
 心跳周期默认 100ms，竞选等待默认 1–2s；通过 `HeartbeatInterval`、`ElectionMin`、`ElectionMax` 调整。最短竞选等待须至少为心跳周期三倍，最大值须大于最小值；跨机房应按实际延迟与抖动设置，较长等待会延迟故障后的选主。
 
@@ -67,7 +68,36 @@ if err != nil {
 fmt.Println(status.ClusterName, status.NodeID, status.Role, status.Leader, status.ConfigurationVersion)
 ```
 
-角色为 `CoordinationFollower`、`CoordinationCandidate` 或 `CoordinationLeader`，Leader 为 0 表示未知。`ConfigurationVersion` 是本地持久化的投票配置版本，初始为 1，无须手动设置。这是本地观察，不能作为实时健康、业务就绪或多数派授权。未托管时返回 `ErrorCoordinationNotEnabled`，初始化或运行失败返回 `ErrorCoordinationUnavailable`；底层原因可通过 `errors.Is` 检查，等待规则沿用 Ask。
+角色为 `CoordinationFollower`、`CoordinationCandidate` 或 `CoordinationLeader`，Leader 为 0 表示未知。`Learner` 表示当前不参与投票，`Removed` 表示已移除，`Joint` 表示变更仍在联合阶段。`ConfigurationVersion` 是本地稳定配置版本，初始为 1。这些都是本地观察，不能作为实时健康、业务就绪或多数派授权。未托管时返回 `ErrorCoordinationNotEnabled`，初始化或运行失败返回 `ErrorCoordinationUnavailable`；错误可通过 `errors.Is` 检查，等待规则沿用 Ask。
+
+## 查询与变更成员
+
+`CoordinationConfiguration` 返回本地稳定配置 `Stable`、尚未稳定的目标 `Pending` 和应用位置；切片为独立副本，等待规则沿用 Ask。成功变更只说明执行节点已稳定并应用，其他副本可能仍在追赶。
+
+在本地托管 Leader 的系统上提交完整目标：
+
+```go
+configuration, err := system.CoordinationConfiguration(time.Second).Result()
+if err != nil {
+    return err
+}
+result, err := system.ChangeCoordinationConfiguration(vivid.CoordinationConfigurationChange{
+    ExpectedVersion: configuration.Stable.Version,
+    Voters:          []uint64{1, 3},
+    Learners:        []uint64{2},
+    Timeout:         5 * time.Second,
+}).Result()
+if err != nil {
+    return err
+}
+fmt.Println(result.Version)
+```
+
+所有目标编号须已登记，省略的成员将移除。新 voter 必须是当前 Learner，且已由本任 Leader 确认追平；接口不等待尚未追平的晋升，也不自动转发或重试。驱动自动完成两阶段，无须调用方编排。
+
+`Timeout` 默认 5 秒，负值无效，包含内部排队，不套用系统默认 Ask 超时。排队中尚未开始就超时会明确拒绝；开始后超时、失权或存储失败可能返回 `ErrorCoordinationOutcomeUnknown`。用 `errors.As` 读取 `*vivid.CoordinationChangeError` 可取得提案位置，随后查询实际配置核对目标，不能盲目重发。关闭 Future 或停止等待不撤销已投递请求，未取得提案位置也不能证明请求未开始。
+
+明确拒绝分别返回 `ErrorCoordinationNotLeader`、`ErrorCoordinationConflict`、`ErrorCoordinationChangeInProgress`、`ErrorCoordinationLearnerNotReady`、`ErrorCoordinationMemberNotRegistered` 或 `ErrorCoordinationOverloaded`；超时原因可用 `ErrorCoordinationTimeout` 判断。Leader 状态查询与请求之间仍可能换届，应以实际调用结果为准。
 
 `Stop()` 先停止业务，再依次停止成员发现、协调节点、Remoting 和指标组件；业务收尾仍可查询协调状态。协调节点拒绝尚未开始的排队请求，并等待在途操作结束后释放 WAL。等待超时后后台继续关闭，不提前释放存储和通信链路；阻塞业务需自行结束。
 

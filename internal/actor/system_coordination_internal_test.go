@@ -20,6 +20,7 @@ type coordinationTestConfig struct {
 	GroupID                                     string
 	NodeID                                      uint64
 	Members                                     map[uint64]string
+	Learners                                    []uint64
 	Path                                        string
 	Create                                      bool
 	HeartbeatInterval, ElectionMin, ElectionMax time.Duration
@@ -28,6 +29,7 @@ type coordinationTestConfig struct {
 func testCoordinationOption(o coordinationTestConfig) vivid.ActorSystemOption {
 	return vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterName(o.GroupID),
 		vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(5*time.Millisecond), vivid.WithActorSystemClusterGracefulShutdownTimeout(300*time.Millisecond), vivid.WithActorSystemClusterCoordinationMembers(o.Members),
+		vivid.WithActorSystemClusterCoordinationLearners(o.Learners...),
 		vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: o.NodeID, Path: o.Path, Create: o.Create,
 			HeartbeatInterval: o.HeartbeatInterval, ElectionMin: o.ElectionMin, ElectionMax: o.ElectionMax}))
 }

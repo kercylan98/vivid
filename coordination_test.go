@@ -33,3 +33,44 @@ func TestCoordinationOptions_ValidateAndSnapshot(t *testing.T) {
 	first.Coordination.NodeID = 2
 	require.ErrorIs(t, first.Validate(), vivid.ErrorIllegalArgument)
 }
+
+func TestCoordinationLearners_ValidateAndSnapshot(t *testing.T) {
+	ids := []uint64{3}
+	option := vivid.WithActorSystemClusterCoordinationLearners(ids...)
+	ids[0] = 1
+	build := func() *vivid.ActorSystemClusterOptions {
+		return vivid.NewActorSystemClusterOptions(vivid.WithActorSystemClusterName("roles"),
+			vivid.WithActorSystemClusterCoordinationMembers(map[uint64]string{1: "127.0.0.1:9001", 2: "127.0.0.1:9002", 3: "127.0.0.1:9003"}), option)
+	}
+	first, second := build(), build()
+	require.NoError(t, first.Validate())
+	require.Equal(t, []uint64{3}, first.CoordinationLearners)
+	first.CoordinationLearners[0] = 2
+	require.Equal(t, []uint64{3}, second.CoordinationLearners)
+	for _, invalid := range [][]uint64{{0}, {4}, {3, 3}, {1, 2, 3}} {
+		o := build()
+		o.CoordinationLearners = invalid
+		require.ErrorIs(t, o.Validate(), vivid.ErrorIllegalArgument)
+	}
+	withoutMembers := vivid.NewActorSystemClusterOptions(vivid.WithActorSystemClusterName("roles"), option)
+	require.ErrorIs(t, withoutMembers.Validate(), vivid.ErrorIllegalArgument)
+}
+
+func TestCoordinationChange_Validate(t *testing.T) {
+	valid := vivid.CoordinationConfigurationChange{ExpectedVersion: 1, Voters: []uint64{2, 1}, Learners: []uint64{3}}
+	require.NoError(t, valid.Validate())
+	require.Equal(t, []uint64{2, 1}, valid.Voters)
+	for _, change := range []func(*vivid.CoordinationConfigurationChange){
+		func(c *vivid.CoordinationConfigurationChange) { c.ExpectedVersion = 0 },
+		func(c *vivid.CoordinationConfigurationChange) { c.Timeout = -1 },
+		func(c *vivid.CoordinationConfigurationChange) { c.Voters = nil },
+		func(c *vivid.CoordinationConfigurationChange) { c.Voters = []uint64{0} },
+		func(c *vivid.CoordinationConfigurationChange) { c.Voters = []uint64{1, 1} },
+		func(c *vivid.CoordinationConfigurationChange) { c.Learners = []uint64{1} },
+		func(c *vivid.CoordinationConfigurationChange) { c.Learners = make([]uint64, 256) },
+	} {
+		copy := valid
+		change(&copy)
+		require.ErrorIs(t, copy.Validate(), vivid.ErrorIllegalArgument)
+	}
+}

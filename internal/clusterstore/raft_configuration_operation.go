@@ -20,7 +20,15 @@ type RaftRuntimeChangeConfiguration struct {
 	ExpectedVersion  uint64
 	Voters, Learners []uint64
 	Timeout          time.Duration
+	public           bool
 }
+
+// NewCoordinationChangeRequest 冻结公共调用参数，沿用同一串行管理流程。
+func NewCoordinationChangeRequest(change vivid.CoordinationConfigurationChange) RaftRuntimeChangeConfiguration {
+	return RaftRuntimeChangeConfiguration{ExpectedVersion: change.ExpectedVersion, Voters: slices.Clone(change.Voters), Learners: slices.Clone(change.Learners), Timeout: change.Timeout, public: true}
+}
+
+type CoordinationConfigurationRequest struct{}
 
 // RaftRuntimeConfigurationResult 成功表示目标版本已经稳定并应用，不表示持续多数派可用。
 // Index/Term 标识本次联合提案；ErrRaftOutcomeUnknown 要求查询实际配置，不能盲目重试。
@@ -40,7 +48,7 @@ type RaftRuntimeConfiguration struct {
 	Err     error
 }
 
-func (a *RaftActor) configuration(ctx raftRuntimeContext) {
+func (a *RaftActor) configuration(ctx raftRuntimeContext, public bool) {
 	result := RaftRuntimeConfiguration{Applied: a.applied, Err: a.available()}
 	if result.Err == nil {
 		result.Stable = a.node.config
@@ -55,7 +63,20 @@ func (a *RaftActor) configuration(ctx raftRuntimeContext) {
 		}
 		result.Stable.Voters, result.Stable.Learners = slices.Clone(result.Stable.Voters), slices.Clone(result.Stable.Learners)
 	}
-	ctx.Reply(result)
+	if !public {
+		ctx.Reply(result)
+		return
+	}
+	if result.Err != nil {
+		ctx.Reply(vivid.ErrorCoordinationUnavailable.With(result.Err))
+		return
+	}
+	response := vivid.CoordinationConfiguration{ClusterName: result.Stable.GroupID, NodeID: result.Stable.NodeID, Applied: result.Applied,
+		Stable: vivid.CoordinationMembers{Version: result.Stable.Version, Voters: result.Stable.Voters, Learners: result.Stable.Learners}}
+	if result.Pending != nil {
+		response.Pending = &vivid.CoordinationMembers{Version: result.Pending.Version, Voters: result.Pending.Voters, Learners: result.Pending.Learners}
+	}
+	ctx.Reply(response)
 }
 
 type raftConfigurationWait struct {
@@ -63,6 +84,7 @@ type raftConfigurationWait struct {
 	target   [sha256.Size]byte
 	result   RaftRuntimeConfigurationResult
 	deadline time.Time
+	public   bool
 }
 
 // raftConfigurationAdvance 只在串行队列内部生成，完成推进不依赖原请求的等待者。
@@ -145,7 +167,7 @@ func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool
 	}
 	if err != nil {
 		if requested {
-			operation.context.Reply(RaftRuntimeConfigurationResult{Err: err})
+			replyConfiguration(&operation.context, operation.request.sender, RaftRuntimeConfigurationResult{Err: err}, message.public)
 		}
 		a.checkFailure()
 		return true
@@ -154,7 +176,7 @@ func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool
 		record, _ := decodeRaftConfigurationChange(data) // 已由配置准备校验，等待记录只保存规范目标的指纹。
 		target := a.node.config
 		target.Version, target.Voters, target.Learners = record.Version, record.Voters, record.Learners
-		a.configurationWait = &raftConfigurationWait{sender: operation.request.sender, target: raftConfigurationIdentity(target),
+		a.configurationWait = &raftConfigurationWait{sender: operation.request.sender, target: raftConfigurationIdentity(target), public: message.public,
 			result: RaftRuntimeConfigurationResult{Version: record.Version, Index: operation.proposal.index, Term: operation.proposal.hard.Term}, deadline: operation.request.admitted.Add(configurationWaitTimeout(message.Timeout))}
 	}
 	return true
@@ -188,7 +210,7 @@ func (a *RaftActor) checkConfigurationWait(ctx raftRuntimeContext) {
 		// 完成记录可能同时移除本地 Leader，先确认已稳定的目标，再判断失权。
 		if progress != nil && progress.jointIndex == 0 && progress.stable.Version == wait.result.Version && raftConfigurationIdentity(progress.stable) == wait.target && a.applied == a.node.hard.Commit {
 			a.configurationWait = nil
-			ctx.Tell(wait.sender, wait.result)
+			replyConfiguration(ctx, wait.sender, wait.result, wait.public)
 			return
 		}
 		if a.node.role != RaftLeader || a.node.hard.Term != wait.result.Term {
@@ -208,5 +230,49 @@ func (a *RaftActor) endConfigurationWait(ctx raftRuntimeContext, err error) {
 	a.configurationWait = nil
 	result := wait.result
 	result.Err = errors.Join(ErrRaftOutcomeUnknown, err)
-	ctx.Tell(wait.sender, result)
+	replyConfiguration(ctx, wait.sender, result, wait.public)
+}
+
+func replyConfiguration(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeConfigurationResult, public bool) {
+	if !public {
+		ctx.Tell(sender, result)
+		return
+	}
+	if result.Err == nil {
+		ctx.Tell(sender, vivid.CoordinationConfigurationResult{Version: result.Version, Index: result.Index, Term: result.Term})
+		return
+	}
+	err := coordinationConfigurationError(result.Err)
+	if errors.Is(result.Err, ErrRaftOutcomeUnknown) {
+		err = &vivid.CoordinationChangeError{Version: result.Version, Index: result.Index, Term: result.Term, Err: err}
+	}
+	ctx.Tell(sender, err)
+}
+
+func coordinationConfigurationError(err error) error {
+	var mapped error
+	switch {
+	case errors.Is(err, ErrRaftNotLeader):
+		mapped = vivid.ErrorCoordinationNotLeader.With(err)
+	case errors.Is(err, ErrRaftConfigurationConflict):
+		mapped = vivid.ErrorCoordinationConflict.With(err)
+	case errors.Is(err, ErrRaftConfigurationInProgress):
+		mapped = vivid.ErrorCoordinationChangeInProgress.With(err)
+	case errors.Is(err, ErrRaftLearnerNotReady):
+		mapped = vivid.ErrorCoordinationLearnerNotReady.With(err)
+	case errors.Is(err, ErrRaftConfigurationUnsupported):
+		mapped = vivid.ErrorCoordinationMemberNotRegistered.With(err)
+	case errors.Is(err, ErrRaftConfigurationTimeout):
+		mapped = vivid.ErrorCoordinationTimeout.With(err)
+	case errors.Is(err, ErrInvalidRaftConfigurationRequest), errors.Is(err, ErrInvalidRaftConfigurationChange), errors.Is(err, ErrInvalidRaftConfig):
+		mapped = vivid.ErrorIllegalArgument.With(err)
+	case errors.Is(err, ErrRaftOperationCapacity), errors.Is(err, ErrRaftCapacity), errors.Is(err, ErrJournalCapacity):
+		mapped = vivid.ErrorCoordinationOverloaded.With(err)
+	default:
+		mapped = vivid.ErrorCoordinationUnavailable.With(err)
+	}
+	if errors.Is(err, ErrRaftOutcomeUnknown) {
+		return vivid.ErrorCoordinationOutcomeUnknown.With(mapped)
+	}
+	return mapped
 }

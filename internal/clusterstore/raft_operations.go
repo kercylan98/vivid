@@ -150,7 +150,7 @@ func (a *RaftActor) operationMessage(ctx vivid.ActorContext, value vivid.Message
 		} else if status.Err != nil {
 			ctx.Reply(vivid.ErrorCoordinationUnavailable.With(status.Err))
 		} else {
-			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied, ConfigurationVersion: status.ConfigurationVersion})
+			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied, ConfigurationVersion: status.ConfigurationVersion, Learner: status.Learner, Joint: status.Joint, Removed: status.Removed})
 		}
 	default:
 		if a.duringPersistence(ctx, message) {
@@ -233,7 +233,7 @@ func (a *RaftActor) enqueueOperation(ctx vivid.ActorContext, message vivid.Messa
 
 func raftReadOnlyOperation(message vivid.Message) bool {
 	switch m := message.(type) {
-	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest:
+	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest:
 		return true
 	case *RaftControlRequest:
 		return m != nil && (m.Operation == RaftControlLocate || m.Operation == RaftControlGet)
@@ -264,7 +264,7 @@ func raftOperationSize(message vivid.Message) (uint64, bool) {
 			return uint64(len(m.Ref.String())), true
 		}
 		return 0, true
-	case RaftRuntimeCompact, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest:
+	case RaftRuntimeCompact, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest:
 		return 0, true
 	}
 	return 0, false
@@ -465,8 +465,10 @@ func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Messag
 	switch m := message.(type) {
 	case RaftRuntimeConfigurationRequest:
 		ctx.Reply(RaftRuntimeConfiguration{Err: err})
+	case CoordinationConfigurationRequest:
+		ctx.Reply(vivid.ErrorCoordinationUnavailable.With(err))
 	case RaftRuntimeChangeConfiguration:
-		ctx.Reply(RaftRuntimeConfigurationResult{Err: err})
+		replyConfiguration(ctx, ctx.Sender(), RaftRuntimeConfigurationResult{Err: err}, m.public)
 	case RaftRuntimeExecute:
 		if errors.Is(err, ErrRaftOperationCapacity) {
 			err = ErrRaftExecutionCapacity

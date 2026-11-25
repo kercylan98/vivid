@@ -34,18 +34,16 @@ func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 		}
 		o := s.options.ClusterOptions.Coordination
 		routes := make(map[uint64]vivid.ActorRef, len(s.options.ClusterOptions.CoordinationMembers))
-		voters := make([]uint64, 0, len(s.options.ClusterOptions.CoordinationMembers))
 		for id, address := range s.options.ClusterOptions.CoordinationMembers {
 			ref, err := NewRef(address, "/"+coordinationActorName)
 			if err != nil {
 				return vivid.ErrorIllegalArgument.With(err)
 			}
 			routes[id] = ref
-			voters = append(voters, id)
 		}
-		slices.Sort(voters)
+		config := coordinationInitialConfig(s.options.ClusterOptions, o.NodeID)
 		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{
-			Path: o.Path, Config: clusterstore.RaftConfig{GroupID: s.options.ClusterOptions.Name, NodeID: o.NodeID, Voters: voters},
+			Path: o.Path, Config: config,
 			Create: o.Create, Routes: routes, HeartbeatInterval: o.HeartbeatInterval, ElectionMin: o.ElectionMin, ElectionMax: o.ElectionMax,
 		})
 		if err != nil {
@@ -65,22 +63,63 @@ func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 }
 
 func (s *System) CoordinationStatus(timeout ...time.Duration) vivid.Future[vivid.CoordinationStatus] {
+	ref, err := s.coordinationTarget()
+	if err != nil {
+		return future.NewFutureFail[vivid.CoordinationStatus](err)
+	}
+	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationStatus](s.Ask(ref, clusterstore.CoordinationStatusRequest{}, timeout...))
+}
+
+func (s *System) coordinationTarget() (vivid.ActorRef, error) {
 	s.statusLock.Lock()
 	if s.status == ready {
 		s.statusLock.Unlock()
-		return future.NewFutureFail[vivid.CoordinationStatus](vivid.ErrorActorSystemNotStarted)
+		return nil, vivid.ErrorActorSystemNotStarted
 	}
 	if s.status == stop {
 		s.statusLock.Unlock()
-		return future.NewFutureFail[vivid.CoordinationStatus](vivid.ErrorActorSystemStopped)
+		return nil, vivid.ErrorActorSystemStopped
 	}
 	ref, enabled := s.coordinationRef, s.options.ClusterOptions != nil && s.options.ClusterOptions.Coordination != nil
 	s.statusLock.Unlock()
 	if !enabled {
-		return future.NewFutureFail[vivid.CoordinationStatus](vivid.ErrorCoordinationNotEnabled)
+		return nil, vivid.ErrorCoordinationNotEnabled
 	}
 	if ref == nil {
-		return future.NewFutureFail[vivid.CoordinationStatus](vivid.ErrorCoordinationUnavailable)
+		return nil, vivid.ErrorCoordinationUnavailable
 	}
-	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationStatus](s.Ask(ref, clusterstore.CoordinationStatusRequest{}, timeout...))
+	return ref, nil
+}
+
+func (s *System) CoordinationConfiguration(timeout ...time.Duration) vivid.Future[vivid.CoordinationConfiguration] {
+	ref, err := s.coordinationTarget()
+	if err != nil {
+		return future.NewFutureFail[vivid.CoordinationConfiguration](err)
+	}
+	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationConfiguration](s.Ask(ref, clusterstore.CoordinationConfigurationRequest{}, timeout...))
+}
+
+func (s *System) ChangeCoordinationConfiguration(change vivid.CoordinationConfigurationChange) vivid.Future[vivid.CoordinationConfigurationResult] {
+	ref, err := s.coordinationTarget()
+	if err == nil {
+		err = change.Validate()
+	}
+	if err != nil {
+		return future.NewFutureFail[vivid.CoordinationConfigurationResult](err)
+	}
+	request := clusterstore.NewCoordinationChangeRequest(change)
+	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationConfigurationResult](s.Ask(ref, request, 0))
+}
+
+// coordinationInitialConfig 为托管与虚拟客户端构造相同启动身份，不从发现视图推导投票权。
+func coordinationInitialConfig(options *vivid.ActorSystemClusterOptions, id uint64) clusterstore.RaftConfig {
+	config := clusterstore.RaftConfig{GroupID: options.Name, NodeID: id, Voters: make([]uint64, 0, len(options.CoordinationMembers)), Learners: slices.Clone(options.CoordinationLearners)}
+	slices.Sort(config.Learners)
+	for member := range options.CoordinationMembers {
+		if _, learner := slices.BinarySearch(config.Learners, member); !learner {
+			config.Voters = append(config.Voters, member)
+		}
+	}
+	slices.Sort(config.Voters)
+	return config
 }

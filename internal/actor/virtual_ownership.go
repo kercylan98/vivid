@@ -15,7 +15,7 @@ type virtualOwnershipBackend interface {
 	release(context.Context, clusterstore.VirtualOwnership) error
 }
 
-// virtualOwnershipClient 通过固定成员联络共识入口，不将 Leader 线索当作归属授权。
+// virtualOwnershipClient 通过已登记成员联络共识入口，不将 Leader 线索当作归属授权。
 type virtualOwnershipClient struct {
 	control *raftControlClient
 	owner   clusterstore.VirtualOwner

@@ -177,7 +177,9 @@ func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitte
 	}()
 	switch message := value.(type) {
 	case RaftRuntimeConfigurationRequest:
-		a.configuration(ctx)
+		a.configuration(ctx, false)
+	case CoordinationConfigurationRequest:
+		a.configuration(ctx, true)
 	case RaftRuntimeExecute:
 		a.execute(ctx, message, admitted)
 	case *RaftControlRequest:

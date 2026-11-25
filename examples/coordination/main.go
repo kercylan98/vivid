@@ -35,5 +35,10 @@ func run() (err error) {
 		return err
 	}
 	fmt.Printf("cluster=%s node=%d term=%d leader=%d applied=%d\n", status.ClusterName, status.NodeID, status.Term, status.Leader, status.Applied)
+	configuration, err := system.CoordinationConfiguration(time.Second).Result()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("version=%d voters=%v learners=%v\n", configuration.Stable.Version, configuration.Stable.Voters, configuration.Stable.Learners)
 	return nil
 }

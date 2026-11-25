@@ -1,6 +1,7 @@
 package vivid
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/kercylan98/vivid/internal/utils"
@@ -51,7 +52,7 @@ func (o *ClusterCoordinationOptions) Validate() error {
 
 func validateCoordinationMembers(members map[uint64]string) error {
 	if len(members) == 0 || len(members) > 256 {
-		return ErrorIllegalArgument.WithMessage("cluster coordination requires 1 to 256 fixed members")
+		return ErrorIllegalArgument.WithMessage("cluster coordination requires 1 to 256 registered members")
 	}
 	addresses := make(map[string]bool, len(members))
 	for id, address := range members {
@@ -89,4 +90,66 @@ type CoordinationStatus struct {
 	Commit               uint64 // 本地提交位置
 	Applied              uint64 // 本地状态机应用位置
 	ConfigurationVersion uint64 // 本地持久化的投票配置版本，不表示当前具有多数派
+	Learner              bool   // 当前成员不参与本地竞选或计票
+	Joint                bool   // 正在联合阶段，提交仍需新旧两组多数派
+	Removed              bool   // 已从当前配置移除
 }
+
+// CoordinationMembers 是一个配置版本的成员角色副本，编号仍使用集群登记的地址表。
+type CoordinationMembers struct {
+	Version          uint64
+	Voters, Learners []uint64
+}
+
+// CoordinationConfiguration 是托管节点的本地观察；Pending 为尚未稳定完成的目标。
+// 返回切片互不别名，不提供线性一致读、多数派授权或持续健康保证。
+type CoordinationConfiguration struct {
+	ClusterName string
+	NodeID      uint64
+	Stable      CoordinationMembers
+	Pending     *CoordinationMembers
+	Applied     uint64
+}
+
+// CoordinationConfigurationChange 提交完整目标，成员编号必须已经登记。
+// ExpectedVersion 比较当前稳定版本；Timeout 默认 5 秒，负值无效，预算包含内部排队。
+type CoordinationConfigurationChange struct {
+	ExpectedVersion  uint64
+	Voters, Learners []uint64
+	Timeout          time.Duration
+}
+
+func (c CoordinationConfigurationChange) Validate() error {
+	if c.ExpectedVersion == 0 || c.Timeout < 0 || len(c.Voters) == 0 || len(c.Voters) > 256 || len(c.Learners) > 256-len(c.Voters) {
+		return ErrorIllegalArgument.WithMessage("coordination change requires a version, 1 to 256 total members and nonnegative timeout")
+	}
+	seen := make(map[uint64]bool, len(c.Voters)+len(c.Learners))
+	for _, members := range [][]uint64{c.Voters, c.Learners} {
+		for _, id := range members {
+			if id == 0 || seen[id] {
+				return ErrorIllegalArgument.WithMessage("coordination change requires distinct nonzero member IDs")
+			}
+			seen[id] = true
+		}
+	}
+	return nil
+}
+
+// CoordinationConfigurationResult 成功时表示目标版本已经稳定并应用。
+// Index/Term 标识本次联合提案，不提供后续业务操作的多数派授权。
+type CoordinationConfigurationResult struct {
+	Version, Index, Term uint64
+}
+
+// CoordinationChangeError 保留已经开始的提案位置，供结果未知后的诊断使用。
+// 没有收到该错误不代表请求未开始；Future.Close 和系统停止也不能撤销已投递请求。
+type CoordinationChangeError struct {
+	Version, Index, Term uint64
+	Err                  error
+}
+
+func (e *CoordinationChangeError) Error() string {
+	return fmt.Sprintf("coordination configuration %d at %d/%d: %v", e.Version, e.Index, e.Term, e.Err)
+}
+
+func (e *CoordinationChangeError) Unwrap() error { return e.Err }

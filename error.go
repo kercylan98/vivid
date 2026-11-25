@@ -93,8 +93,16 @@ var (
 
 // Coordination 相关错误。
 var (
-	ErrorCoordinationNotEnabled  = RegisterError(180000, "coordination is not enabled") // 未托管协调节点
-	ErrorCoordinationUnavailable = RegisterError(180001, "coordination is unavailable") // 协调节点尚未初始化或已失败
+	ErrorCoordinationNotEnabled          = RegisterError(180000, "coordination is not enabled")                      // 未托管协调节点
+	ErrorCoordinationUnavailable         = RegisterError(180001, "coordination is unavailable")                      // 协调节点尚未初始化或已失败
+	ErrorCoordinationNotLeader           = RegisterError(180002, "coordination node is not the leader")              // 管理请求未由当前 Leader 接纳
+	ErrorCoordinationConflict            = RegisterError(180003, "coordination configuration conflict")              // 预期版本不匹配
+	ErrorCoordinationChangeInProgress    = RegisterError(180004, "coordination configuration change is in progress") // 尚有未完成变更
+	ErrorCoordinationLearnerNotReady     = RegisterError(180005, "coordination learner is not caught up")            // 新 voter 尚未由本任 Leader 确认追平
+	ErrorCoordinationMemberNotRegistered = RegisterError(180006, "coordination member is not registered")            // 目标包含未知初始成员
+	ErrorCoordinationOutcomeUnknown      = RegisterError(180007, "coordination configuration outcome is unknown")    // 已开始的变更可能生效
+	ErrorCoordinationTimeout             = RegisterError(180008, "coordination configuration wait timed out")        // 管理等待超时
+	ErrorCoordinationOverloaded          = RegisterError(180009, "coordination operation capacity exceeded")         // 管理或存储容量不足
 )
 
 var (

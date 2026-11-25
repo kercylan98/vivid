@@ -35,6 +35,7 @@ func cloneClusterOptions(options *ActorSystemClusterOptions) *ActorSystemCluster
 	copy := *options
 	copy.Seeds = slices.Clone(options.Seeds)
 	copy.CoordinationMembers = maps.Clone(options.CoordinationMembers)
+	copy.CoordinationLearners = slices.Clone(options.CoordinationLearners)
 	copy.Coordination = cloneCoordinationOptions(options.Coordination)
 	copy.VirtualActors = cloneVirtualRoutingOptions(options.VirtualActors)
 	return &copy
@@ -53,8 +54,9 @@ type ActorSystemClusterOptions struct {
 	JoinTimeout             time.Duration               // 每个种子的初始加入总超时，包含有限重发，默认 3 秒
 	ProbeTimeout            time.Duration               // Gossip 直接往返的等待预算，默认 3 秒
 	ReachabilityTTL         time.Duration               // 可达性观察结果的有效期，默认 10 秒
-	CoordinationMembers     map[uint64]string           // 固定协调投票成员，编号跨重启稳定，不根据成员发现自动扩缩容
-	Coordination            *ClusterCoordinationOptions // 本节点托管协调存储；nil 不参与投票
+	CoordinationMembers     map[uint64]string           // 初始登记协调成员，编号跨重启稳定，不根据成员发现自动扩缩容
+	CoordinationLearners    []uint64                    // 初始不投票成员的编号，其余登记成员初始为 voter
+	Coordination            *ClusterCoordinationOptions // 本节点托管协调副本；nil 不托管
 	VirtualActors           *VirtualActorRoutingOptions // 启用虚拟 Actor 逻辑路由；nil 仅本地激活
 }
 
@@ -77,9 +79,19 @@ func (o *ActorSystemClusterOptions) Validate() error {
 			return ErrorIllegalArgument.WithMessage("invalid cluster seed address: " + seed)
 		}
 	}
-	if len(o.CoordinationMembers) > 0 || o.Coordination != nil || o.VirtualActors != nil {
+	if len(o.CoordinationMembers) > 0 || len(o.CoordinationLearners) > 0 || o.Coordination != nil || o.VirtualActors != nil {
 		if err := validateCoordinationMembers(o.CoordinationMembers); err != nil {
 			return err
+		}
+		learners := make(map[uint64]bool, len(o.CoordinationLearners))
+		for _, id := range o.CoordinationLearners {
+			if o.CoordinationMembers[id] == "" || learners[id] {
+				return ErrorIllegalArgument.WithMessage("coordination learners require distinct registered member IDs")
+			}
+			learners[id] = true
+		}
+		if len(learners) == len(o.CoordinationMembers) {
+			return ErrorIllegalArgument.WithMessage("coordination requires at least one initial voter")
 		}
 	}
 	if o.Coordination != nil {
@@ -169,11 +181,18 @@ func WithActorSystemClusterSeeds(seeds ...string) ActorSystemClusterOption {
 	}
 }
 
-// WithActorSystemClusterCoordinationMembers 配置本集群的固定投票成员，复制地址表。
+// WithActorSystemClusterCoordinationMembers 配置本集群的初始登记成员，复制地址表。
 // 业务节点与发送节点使用相同配置，不根据 Gossip 自动扩缩容。
 func WithActorSystemClusterCoordinationMembers(members map[uint64]string) ActorSystemClusterOption {
 	snapshot := maps.Clone(members)
 	return func(o *ActorSystemClusterOptions) { o.CoordinationMembers = maps.Clone(snapshot) }
+}
+
+// WithActorSystemClusterCoordinationLearners 声明初始不投票成员，编号须来自同一成员地址表。
+// 其余登记成员初始为 voter；恢复时仍使用原始声明，实际角色来自持久化配置。
+func WithActorSystemClusterCoordinationLearners(ids ...uint64) ActorSystemClusterOption {
+	snapshot := slices.Clone(ids)
+	return func(o *ActorSystemClusterOptions) { o.CoordinationLearners = slices.Clone(snapshot) }
 }
 
 func WithActorSystemClusterLaunchDelay(delay time.Duration) ActorSystemClusterOption {

@@ -12,7 +12,7 @@ import (
 	"github.com/kercylan98/vivid/internal/clusterstore"
 )
 
-// raftControlClient 只缓存固定成员的联系线索，不缓存归属地址或多数派授权。
+// raftControlClient 只缓存已登记成员的联系线索，不缓存归属地址或多数派授权。
 // 每次联络最多遍历一次成员；只有明确的提案前非 Leader 拒绝才允许另寻入口。
 type raftControlClient struct {
 	system  *System
@@ -25,10 +25,10 @@ type raftControlClient struct {
 
 func newRaftControlClient(system *System, config clusterstore.RaftConfig, routes map[uint64]vivid.ActorRef) (*raftControlClient, error) {
 	group, err := clusterstore.RaftControlGroup(config)
-	if err != nil || system == nil || len(routes) != len(config.Voters) {
+	if err != nil || system == nil || len(routes) != len(config.Voters)+len(config.Learners) {
 		return nil, vivid.ErrorIllegalArgument
 	}
-	client := &raftControlClient{system: system, group: group, routes: make(map[uint64]vivid.ActorRef, len(routes)), peers: slices.Clone(config.Voters), contact: 200 * time.Millisecond}
+	client := &raftControlClient{system: system, group: group, routes: make(map[uint64]vivid.ActorRef, len(routes)), peers: slices.Concat(config.Voters, config.Learners), contact: 200 * time.Millisecond}
 	slices.Sort(client.peers)
 	addresses := make(map[string]bool, len(routes))
 	for _, id := range client.peers {
