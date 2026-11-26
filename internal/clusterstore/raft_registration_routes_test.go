@@ -43,6 +43,7 @@ func configureRegistrationRoutes(t testing.TB, driver *RaftActor) *registrationR
 	local := &registrationRouteRef{address: "node-a:9101", path: "/raft"}
 	driver.opts.Routes = map[uint64]vivid.ActorRef{1: local}
 	driver.opts.Config.Registration = []RegisteredMember{{ID: 1, Address: local.address}}
+	driver.node.config.Registration = append([]RegisteredMember(nil), driver.opts.Config.Registration...)
 	command := memberRegistration(t, 0, driver.opts.Config.Registration...)
 	driver.registration = command.Value
 	return local
@@ -67,9 +68,11 @@ func TestRaftRegistrationRoutes_AtomicPublication(t *testing.T) {
 	driver.registration = initial
 	require.Zero(t, created)
 	require.Len(t, driver.opts.Routes, 1)
+	require.Empty(t, driver.node.bootstrap)
 	close(gate.resume)
 	waitStorageSave(t, driver.operations.active.done)
 	require.Zero(t, created, "Sync返回尚未交接，不能提前构造或发布引用")
+	require.Empty(t, driver.node.bootstrap)
 	operation := driver.operations.active
 	operation.context.system = captured.system
 	receiveOperation(t, driver, ctx)
@@ -80,6 +83,8 @@ func TestRaftRegistrationRoutes_AtomicPublication(t *testing.T) {
 	require.Equal(t, "[2001:db8::4]:9104", driver.opts.Routes[4].GetAddress())
 	require.Equal(t, "/raft", driver.opts.Routes[3].GetPath())
 	require.EqualValues(t, 2, driver.registrationRevision)
+	require.Equal(t, []uint64{3, 4}, driver.node.bootstrap)
+	require.NotNil(t, driver.node.peers[3])
 	driver.publishRegistration(captured)
 	require.Equal(t, 2, created, "普通应用与重复通知不重复构造同版本引用")
 	// 联络表拥有该编号仍不能授予成员资格，合法高任期包在观察任期之前拒绝。

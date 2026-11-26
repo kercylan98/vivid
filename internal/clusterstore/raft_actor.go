@@ -24,7 +24,7 @@ type RaftActorOptions struct {
 	HeartbeatInterval    time.Duration
 	ElectionMin          time.Duration
 	ElectionMax          time.Duration
-	MaxPendingBytes      uint64 // 本驱动持有的协议字节，不含 Codec、网络队列和恢复状态机分配
+	MaxPendingBytes      uint64 // 本驱动持有的协议字节，待接纳复制须留出一个最大包；不含 Codec、网络队列和恢复分配
 	MaxPendingExecutions int    // 本地等待提交及执行回执的请求数
 	MaxPendingReads      int    // 等待多数派确认及应用的读取请求数，0 使用 1024
 	SnapshotBudget       *SnapshotTransferBudget
@@ -90,6 +90,7 @@ type raftWrite struct {
 	size      uint64
 	keepalive bool
 	read      bool
+	bootstrap bool
 	snapshot  SnapshotTransferID
 	offset    uint64
 }
@@ -112,6 +113,7 @@ type RaftActor struct {
 	timer                vivid.ScheduledTask
 	pending              map[uint64]*raftWrite
 	pendingBytes         uint64
+	bootstrapBytes       uint64                // 待接纳写出共享总额度，并至少为原组保留一个最大复制包
 	readPending          map[uint64]*raftWrite // 与复制分别持有每成员一个写出，共用字节额度
 	reads                []raftReadWait
 	readRequest          uint64
@@ -276,7 +278,7 @@ func (a *RaftActor) start(ctx raftRuntimeContext) {
 		}
 		a.registration = command.Value
 	}
-	a.pending, a.pendingBytes = make(map[uint64]*raftWrite), 0
+	a.pending, a.pendingBytes, a.bootstrapBytes = make(map[uint64]*raftWrite), 0, 0
 	a.readPending = make(map[uint64]*raftWrite)
 	if _, ok := ctx.System().(raftTransportSystem); !ok {
 		a.fail(ErrInvalidRaftConfig)
@@ -365,7 +367,7 @@ func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 	if a.available() != nil {
 		return
 	}
-	for _, id := range a.node.members {
+	for _, id := range a.node.targets {
 		peer := a.node.peers[id]
 		if peer == nil || !peer.snapshot || a.pending[id] != nil {
 			continue
@@ -459,7 +461,7 @@ func (a *RaftActor) message(ctx raftRuntimeContext, message RaftMessage, keepali
 		a.fail(err)
 		return
 	}
-	if uint64(size) > a.opts.MaxPendingBytes-a.pendingBytes {
+	if !a.admitWrite(message.To, uint64(size)) {
 		return
 	}
 	data, err := EncodeRaftPacket(message)
@@ -471,7 +473,7 @@ func (a *RaftActor) message(ctx raftRuntimeContext, message RaftMessage, keepali
 }
 
 func (a *RaftActor) frame(ctx raftRuntimeContext, peer uint64, frame *SnapshotFrame) {
-	if a.available() != nil || a.pending[peer] != nil || uint64(len(frame.Bytes)) > a.opts.MaxPendingBytes-a.pendingBytes {
+	if a.available() != nil || a.pending[peer] != nil || !a.admitWrite(peer, uint64(len(frame.Bytes))) {
 		frame.Release()
 		return
 	}
@@ -491,6 +493,10 @@ func (a *RaftActor) send(ctx raftRuntimeContext, write *raftWrite, data []byte, 
 		a.pending[write.peer] = write
 	}
 	a.pendingBytes += write.size
+	write.bootstrap = a.node.bootstrapReplica(write.peer)
+	if write.bootstrap {
+		a.bootstrapBytes += write.size
+	}
 	system, self, lifetime := ctx.System().(raftTransportSystem), ctx.Ref(), a.lifetime
 	envelop := mailbox.NewEnvelop(false, self, a.opts.Routes[write.peer], &RaftWire{Data: data})
 	system.ResolveMailbox(a.opts.Routes[write.peer]).Enqueue(remoting.NewOwnedEnvelop(envelop, func(bool) {
@@ -511,6 +517,9 @@ func (a *RaftActor) written(ctx raftRuntimeContext, message raftWriteDone) {
 	}
 	delete(pending, message.write.peer)
 	a.pendingBytes -= message.write.size
+	if message.write.bootstrap {
+		a.bootstrapBytes -= message.write.size
+	}
 	if message.write.read {
 		return
 	}
@@ -561,7 +570,7 @@ func (a *RaftActor) route(message RaftRuntimeRoute) error {
 		return nil
 	}
 	if len(a.registration) != 0 {
-		// 当前仅有初始身份的通信引导，不能用本地维护消息绕过已持久化的地址锚点。
+		// 登记中的地址不可变，不能用本地维护消息绕过已持久化的地址锚点。
 		return ErrMemberRegistrationConflict
 	}
 	a.opts.Routes[message.ID] = message.Ref.Clone()
@@ -629,7 +638,7 @@ func (a *RaftActor) close() {
 	if a.storage != nil {
 		a.err = errors.Join(a.err, a.storage.Close())
 	}
-	a.node, a.storage, a.transfer, a.pending, a.pendingBytes = nil, nil, nil, nil, 0
+	a.node, a.storage, a.transfer, a.pending, a.pendingBytes, a.bootstrapBytes = nil, nil, nil, nil, 0, 0
 	a.readPending = nil
 	a.store = nil
 }

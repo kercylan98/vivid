@@ -29,6 +29,8 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 `BenchmarkRaftLearnerReplication` 测量单投票 Leader 与一个固定 Learner 完成 64 字节日志的保存和复制确认，包含两份本地 WAL 的 Sync；不包含 Actor、网络、状态机应用或动态加入。Learner 的确认不计入投票多数派。
 
+`BenchmarkRaftBootstrapReplication_WAL` 测量单投票 Leader 向一个待接纳副本复制 64 字节日志，包含两份 WAL 的 Sync 和复制确认。引导身份在计时前准备，不包含 Actor、网络、业务应用或正式成员接纳；待接纳副本的确认不参与多数派，结果不代表节点加入延迟。
+
 <BenchmarkResults group="coordination" />
 
 提交项包含两次本地 Sync，存储耗时受设备与运行环境影响。以上核心基准的周期压缩使用提交位置的空记录快照控制日志保留，不计时，也不验证业务状态恢复。[协调节点](/docs/cluster/coordination#持久化与超时)说明持久化、诊断与请求等待的使用边界。
@@ -86,6 +88,10 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 `BenchmarkRaftBootstrap_Prepare` 从已应用的 3 项或 256 项登记准备一个待接纳副本的内部引导身份，包含原组声明校验、登记解码和独立副本构造，不包含 WAL、网络、复制或正式成员接纳。当前尚未开放未知节点加入，此项不能代表完整加入耗时。
 
 <BenchmarkResults group="bootstrap" />
+
+`BenchmarkRaftBootstrapReplication_Prepare` 校验 3 项或 256 项已应用登记，并准备其中非初始成员的复制目标编号；不包含发布复制进度、路由构造、WAL 或网络。该操作只在登记变化及恢复时执行，不代表完整追赶或加入耗时。
+
+<BenchmarkResults group="bootstrap-targets" />
 
 ## 复制包编解码
 

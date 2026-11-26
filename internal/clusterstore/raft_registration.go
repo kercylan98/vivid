@@ -111,6 +111,12 @@ func (a *RaftActor) publishRegistration(ctx raftRuntimeContext) {
 		a.fail(err)
 		return
 	}
+	bootstrap, err := a.node.prepareBootstrapReplicas(a.store)
+	if err != nil {
+		a.fail(err)
+		return
+	}
+	a.node.publishBootstrapReplicas(bootstrap)
 	a.opts.Routes = routes
 	a.registrationRevision = record.Revision
 }

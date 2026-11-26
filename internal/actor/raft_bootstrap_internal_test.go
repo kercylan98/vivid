@@ -1,6 +1,8 @@
 package actor
 
 import (
+	"bytes"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,7 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRaftBootstrap_TCPReceiveAndRestart(t *testing.T) {
+func TestRaftBootstrap_TCPAutomaticReplicationAndRestart(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		t.Run(fmt.Sprint(compact), func(t *testing.T) { runRaftBootstrapTCP(t, compact) })
+	}
+}
+
+func runRaftBootstrapTCP(t *testing.T, compact bool) {
 	address, target := admissionSystemAddress(t), admissionSystemAddress(t)
 	o := coordinationTestOptions(filepath.Join(t.TempDir(), "source.wal"), address)
 	source := coordinationTestSystem(t, o)
@@ -44,6 +52,16 @@ func TestRaftBootstrap_TCPReceiveAndRestart(t *testing.T) {
 	}
 	config, err := store.PrepareRaftBootstrap(coordinationInitialConfig(source.options.ClusterOptions, 1), 4)
 	require.NoError(t, err)
+	if compact {
+		for index := range 5 {
+			result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: fmt.Sprint(index), Value: bytes.Repeat([]byte("v"), 1<<20)}}, time.Second).Result()
+			require.NoError(t, err)
+			require.NoError(t, result.(clusterstore.RaftRuntimeExecution).Err)
+		}
+		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeCompact{}, 3*time.Second).Result()
+		require.NoError(t, err)
+		require.NoError(t, result.(clusterstore.RaftRuntimeResult).Err)
+	}
 	path := filepath.Join(t.TempDir(), "joining.wal")
 	start := func(create bool) (*System, vivid.ActorRef) {
 		system := publicVirtualSystem(t, target)
@@ -66,27 +84,57 @@ func TestRaftBootstrap_TCPReceiveAndRestart(t *testing.T) {
 	require.True(t, status().Bootstrapping)
 	group, err := clusterstore.RaftControlGroup(config)
 	require.NoError(t, err)
-	packet := clusterstore.RaftMessage{Cluster: group, Type: clusterstore.RaftAppendRequest, From: 1, To: 4, Term: log.Entries[len(log.Entries)-1].Term, Request: 1, Commit: store.Index(), Entries: log.Entries}
-	data, err := clusterstore.EncodeRaftPacket(packet)
-	require.NoError(t, err)
-	// 使用源系统真实Remoting与协调引用发送完整复制包；源Leader尚不自动驱动该编号。
-	source.TellWithSender(source.coordinationRef, ref, &clusterstore.RaftWire{Data: data})
+	// Leader 从已提交登记自行发现目标；不由测试构造或手工发送复制包。
 	require.Eventually(t, func() bool { return status().RegistrationRevision == executed.Index }, 3*time.Second, 5*time.Millisecond)
+	if compact {
+		snapshot, err := source.CoordinationStatus(time.Second).Result()
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return status().BaseIndex >= snapshot.Applied }, 3*time.Second, 5*time.Millisecond)
+		result, err := system.Ask(ref, clusterstore.RaftRuntimeLocalGet{Key: "4"}, time.Second).Result()
+		require.NoError(t, err)
+		require.True(t, result.(clusterstore.RaftRuntimeRecord).Exists)
+		require.Equal(t, bytes.Repeat([]byte("v"), 1<<20), result.(clusterstore.RaftRuntimeRecord).Value)
+	}
 	current := status()
 	require.True(t, current.Bootstrapping)
 	require.False(t, current.Learner)
 	require.False(t, current.Removed)
 	require.Equal(t, clusterstore.RaftFollower, current.Role)
-	result, err = system.Ask(ref, clusterstore.RaftRuntimeCompact{}, time.Second).Result()
-	require.NoError(t, err)
-	require.NoError(t, result.(clusterstore.RaftRuntimeResult).Err)
+	if current.Applied > current.BaseIndex {
+		result, err = system.Ask(ref, clusterstore.RaftRuntimeCompact{}, time.Second).Result()
+		require.NoError(t, err)
+		require.NoError(t, result.(clusterstore.RaftRuntimeResult).Err)
+	}
 	require.NoError(t, system.Stop(3*time.Second))
 	system, ref = start(false)
 	require.Equal(t, executed.Index, status().RegistrationRevision)
 	require.True(t, status().Bootstrapping)
+	for round := range 2 {
+		if round == 1 {
+			require.NoError(t, source.Stop(3*time.Second))
+			o.Create = false
+			source = coordinationTestSystem(t, o)
+			require.NoError(t, source.Start())
+			waitCoordinationLeader(t, source)
+		}
+		key := fmt.Sprintf("after-restart-%d", round)
+		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: key, Value: []byte("value")}}, time.Second).Result()
+		require.NoError(t, err)
+		require.NoError(t, result.(clusterstore.RaftRuntimeExecution).Err)
+		require.Eventually(t, func() bool {
+			result, err := system.Ask(ref, clusterstore.RaftRuntimeLocalGet{Key: key}, time.Second).Result()
+			if err != nil {
+				return false
+			}
+			record := result.(clusterstore.RaftRuntimeRecord)
+			return record.Err == nil && record.Exists && bytes.Equal(record.Value, []byte("value"))
+		}, 3*time.Second, 5*time.Millisecond, "round=%d, target=%+v", round, status())
+		require.True(t, status().Bootstrapping)
+	}
+	current = status()
 	// 更高任期的合法选票请求也不能让待接纳副本投票或观察该任期。
-	packet = clusterstore.RaftMessage{Cluster: group, Type: clusterstore.RaftVoteRequest, From: 1, To: 4, Term: current.Term + 10, Index: current.LastIndex, LogTerm: current.Term}
-	data, err = clusterstore.EncodeRaftPacket(packet)
+	packet := clusterstore.RaftMessage{Cluster: group, Type: clusterstore.RaftVoteRequest, From: 1, To: 4, Term: current.Term + 10, Index: current.LastIndex, LogTerm: current.Term}
+	data, err := clusterstore.EncodeRaftPacket(packet)
 	require.NoError(t, err)
 	source.TellWithSender(source.coordinationRef, ref, &clusterstore.RaftWire{Data: data})
 	// 同连接后续复制用于确定前面的投票包已经进入接收流程，避免以睡眠猜测。

@@ -67,6 +67,7 @@ type RaftPeerStatus struct {
 	ID, Match        uint64
 	SnapshotRequired bool
 	Learner          bool
+	Bootstrapping    bool // 已登记且正在接收，尚未成为成员
 }
 
 type raftNodeStorage interface {
@@ -93,7 +94,7 @@ type raftPeer struct {
 }
 
 // RaftNode 是串行共识核心，无后台任务、时钟或网络，不直接执行业务。
-// 配置日志可调整初始已登记成员的角色；内部待接纳副本只能接收，未知成员加入尚未开放。
+// 配置日志可调整初始成员的角色；已提交登记可驱动待接纳复制，正式接纳与公共加入尚未开放。
 // 节点间按可信、非 Byzantine 故障模型复制；成员身份与日志校验不是多数派授权证明。
 // 独占 storage，调用方不得并行访问或修改它；出站消息归调用方所有，错误时不发送消息。
 // 调用方负责竞选退避、心跳周期及传输，不能将本地 Propose 成功视为已经提交。
@@ -101,7 +102,10 @@ type RaftNode struct {
 	configuration *raftConfigurationProgress
 	storage       raftNodeStorage
 	config        RaftConfig
-	members       []uint64 // 规范化后的全部复制目标，与只含投票成员的多数派边界分开
+	members       []uint64 // 已发布配置的成员，与复制目标及只含投票成员的多数派边界分开
+	bootstrap     []uint64 // 已提交登记中的待接纳编号，不进入成员或多数派集合
+	bootstrapNext int      // 每次广播只为一个待接纳副本构造有界批次
+	targets       []uint64 // 当前成员优先，其后为待接纳副本，不参与角色或多数派判断
 	cluster       [sha256.Size]byte
 	hard          RaftHardState
 	role          RaftRole
@@ -131,7 +135,8 @@ func newRaftNode(storage raftNodeStorage) (*RaftNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	node := &RaftNode{storage: storage, config: config, members: raftMembers(config), hard: hard, cluster: raftGroupToken(config), peers: make(map[uint64]*raftPeer)}
+	members := raftMembers(config)
+	node := &RaftNode{storage: storage, config: config, members: members, targets: members, hard: hard, cluster: raftGroupToken(config), peers: make(map[uint64]*raftPeer)}
 	if err := node.refreshConfiguration(); err != nil {
 		return nil, err
 	}
@@ -158,9 +163,10 @@ func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {
 		return nil, err
 	}
 	var result []RaftPeerStatus
-	for _, id := range n.members {
+	for _, id := range n.targets {
 		if peer := n.peers[id]; peer != nil {
-			result = append(result, RaftPeerStatus{ID: id, Match: peer.match, SnapshotRequired: peer.snapshot, Learner: !n.quorum().voter(id)})
+			bootstrap := n.bootstrapReplica(id)
+			result = append(result, RaftPeerStatus{ID: id, Match: peer.match, SnapshotRequired: peer.snapshot, Learner: !bootstrap && !n.quorum().voter(id), Bootstrapping: bootstrap})
 		}
 	}
 	return result, nil
@@ -366,7 +372,9 @@ func (n *RaftNode) acknowledgeAppend(m RaftMessage) (*raftPeer, []RaftMessage, e
 		return nil, nil, nil
 	}
 	if m.Reject {
-		if peer.previous <= peer.match {
+		// 待接纳副本可能已压缩并重启；向前提示只改变探测位置，不确认跳过的日志。
+		forward := n.bootstrapReplica(m.From) && peer.previous != ^uint64(0) && m.Hint > peer.previous+1
+		if peer.previous <= peer.match && !forward {
 			return nil, nil, nil
 		}
 		last, err := n.storage.LastIndex()
@@ -377,9 +385,13 @@ func (n *RaftNode) acknowledgeAppend(m RaftMessage) (*raftPeer, []RaftMessage, e
 		if hint == 0 {
 			hint = max(uint64(1), peer.previous)
 		}
-		if hint > last {
-			hint = last
-		} // 失败响应不能跳过本地日志
+		limit := last
+		if forward && limit != ^uint64(0) {
+			limit++ // 可探测本地末尾；后续请求仍须核对前一条任期。
+		}
+		if hint > limit {
+			hint = limit
+		}
 		peer.next = max(peer.match+1, hint)
 		peer.request = 0
 		out, err := n.sendAppend(m.From)
@@ -453,6 +465,15 @@ func (n *RaftNode) broadcast() ([]RaftMessage, error) {
 		if id == n.config.NodeID {
 			continue
 		}
+		out, err := n.sendAppend(id)
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, out...)
+	}
+	if len(n.bootstrap) != 0 {
+		id := n.bootstrap[n.bootstrapNext]
+		n.bootstrapNext = (n.bootstrapNext + 1) % len(n.bootstrap)
 		out, err := n.sendAppend(id)
 		if err != nil {
 			return nil, err
@@ -588,6 +609,10 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 		return false
 	}
 	if !n.quorum().voter(m.From) {
+		if n.bootstrapReplica(m.From) {
+			// 待接纳副本只确认本任 Leader 的在途复制，不能以高任期撤销其权限。
+			return n.validBootstrapResponse(m) && validRaftMessage(m)
+		}
 		// 本地 Learner 视图可能落后于远端晋升，已登记成员可请求选票及补齐日志或快照。
 		// 请求准入不改变竞选资格或计票集合；选票和读确认仍按已发布角色校验。
 		if !n.member(m.From) || m.Type != RaftVoteRequest && m.Type != RaftAppendRequest && m.Type != RaftAppendResponse && m.Type != RaftSnapshotRequest && m.Type != RaftSnapshotResponse {

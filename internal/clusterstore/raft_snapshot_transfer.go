@@ -126,8 +126,15 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 		frame, err := t.receive(p, now)
 		return frame, nil, err
 	}
-	if p.ID.From != t.node.config.NodeID || !t.node.quorum().voter(p.ID.From) || !t.member(p.ID.To) {
+	if p.ID.From != t.node.config.NodeID || !t.node.quorum().voter(p.ID.From) || !t.member(p.ID.To) && !t.node.bootstrapReplica(p.ID.To) {
 		return nil, nil, ErrInvalidSnapshotPacket
+	}
+	if t.node.bootstrapReplica(p.ID.To) {
+		// 非成员确认只推进当前会话，不能通过伪造任期撤销 Leader 或申请新会话。
+		session := t.outgoing[p.ID.To]
+		if session == nil || session.id != p.ID || p.ReceiverTerm != t.node.hard.Term {
+			return nil, nil, ErrInvalidSnapshotPacket
+		}
 	}
 	if err := t.node.writable(); err != nil {
 		return nil, nil, err

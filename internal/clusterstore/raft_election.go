@@ -148,9 +148,13 @@ func (n *RaftNode) leaderMessages(last uint64) ([]RaftMessage, error) {
 	n.role, n.leader = RaftLeader, n.config.NodeID
 	n.votes = nil
 	n.peers = make(map[uint64]*raftPeer)
-	for _, id := range n.members {
+	for _, id := range n.targets {
 		if id != n.config.NodeID {
-			n.peers[id] = &raftPeer{next: last + 1}
+			next := last + 1
+			if n.bootstrapReplica(id) {
+				next = 1 // 新任期重新确认，不继承旧 Leader 或旧进程的追平位置。
+			}
+			n.peers[id] = &raftPeer{next: next}
 		}
 	}
 	if err := n.advanceCommit(); err != nil {

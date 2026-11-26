@@ -87,6 +87,7 @@ func (n *RaftNode) refreshConfiguration() error {
 			n.members = slices.Compact(n.members)
 		}
 	}
+	n.refreshReplicationTargets()
 	n.read = nil
 	if n.role == RaftCandidate || !n.quorum().voter(n.config.NodeID) {
 		n.follow(0)
@@ -97,15 +98,18 @@ func (n *RaftNode) refreshConfiguration() error {
 			return n.fail(err)
 		}
 		for id := range n.peers {
-			if !n.member(id) {
+			if !n.member(id) && !n.bootstrapReplica(id) {
 				delete(n.peers, id)
 			}
 		}
-		for _, id := range n.members {
+		for _, id := range n.targets {
 			if id != n.config.NodeID && n.peers[id] == nil {
 				next := last
 				if next != ^uint64(0) {
 					next++
+				}
+				if n.bootstrapReplica(id) {
+					next = 1
 				}
 				n.peers[id] = &raftPeer{next: next}
 			}
