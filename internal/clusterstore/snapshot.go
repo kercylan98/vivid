@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"sort"
+	"strings"
 )
 
 const (
@@ -92,10 +93,16 @@ func Restore(data []byte) (*Store, error) {
 			return nil, ErrInvalidSnapshot
 		}
 		store.records[key] = Record{Value: bytes.Clone(payload[keyBytes : keyBytes+valueBytes]), Revision: revision}
+		if strings.HasPrefix(key, learnerReservationPrefix) {
+			store.reservations = append(store.reservations, key)
+		}
 		payload = payload[keyBytes+valueBytes:]
 	}
 	if len(payload) != 0 {
 		return nil, ErrInvalidSnapshot
+	}
+	if err := store.checkLearnerReservations(); err != nil {
+		return nil, err
 	}
 	return store, nil
 }

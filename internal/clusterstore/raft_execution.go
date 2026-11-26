@@ -74,6 +74,11 @@ func (a *RaftActor) executionData(ctx raftRuntimeContext, message RaftRuntimeExe
 	if message.Command.Operation == RegisterMembers && len(a.registration) != 0 && validMemberRegistration(message.Command.Value) && !extendsMemberRegistration(a.registration, message.Command.Value) {
 		return nil, ErrMemberRegistrationConflict
 	}
+	if message.Command.Operation == ReserveLearner {
+		if err := checkLearnerReservationIdentity(a.node.config, message.Command.Value); err != nil {
+			return nil, err
+		}
+	}
 	data, err := EncodeCommand(message.Command)
 	if err == nil && len(data) == 0 {
 		err = ErrInvalidCommand

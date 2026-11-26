@@ -34,6 +34,15 @@ func checkStoreRegistration(config RaftConfig, store *Store) error {
 	} else if config.Bootstrap != nil && store.Index() >= config.Bootstrap.Revision {
 		return ErrRaftIdentity
 	}
+	if len(store.reservations) != 0 {
+		group := raftGroupToken(config)
+		for _, key := range store.reservations {
+			reservation, err := decodeLearnerReservation(store.records[key].Value)
+			if err != nil || len(config.Registration) == 0 || reservation.Group != group || config.member(reservation.ID) {
+				return ErrRaftIdentity
+			}
+		}
+	}
 	return nil
 }
 

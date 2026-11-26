@@ -55,6 +55,9 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 				if err == nil && command.Operation == RegisterMembers {
 					err = checkInitialRegistration(node.config, command.Value)
 				}
+				if err == nil && command.Operation == ReserveLearner {
+					err = checkLearnerReservationIdentity(node.config, command.Value)
+				}
 			case RaftEntryConfiguration, RaftEntryConfigurationFinal:
 				// 正文必须是配置；不尝试业务解码，也不从内容前缀猜测用途。
 				_, err = decodeRaftConfigurationChange(entry.Data)

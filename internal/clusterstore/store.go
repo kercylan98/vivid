@@ -27,10 +27,11 @@ const (
 	Put
 	Delete
 	RegisterMembers // 追加稳定成员登记，不授予投票或通信资格
+	ReserveLearner  // 不可替换的待接纳身份预留，不切换运行时角色
 )
 
-// Command 的比较与写入属于同一次状态转换；ExpectedRevision 为 0 时要求键不存在。
-// 所有写入均使用 CAS，Value 在 Apply 期间不得修改，成功后由状态机保存副本。
+// Command 的比较与写入属于同一次状态转换；普通写入比较目标键版本，0要求不存在。
+// ReserveLearner比较登记依据且只能首次预留；Value在Apply期间不得修改，成功后保存副本。
 type Command struct {
 	Operation        Operation
 	Key              string
@@ -54,9 +55,10 @@ type Result struct {
 // Store 由共识应用流程串行使用，不得将本地 Get 当成线性一致读取。
 // 零值可用，使用后不可复制；不访问时间、随机数、网络或用户回调，副本按相同日志得到相同结果。
 type Store struct {
-	records map[string]Record
-	index   uint64
-	bytes   int
+	records      map[string]Record
+	index        uint64
+	bytes        int
+	reservations []string // 仅索引不可替换预留；恢复与身份核对不扫描普通业务记录
 }
 
 // Index 返回已经消费的日志位置，包含未改变记录的命令。
@@ -81,6 +83,9 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 	s.index = index
 	if command.Operation == Noop {
 		return Result{Applied: true}, nil
+	}
+	if command.Operation == ReserveLearner {
+		return s.applyLearnerReservation(command), nil
 	}
 	current, exists := s.records[command.Key]
 	result := Result{Revision: current.Revision}
@@ -123,11 +128,16 @@ func validateCommand(command Command) error {
 			return ErrInvalidCommand
 		}
 	case Put, Delete:
-		if command.Key == memberRegistrationKey || !validKey(command.Key) || len(command.Value) > maxValueBytes || command.Operation == Delete && len(command.Value) != 0 {
+		if reservedCoordinationKey(command.Key) || !validKey(command.Key) || len(command.Value) > maxValueBytes || command.Operation == Delete && len(command.Value) != 0 {
 			return ErrInvalidCommand
 		}
 	case RegisterMembers:
 		if command.Key != memberRegistrationKey || !validMemberRegistration(command.Value) {
+			return ErrInvalidCommand
+		}
+	case ReserveLearner:
+		reservation, err := decodeLearnerReservation(command.Value)
+		if err != nil || command.Key != learnerReservationKey(reservation.ID) || command.ExpectedRevision != reservation.RegistrationRevision {
 			return ErrInvalidCommand
 		}
 	default:

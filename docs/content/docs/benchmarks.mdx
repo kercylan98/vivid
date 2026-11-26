@@ -9,7 +9,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 | 项目 | 条件 |
 | --- | --- |
-| 测量日期 | 2026-11-25 |
+| 测量日期 | 2026-11-26 |
 | 工具链 | Go 1.27.0 |
 | 平台 | Windows / amd64 |
 | CPU | Intel Core i5-10400F @ 2.90GHz，12 个逻辑处理器 |
@@ -92,6 +92,10 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 `BenchmarkRaftBootstrapReplication_Prepare` 校验 3 项或 256 项已应用登记，并准备其中非初始成员的复制目标编号；不包含发布复制进度、路由构造、WAL 或网络。该操作只在登记变化及恢复时执行，不代表完整追赶或加入耗时。
 
 <BenchmarkResults group="bootstrap-targets" />
+
+`BenchmarkLearnerReservation` 使用 3 项或 256 项已应用登记，分别测量待接纳身份预留的命令准备与首次状态机应用。准备包含身份校验及独立负载构造；应用包含独立目标 map 的创建、登记依据核对和首次预留，不包含共识、WAL、网络或成员角色切换。预留不表示副本已追平或取得 Learner 资格，也不代表完整加入耗时。
+
+<BenchmarkResults group="learner-reservation" />
 
 ## 复制包编解码
 
