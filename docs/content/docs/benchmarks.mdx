@@ -9,7 +9,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 | 项目 | 条件 |
 | --- | --- |
-| 测量日期 | 2026-11-26 |
+| 测量日期 | 2026-11-27 |
 | 工具链 | Go 1.27.0 |
 | 平台 | Windows / amd64 |
 | CPU | Intel Core i5-10400F @ 2.90GHz，12 个逻辑处理器 |
@@ -100,6 +100,10 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 `BenchmarkLearnerConfirmation_Codec` 测量单个 128 字节预留询问或响应的编解码及完整性校验，不包含运行时状态核对。`BenchmarkLearnerConfirmation_RoundTrip` 使用两个已登记编号和一个待接纳副本，每次重新发起询问，核对两端已应用状态并消费响应；使用内存节点和测试邮箱，写出完成由基准驱动，不包含 Actor 调度、Remoting 信封编解码、网络或 WAL。确认只记录目标已应用指定预留，不表示持续健康、日志追平或已取得 Learner 资格，以上结果均不代表完整加入耗时。
 
 <BenchmarkResults group="learner-confirmation" />
+
+`BenchmarkLearnerAdmission_Prepare` 使用一个已确认应用预留的待接纳副本，测量接纳记录的准备，不包含确认往返、持久化或网络。`BenchmarkLearnerAdmission_Checkpoint` 测量 1 个或 255 个已接纳身份的配置元数据解码，以及与业务预留记录的绑定核对；业务状态已在计时前构造，不包含业务快照恢复、文件读写或网络。它们不能代表完整接纳或加入延迟；当前公共新节点加入入口尚未开放。
+
+<BenchmarkResults group="learner-admission" />
 
 ## 复制包编解码
 

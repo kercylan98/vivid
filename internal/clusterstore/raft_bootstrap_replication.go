@@ -5,7 +5,7 @@ import "slices"
 // prepareBootstrapReplicas 仅从已提交、已应用且锚定的登记准备接收目标。
 // 初始成员退出后不能因登记仍存在而重新接纳；待接纳副本自身也不驱动其他副本。
 func (n *RaftNode) prepareBootstrapReplicas(store *Store) ([]uint64, error) {
-	if n.config.bootstrapping() || len(n.config.Registration) == 0 {
+	if n.bootstrapping() || len(n.config.Registration) == 0 {
 		return nil, nil
 	}
 	record, exists := store.records[memberRegistrationKey]
@@ -21,7 +21,7 @@ func (n *RaftNode) prepareBootstrapReplicas(store *Store) ([]uint64, error) {
 	}
 	var targets []uint64
 	for _, member := range members {
-		if !n.config.member(member.ID) {
+		if !n.config.member(member.ID) && n.configuration.admission(member.ID) == nil {
 			targets = append(targets, member.ID)
 		}
 	}
@@ -41,7 +41,7 @@ func (n *RaftNode) publishBootstrapReplicas(targets []uint64) {
 	}
 	if n.role == RaftLeader {
 		for _, id := range n.bootstrap {
-			if n.peers[id] == nil {
+			if n.bootstrapReplica(id) && n.peers[id] == nil {
 				n.peers[id] = &raftPeer{next: 1}
 			}
 		}
@@ -54,7 +54,7 @@ func (n *RaftNode) refreshReplicationTargets() {
 		// 配置成员先发送，待接纳目标不能占用本轮的优先发送位置。
 		n.targets = slices.Clone(n.members)
 		for _, id := range n.bootstrap {
-			if !n.member(id) {
+			if n.bootstrapReplica(id) && !n.member(id) {
 				n.targets = append(n.targets, id)
 			}
 		}
@@ -63,7 +63,7 @@ func (n *RaftNode) refreshReplicationTargets() {
 
 func (n *RaftNode) bootstrapReplica(id uint64) bool {
 	_, found := slices.BinarySearch(n.bootstrap, id)
-	return found
+	return found && n.configuration.admission(id) == nil
 }
 
 // validBootstrapResponse 在任期观察前检查全部批次身份；接收副本无权发起共识活动。

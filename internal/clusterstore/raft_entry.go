@@ -10,6 +10,7 @@ const (
 	RaftEntryNormal             RaftEntryType = iota // 空负载为共识空操作，其余负载由业务状态机解释
 	RaftEntryConfiguration                           // 进入联合配置，应用时仅推进位置，不执行业务命令
 	RaftEntryConfigurationFinal                      // 完成同一次变更，提交后才允许接纳下一次配置记录
+	RaftEntryLearnerAdmission                        // 只追加Learner，投票集合不变，提交后生效
 )
 
 // validRaftEntry 只校验条目格式，不判断配置前置条件、追赶进度或多数派授权。
@@ -22,6 +23,9 @@ func validRaftEntry(entry RaftEntry) bool {
 		return true
 	case RaftEntryConfiguration, RaftEntryConfigurationFinal:
 		_, err := decodeRaftConfigurationChange(entry.Data)
+		return err == nil
+	case RaftEntryLearnerAdmission:
+		_, err := decodeLearnerAdmission(entry.Data)
 		return err == nil
 	}
 	return false
@@ -41,7 +45,7 @@ func (s *raftPersistentState) configurationIndex() uint64 {
 		return s.baseIndex
 	}
 	for _, entry := range s.entries {
-		if entry.Type == RaftEntryConfiguration || entry.Type == RaftEntryConfigurationFinal {
+		if entry.Type != RaftEntryNormal {
 			return entry.Index
 		}
 	}

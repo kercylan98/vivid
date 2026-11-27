@@ -61,7 +61,7 @@ func (s *memoryRaftStorage) Save(update RaftUpdate) error {
 		return s.failure
 	}
 	storage := RaftStorage{config: s.config, state: s.state}
-	change, err := storage.prepare(update)
+	change, err := storage.prepareWithSnapshot(update, s.snapshot.Data)
 	if err != nil {
 		return err
 	}

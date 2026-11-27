@@ -185,7 +185,7 @@ func TestRaftCheckpointConfiguration_Codec(t *testing.T) {
 	pending, err = decodeRaftConfigurationChange(record)
 	require.NoError(t, err)
 	data = encodeRaftCheckpointConfiguration(&raftConfigurationProgress{stable: maximum, pending: pending, jointIndex: ^uint64(0)})
-	require.Len(t, data, maxRaftCheckpointConfigurationBytes)
+	require.Len(t, data, maxRaftBaseCheckpointConfigurationBytes)
 	decoded, err = decodeRaftCheckpointConfiguration(data, initial, ^uint64(0))
 	require.NoError(t, err)
 	require.Equal(t, data, encodeRaftCheckpointConfiguration(decoded))

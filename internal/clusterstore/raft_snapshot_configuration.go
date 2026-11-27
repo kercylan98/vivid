@@ -17,6 +17,13 @@ func (s *RaftStorage) snapshotConfiguration(snapshot RaftSnapshot) (*raftConfigu
 	if err != nil {
 		return nil, err
 	}
+	if configuration != nil {
+		for _, r := range configuration.admitted {
+			if r.term > snapshot.Term {
+				return nil, ErrRaftConfigurationConflict
+			}
+		}
+	}
 	if snapshot.Index > s.state.hard.Commit {
 		if configuration == nil {
 			err = s.state.checkSnapshotConfiguration(snapshot.Index)
@@ -116,6 +123,12 @@ func (s *RaftStorage) checkSnapshotProgress(incoming *raftConfigurationProgress)
 	}
 	if incoming.stable.Version < current.stable.Version {
 		return ErrRaftConfigurationConflict
+	}
+	for _, r := range current.admitted {
+		other := incoming.admission(r.reservation.ID)
+		if other == nil || other.index != r.index || other.change.Version != r.change.Version || other.revision != r.revision || other.reservation != r.reservation || other.term != r.term || other.request != r.request || other.applied != r.applied {
+			return ErrRaftConfigurationConflict
+		}
 	}
 	if incoming.stable.Version == current.stable.Version {
 		if raftConfigurationIdentity(incoming.stable) != raftConfigurationIdentity(current.stable) {

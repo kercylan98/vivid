@@ -24,9 +24,6 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 			if err != nil {
 				return store, err
 			}
-			if _, err := node.storage.snapshotConfiguration(snapshot); err != nil {
-				return store, err
-			}
 			restored, err := Restore(data)
 			if err != nil {
 				return store, err
@@ -35,6 +32,13 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 				return store, ErrInvalidSnapshot
 			}
 			if err := checkStoreRegistration(node.config, restored); err != nil {
+				return store, err
+			}
+			snapshotProgress, err := node.storage.snapshotConfiguration(snapshot)
+			if err != nil {
+				return store, err
+			}
+			if err := checkAdmissionSnapshot(node.config, restored, snapshotProgress); err != nil {
 				return store, err
 			}
 			store = restored
@@ -61,6 +65,12 @@ func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Resul
 			case RaftEntryConfiguration, RaftEntryConfigurationFinal:
 				// 正文必须是配置；不尝试业务解码，也不从内容前缀猜测用途。
 				_, err = decodeRaftConfigurationChange(entry.Data)
+			case RaftEntryLearnerAdmission:
+				r, decodeErr := decodeLearnerAdmission(entry.Data)
+				err = decodeErr
+				if err == nil {
+					err = checkAdmissionStore(node.config, store, r)
+				}
 			default:
 				return store, ErrInvalidRaftState
 			}

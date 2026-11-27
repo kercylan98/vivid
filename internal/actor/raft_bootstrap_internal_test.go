@@ -14,11 +14,17 @@ import (
 
 func TestRaftBootstrap_TCPAutomaticReplicationAndRestart(t *testing.T) {
 	for _, compact := range []bool{false, true} {
-		t.Run(fmt.Sprint(compact), func(t *testing.T) { runRaftBootstrapTCP(t, compact) })
+		t.Run(fmt.Sprint(compact), func(t *testing.T) { runRaftBootstrapTCP(t, compact, false) })
 	}
 }
 
-func runRaftBootstrapTCP(t *testing.T, compact bool) {
+func TestLearnerAdmission_TCPAndRestart(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		t.Run(fmt.Sprint(compact), func(t *testing.T) { runRaftBootstrapTCP(t, compact, true) })
+	}
+}
+
+func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	address, target := admissionSystemAddress(t), admissionSystemAddress(t)
 	o := coordinationTestOptions(filepath.Join(t.TempDir(), "source.wal"), address)
 	source := coordinationTestSystem(t, o)
@@ -112,9 +118,17 @@ func runRaftBootstrapTCP(t *testing.T, compact bool) {
 		require.True(t, result.(clusterstore.RaftRuntimeRecord).Exists)
 		require.Equal(t, bytes.Repeat([]byte("v"), 1<<20), result.(clusterstore.RaftRuntimeRecord).Value)
 	}
+	if admit {
+		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeAdmitLearner{ID: 4, ExpectedVersion: 1, Timeout: 2 * time.Second}, 3*time.Second).Result()
+		require.NoError(t, err)
+		admitted := result.(clusterstore.RaftRuntimeConfigurationResult)
+		require.NoError(t, admitted.Err)
+		require.EqualValues(t, 2, admitted.Version)
+		require.Eventually(t, func() bool { return status().Learner && !status().Bootstrapping }, 3*time.Second, 5*time.Millisecond)
+	}
 	current := status()
-	require.True(t, current.Bootstrapping)
-	require.False(t, current.Learner)
+	require.Equal(t, !admit, current.Bootstrapping)
+	require.Equal(t, admit, current.Learner)
 	require.False(t, current.Removed)
 	require.Equal(t, clusterstore.RaftFollower, current.Role)
 	if current.Applied > current.BaseIndex {
@@ -125,7 +139,7 @@ func runRaftBootstrapTCP(t *testing.T, compact bool) {
 	require.NoError(t, system.Stop(3*time.Second))
 	system, ref = start(false)
 	require.Equal(t, executed.Index, status().RegistrationRevision)
-	require.True(t, status().Bootstrapping)
+	require.Equal(t, !admit, status().Bootstrapping)
 	for round := range 2 {
 		if round == 1 {
 			require.NoError(t, source.Stop(3*time.Second))
@@ -146,11 +160,37 @@ func runRaftBootstrapTCP(t *testing.T, compact bool) {
 			record := result.(clusterstore.RaftRuntimeRecord)
 			return record.Err == nil && record.Exists && bytes.Equal(record.Value, []byte("value"))
 		}, 3*time.Second, 5*time.Millisecond, "round=%d, target=%+v", round, status())
-		require.True(t, status().Bootstrapping)
+		require.Equal(t, !admit, status().Bootstrapping)
+		if admit {
+			continue
+		}
 		require.Eventually(t, func() bool { return confirmed().Confirmed }, 3*time.Second, 5*time.Millisecond)
 		leader, err := source.CoordinationStatus(time.Second).Result()
 		require.NoError(t, err)
 		require.Equal(t, leader.Term, confirmed().Term)
+	}
+	if admit {
+		// 正式Learner追平后沿用现有晋升与联合多数派，不重新声明初始成员。
+		require.Eventually(t, func() bool {
+			result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeChangeConfiguration{ExpectedVersion: 2, Voters: []uint64{1, 4}, Timeout: time.Second}, 2*time.Second).Result()
+			if err != nil {
+				return false
+			}
+			changed := result.(clusterstore.RaftRuntimeConfigurationResult)
+			if changed.Err != nil {
+				return false
+			}
+			return changed.Version == 3
+		}, 5*time.Second, 10*time.Millisecond)
+		require.Eventually(t, func() bool { return status().ConfigurationVersion == 3 && !status().Learner }, 3*time.Second, 5*time.Millisecond)
+		// 两投票节点失去一人不能重新选主；保留原组多数派契约。
+		require.Equal(t, clusterstore.RaftFollower, status().Role)
+		require.NoError(t, system.Stop(3*time.Second))
+		system, ref = start(false)
+		require.EqualValues(t, 3, status().ConfigurationVersion)
+		require.False(t, status().Bootstrapping)
+		require.False(t, status().Learner, "晋升后仍使用原引导身份恢复WAL")
+		return
 	}
 	current = status()
 	// 更高任期的合法选票请求也不能让待接纳副本投票或观察该任期。

@@ -43,6 +43,17 @@ func encodeRaftConfigurationChange(current RaftConfig, voters, learners []uint64
 	return (raftConfigurationChange{Group: raftGroupIdentity(current), Previous: raftConfigurationIdentity(current), Version: current.Version + 1, Voters: voters, Learners: learners}).encode(), nil
 }
 
+// runtimeConfigurationChange 的当前角色已由持久化序列校验，地址锚点仍使用原始声明。
+// 仅规范化角色生成CF1，不要求新增成员出现在初始地址表或本地仍属于当前配置。
+func runtimeConfigurationChange(current RaftConfig, voters, learners []uint64) ([]byte, error) {
+	current.Registration, current.Bootstrap = nil, nil
+	if len(current.Voters) == 0 {
+		return nil, ErrInvalidRaftConfig
+	}
+	current.NodeID = current.Voters[0]
+	return encodeRaftConfigurationChange(current, voters, learners)
+}
+
 // encode 只编码已校验的规范记录，供变更日志与检查点共同使用。
 func (c raftConfigurationChange) encode() []byte {
 	data := make([]byte, 0, raftConfigurationChangeBytes+(len(c.Voters)+len(c.Learners))*8)

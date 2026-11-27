@@ -94,7 +94,7 @@ type raftPeer struct {
 }
 
 // RaftNode 是串行共识核心，无后台任务、时钟或网络，不直接执行业务。
-// 配置日志可调整初始成员的角色；已提交登记可驱动待接纳复制，正式接纳与公共加入尚未开放。
+// 初始成员与已提交接纳的Learner可通过配置日志调整角色；公共新节点加入尚未开放。
 // 节点间按可信、非 Byzantine 故障模型复制；成员身份与日志校验不是多数派授权证明。
 // 独占 storage，调用方不得并行访问或修改它；出站消息归调用方所有，错误时不发送消息。
 // 调用方负责竞选退避、心跳周期及传输，不能将本地 Propose 成功视为已经提交。
@@ -155,7 +155,7 @@ func (n *RaftNode) Status() (RaftStatus, error) {
 	if err != nil {
 		return RaftStatus{}, n.fail(err)
 	}
-	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, ConfigurationVersion: n.configurationVersion(), Role: n.role, Learner: n.member(n.config.NodeID) && !n.quorum().voter(n.config.NodeID), Removed: !n.member(n.config.NodeID) && !n.config.bootstrapping(), Bootstrapping: n.config.bootstrapping(), Joint: n.configuration != nil && n.configuration.jointIndex != 0}, nil
+	return RaftStatus{ID: n.config.NodeID, Term: n.hard.Term, Leader: n.leader, Commit: n.hard.Commit, LastIndex: last, BaseIndex: base, ConfigurationVersion: n.configurationVersion(), Role: n.role, Learner: n.member(n.config.NodeID) && !n.quorum().voter(n.config.NodeID), Removed: !n.member(n.config.NodeID) && !n.bootstrapping(), Bootstrapping: n.bootstrapping(), Joint: n.configuration != nil && n.configuration.jointIndex != 0}, nil
 }
 
 func (n *RaftNode) Peers() ([]RaftPeerStatus, error) {
@@ -474,11 +474,13 @@ func (n *RaftNode) broadcast() ([]RaftMessage, error) {
 	if len(n.bootstrap) != 0 {
 		id := n.bootstrap[n.bootstrapNext]
 		n.bootstrapNext = (n.bootstrapNext + 1) % len(n.bootstrap)
-		out, err := n.sendAppend(id)
-		if err != nil {
-			return nil, err
+		if n.bootstrapReplica(id) {
+			out, err := n.sendAppend(id)
+			if err != nil {
+				return nil, err
+			}
+			messages = append(messages, out...)
 		}
-		messages = append(messages, out...)
 	}
 	return messages, nil
 }
@@ -605,7 +607,7 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 	if m.Cluster != n.cluster || m.To != n.config.NodeID || m.From == n.config.NodeID || m.Term == 0 {
 		return false
 	}
-	if n.config.bootstrapping() && m.Type != RaftAppendRequest && m.Type != RaftSnapshotRequest {
+	if n.bootstrapping() && m.Type != RaftAppendRequest && m.Type != RaftSnapshotRequest {
 		return false
 	}
 	if !n.quorum().voter(m.From) {
@@ -619,10 +621,27 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 			return false
 		}
 	}
+	progress := n.configuration
 	for _, entry := range m.Entries {
+		if entry.Type == RaftEntryLearnerAdmission {
+			r, err := decodeLearnerAdmission(entry.Data)
+			if err != nil || r.term != entry.Term || checkLearnerReservationIdentity(n.config, r.reservation.encode()) != nil || n.config.Bootstrap != nil && n.config.NodeID == r.reservation.ID && r.reservation.Address != n.config.Bootstrap.Address {
+				return false
+			}
+			// 同批后续配置可引用已经提交的接纳；这不改变发送方或本地成员准入。
+			if entry.Index <= m.Commit {
+				copy := raftConfigurationProgress{}
+				if progress != nil {
+					copy = *progress
+				}
+				copy.admitted = append(append([]raftLearnerAdmission(nil), copy.admitted...), r)
+				progress = &copy
+			}
+			continue
+		}
 		if entry.Type != RaftEntryNormal {
 			record, err := decodeRaftConfigurationChange(entry.Data)
-			if err != nil || record.Group != raftGroupIdentity(n.config) || !n.supportsConfiguration(record.Voters, record.Learners) {
+			if err != nil || record.Group != raftGroupIdentity(n.config) || !supportsRaftConfiguration(n.config, progress, record.Voters, record.Learners) {
 				return false
 			}
 		}

@@ -6,9 +6,10 @@ import (
 )
 
 const (
-	raftCheckpointConfigurationMagic    = "VIVIDSC1"
-	raftCheckpointConfigurationBytes    = 64
-	maxRaftCheckpointConfigurationBytes = raftCheckpointConfigurationBytes + maxRaftMembers*8 + raftConfigurationChangeBytes + maxRaftMembers*8
+	raftCheckpointConfigurationMagic        = "VIVIDSC1"
+	raftCheckpointConfigurationBytes        = 64
+	maxRaftBaseCheckpointConfigurationBytes = raftCheckpointConfigurationBytes + maxRaftMembers*8 + raftConfigurationChangeBytes + maxRaftMembers*8
+	maxRaftCheckpointConfigurationBytes     = maxRaftBaseCheckpointConfigurationBytes + 16 + maxRaftMembers*(4+48+learnerReservationHeader+maxMemberAddressBytes)
 )
 
 // configurationAt 只重放快照位置以内的配置，不复制业务负载，不使用其后的提交或在途进度。
@@ -30,7 +31,7 @@ func (s *RaftStorage) configurationAt(index uint64) (*raftConfigurationProgress,
 		if entry.Type == RaftEntryNormal {
 			continue
 		}
-		if err := progress.accept(entry, index); err != nil {
+		if err := progress.accept(entry, index, s.config); err != nil {
 			return nil, err
 		}
 		modified = true
@@ -44,6 +45,13 @@ func (s *RaftStorage) configurationAt(index uint64) (*raftConfigurationProgress,
 // encodeRaftCheckpointConfiguration 不保存本地 NodeID；被移除节点仍须恢复后续配置。
 // 快照只包含已提交前缀，完成条目若在其中已经归并到稳定配置，不保存未提交的完成位置。
 func encodeRaftCheckpointConfiguration(progress *raftConfigurationProgress) []byte {
+	if progress != nil && len(progress.admitted) != 0 {
+		return encodeAdmissionCheckpoint(progress)
+	}
+	return encodeBaseCheckpointConfiguration(progress)
+}
+
+func encodeBaseCheckpointConfiguration(progress *raftConfigurationProgress) []byte {
 	if progress == nil {
 		return nil
 	}
@@ -71,6 +79,9 @@ func encodeRaftCheckpointConfiguration(progress *raftConfigurationProgress) []by
 }
 
 func decodeRaftCheckpointConfiguration(data []byte, initial RaftConfig, index uint64) (*raftConfigurationProgress, error) {
+	if len(data) >= 8 && string(data[:8]) == "VIVIDSC2" {
+		return decodeAdmissionCheckpoint(data, initial, index)
+	}
 	if len(data) == 0 {
 		return nil, nil
 	}

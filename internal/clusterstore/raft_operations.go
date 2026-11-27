@@ -243,6 +243,8 @@ func raftReadOnlyOperation(message vivid.Message) bool {
 
 func raftOperationSize(message vivid.Message) (uint64, bool) {
 	switch m := message.(type) {
+	case RaftRuntimeAdmitLearner:
+		return 0, true
 	case RaftRuntimeChangeConfiguration:
 		return (uint64(len(m.Voters)) + uint64(len(m.Learners))) * 8, true
 	case RaftRuntimeExecute:
@@ -350,6 +352,11 @@ func (r raftOperationRequest) expired() error {
 	var timeout time.Duration
 	var execution bool
 	switch m := r.message.(type) {
+	case RaftRuntimeAdmitLearner:
+		if m.Timeout >= 0 && time.Since(r.admitted) >= configurationWaitTimeout(m.Timeout) {
+			return ErrRaftConfigurationTimeout
+		}
+		return nil
 	case RaftRuntimeChangeConfiguration:
 		if m.Timeout >= 0 && time.Since(r.admitted) >= configurationWaitTimeout(m.Timeout) {
 			return ErrRaftConfigurationTimeout
@@ -391,7 +398,7 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 		switch operation.request.message.(type) {
 		case raftRegistrationAdvance:
 			a.finishRegistrationOperation(operation)
-		case RaftRuntimeChangeConfiguration, raftConfigurationAdvance:
+		case RaftRuntimeChangeConfiguration, RaftRuntimeAdmitLearner, raftConfigurationAdvance:
 			a.finishConfigurationOperation(operation)
 		default:
 			a.finishProposalOperation(operation)
@@ -470,6 +477,8 @@ func (a *RaftActor) rejectQueuedOperations(ctx vivid.ActorContext, err error) {
 
 func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Message, err error) {
 	switch m := message.(type) {
+	case RaftRuntimeAdmitLearner:
+		ctx.Reply(RaftRuntimeConfigurationResult{Err: err})
 	case RaftRuntimeConfigurationRequest:
 		ctx.Reply(RaftRuntimeConfiguration{Err: err})
 	case CoordinationConfigurationRequest:

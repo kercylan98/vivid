@@ -41,17 +41,10 @@ func configurationMember(initial RaftConfig, progress *raftConfigurationProgress
 	return false
 }
 
-// supportsConfiguration 保留初始通信身份边界，只允许已登记成员之间的角色变更与移除。
-// 新成员接入及跨启动配置的通信另行接通。
+// supportsConfiguration 只允许初始成员与已提交接纳的编号参与角色变更。
+// 地址登记、复制进度及未提交接纳均不能扩大该边界。
 func (n *RaftNode) supportsConfiguration(voters, learners []uint64) bool {
-	for _, members := range [][]uint64{voters, learners} {
-		for _, id := range members {
-			if !n.config.member(id) {
-				return false
-			}
-		}
-	}
-	return true
+	return supportsRaftConfiguration(n.config, n.configuration, voters, learners)
 }
 
 func (n *RaftNode) member(id uint64) bool {
@@ -73,7 +66,7 @@ func (n *RaftNode) refreshConfiguration() error {
 	if progress == n.configuration {
 		return nil
 	}
-	if progress != nil && (!n.supportsConfiguration(progress.stable.Voters, progress.stable.Learners) || progress.jointIndex != 0 && !n.supportsConfiguration(progress.pending.Voters, progress.pending.Learners)) {
+	if progress != nil && (!supportsRaftConfiguration(n.config, progress, progress.stable.Voters, progress.stable.Learners) || progress.jointIndex != 0 && !supportsRaftConfiguration(n.config, progress, progress.pending.Voters, progress.pending.Learners)) {
 		return n.fail(ErrRaftConfigurationUnsupported)
 	}
 	n.configuration = progress
@@ -136,12 +129,12 @@ func (n *RaftNode) configurationData(voters, learners []uint64) ([]byte, error) 
 	}
 	current := n.config
 	if n.configuration != nil {
-		if n.configuration.jointIndex != 0 {
+		if n.configuration.jointIndex != 0 || n.configuration.pendingAdmission != nil {
 			return nil, ErrRaftConfigurationInProgress
 		}
 		current = n.configuration.stable
 	}
-	data, err := encodeRaftConfigurationChange(current, voters, learners)
+	data, err := runtimeConfigurationChange(current, voters, learners)
 	if err != nil {
 		return nil, err
 	}

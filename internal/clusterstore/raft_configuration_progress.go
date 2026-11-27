@@ -10,10 +10,12 @@ var ErrRaftConfigurationInProgress = errors.New("raft configuration change is al
 // raftConfigurationProgress 只校验日志序列，不改变运行时投票权或启动身份。
 // 准备时复制，刷盘成功后与日志一同发布；成员列表来自独立解码，发布后不可修改。
 type raftConfigurationProgress struct {
-	stable     RaftConfig
-	pending    raftConfigurationChange
-	jointIndex uint64
-	finalIndex uint64
+	stable           RaftConfig
+	pending          raftConfigurationChange
+	jointIndex       uint64
+	finalIndex       uint64
+	admitted         []raftLearnerAdmission // 已提交接纳的不可变历史，移除不释放编号
+	pendingAdmission *raftLearnerAdmission
 }
 
 // prepareConfiguration 只处理新增配置及单个在途记录，不为普通追加扫描历史日志。
@@ -26,6 +28,10 @@ func (s *RaftStorage) prepareConfiguration(change *raftChange) (*raftConfigurati
 	}
 	modified := false
 	retained := s.state.baseIndex + uint64(change.prefix)
+	if progress.pendingAdmission != nil && progress.pendingAdmission.index > retained {
+		progress.pendingAdmission = nil
+		modified = true
+	}
 	if progress.jointIndex > retained {
 		progress.pending = raftConfigurationChange{}
 		progress.jointIndex, progress.finalIndex = 0, 0
@@ -39,7 +45,7 @@ func (s *RaftStorage) prepareConfiguration(change *raftChange) (*raftConfigurati
 		if entry.Type == RaftEntryNormal {
 			continue
 		}
-		if err := progress.accept(entry, change.hard.Commit); err != nil {
+		if err := progress.accept(entry, change.hard.Commit, s.config); err != nil {
 			return nil, err
 		}
 		modified = true
@@ -47,13 +53,35 @@ func (s *RaftStorage) prepareConfiguration(change *raftChange) (*raftConfigurati
 	if !modified {
 		return previous, nil
 	}
-	if progress.jointIndex == 0 && progress.stable.Version == s.config.Version {
+	if progress.jointIndex == 0 && progress.pendingAdmission == nil && progress.stable.Version == s.config.Version {
 		return nil, nil
 	}
 	return &progress, nil
 }
 
-func (p *raftConfigurationProgress) accept(entry RaftEntry, commit uint64) error {
+func (p *raftConfigurationProgress) accept(entry RaftEntry, commit uint64, initial RaftConfig) error {
+	if entry.Type == RaftEntryLearnerAdmission {
+		if p.jointIndex != 0 || p.pendingAdmission != nil {
+			return ErrRaftConfigurationInProgress
+		}
+		r, err := decodeLearnerAdmission(entry.Data)
+		if err != nil {
+			return err
+		}
+		if r.term != entry.Term || r.revision >= entry.Index || r.applied >= entry.Index || p.admission(r.reservation.ID) != nil {
+			return ErrRaftConfigurationConflict
+		}
+		if err := r.check(initial, p.stable); err != nil {
+			return err
+		}
+		r.index = entry.Index
+		p.pendingAdmission = &r
+		p.commit(commit)
+		return nil
+	}
+	if p.pendingAdmission != nil {
+		return ErrRaftConfigurationInProgress
+	}
 	record, err := decodeRaftConfigurationChange(entry.Data)
 	if err != nil {
 		return err
@@ -81,6 +109,14 @@ func (p *raftConfigurationProgress) accept(entry RaftEntry, commit uint64) error
 }
 
 func (p *raftConfigurationProgress) commit(index uint64) bool {
+	if p.pendingAdmission != nil && p.pendingAdmission.index <= index {
+		r := *p.pendingAdmission
+		p.stable.Version, p.stable.Learners = r.change.Version, r.change.Learners
+		r.change = raftConfigurationChange{Version: r.change.Version} // 历史只保留版本，避免保留各次完整角色表。
+		p.admitted = append(append([]raftLearnerAdmission(nil), p.admitted...), r)
+		p.pendingAdmission = nil
+		return true
+	}
 	if p.finalIndex == 0 || p.finalIndex > index {
 		return false
 	}

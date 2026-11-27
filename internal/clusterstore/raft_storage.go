@@ -333,8 +333,13 @@ func lockRaftStorage(path string) (string, *os.File, error) {
 }
 
 func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
+	return s.prepareWithSnapshot(update, nil)
+}
+
+// prepareWithSnapshot 允许内存模型提供相同快照内容；实盘路径始终加载选定的持久快照。
+func (s *RaftStorage) prepareWithSnapshot(update RaftUpdate, snapshot []byte) (raftChange, error) {
 	state, hard := &s.state, update.HardState
-	if s.config.bootstrapping() && hard.Vote != 0 {
+	if bootstrapStorage(s.config, s.state.configuration) && hard.Vote != 0 {
 		return raftChange{}, ErrInvalidRaftUpdate
 	}
 	if len(update.Entries) > maxRaftEntries {
@@ -414,6 +419,11 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 		var err error
 		change.configuration, err = s.prepareConfiguration(&change)
 		if err != nil {
+			return raftChange{}, errors.Join(ErrInvalidRaftUpdate, err)
+		}
+	}
+	if configurationAdded {
+		if err := s.checkAdmissionEntries(&change, snapshot); err != nil {
 			return raftChange{}, errors.Join(ErrInvalidRaftUpdate, err)
 		}
 	}

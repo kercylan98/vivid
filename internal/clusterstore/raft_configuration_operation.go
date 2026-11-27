@@ -14,7 +14,7 @@ var (
 	ErrRaftConfigurationTimeout        = errors.New("raft configuration wait timed out")
 )
 
-// RaftRuntimeChangeConfiguration 只调整初始登记成员，ExpectedVersion 必须匹配当前稳定版本。
+// RaftRuntimeChangeConfiguration 调整初始或已提交接纳的成员，ExpectedVersion须匹配稳定版本。
 // 驱动自动推进两阶段；Timeout 为 0 时等待 5 秒，超时不撤销已开始的变更，也不自动重发请求。
 type RaftRuntimeChangeConfiguration struct {
 	ExpectedVersion  uint64
@@ -108,7 +108,15 @@ func configurationWaitTimeout(timeout time.Duration) time.Duration {
 }
 
 func (n *RaftNode) prepareConfigurationEntry(kind RaftEntryType, data []byte) (*raftProposal, error) {
-	record, err := decodeRaftConfigurationChange(data)
+	var record raftConfigurationChange
+	var err error
+	if kind == RaftEntryLearnerAdmission {
+		var admission raftLearnerAdmission
+		admission, err = decodeLearnerAdmission(data)
+		record = admission.change
+	} else {
+		record, err = decodeRaftConfigurationChange(data)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +149,11 @@ func (a *RaftActor) configurationAdvanceReady() bool {
 
 func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool {
 	message, requested := operation.request.message.(RaftRuntimeChangeConfiguration)
+	admission, admitting := operation.request.message.(RaftRuntimeAdmitLearner)
+	if admitting {
+		message = RaftRuntimeChangeConfiguration{ExpectedVersion: admission.ExpectedVersion, Timeout: admission.Timeout}
+		requested = true
+	}
 	if !requested {
 		if _, ok := operation.request.message.(raftConfigurationAdvance); !ok {
 			return false
@@ -151,8 +164,11 @@ func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool
 	kind := RaftEntryConfigurationFinal
 	if requested {
 		kind = RaftEntryConfiguration
+		if admitting {
+			kind = RaftEntryLearnerAdmission
+		}
 		err = a.available()
-		if err == nil && (message.Timeout < 0 || message.ExpectedVersion == 0 || operation.request.sender == nil || !validRaftMemberCount(len(message.Voters), len(message.Learners))) {
+		if err == nil && (message.Timeout < 0 || message.ExpectedVersion == 0 || operation.request.sender == nil || !admitting && !validRaftMemberCount(len(message.Voters), len(message.Learners))) {
 			err = ErrInvalidRaftConfigurationRequest
 		}
 		if err == nil && a.node.role != RaftLeader {
@@ -165,7 +181,11 @@ func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool
 			err = ErrRaftConfigurationConflict
 		}
 		if err == nil {
-			data, err = a.node.configurationData(message.Voters, message.Learners)
+			if admitting {
+				data, err = a.learnerAdmissionData(admission.ID)
+			} else {
+				data, err = a.node.configurationData(message.Voters, message.Learners)
+			}
 		}
 	} else if a.configurationAdvanceReady() {
 		data, err = a.node.configurationCompletionData()
@@ -184,6 +204,10 @@ func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool
 	}
 	if requested {
 		record, _ := decodeRaftConfigurationChange(data) // 已由配置准备校验，等待记录只保存规范目标的指纹。
+		if admitting {
+			decoded, _ := decodeLearnerAdmission(data)
+			record = decoded.change
+		}
 		target := a.node.config
 		target.Version, target.Voters, target.Learners = record.Version, record.Voters, record.Learners
 		a.configurationWait = &raftConfigurationWait{sender: operation.request.sender, target: raftConfigurationIdentity(target), public: message.public,
@@ -218,7 +242,7 @@ func (a *RaftActor) checkConfigurationWait(ctx raftRuntimeContext) {
 	if err == nil {
 		progress := a.node.configuration
 		// 完成记录可能同时移除本地 Leader，先确认已稳定的目标，再判断失权。
-		if progress != nil && progress.jointIndex == 0 && progress.stable.Version == wait.result.Version && raftConfigurationIdentity(progress.stable) == wait.target && a.applied == a.node.hard.Commit {
+		if progress != nil && progress.jointIndex == 0 && progress.pendingAdmission == nil && progress.stable.Version == wait.result.Version && raftConfigurationIdentity(progress.stable) == wait.target && a.applied == a.node.hard.Commit {
 			a.configurationWait = nil
 			replyConfiguration(ctx, wait.sender, wait.result, wait.public)
 			return
