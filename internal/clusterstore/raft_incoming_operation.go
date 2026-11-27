@@ -111,6 +111,9 @@ func (a *RaftActor) duringPersistence(ctx vivid.ActorContext, message vivid.Mess
 	case RaftRuntimeLocalGet:
 		a.localGet(ctx, m)
 		return true
+	case RaftRuntimeLearnerConfirmationRequest:
+		a.learnerConfirmation(ctx, m.ID)
+		return true
 	case RaftRuntimeLocalLog:
 		a.read(ctx, m.After)
 		return true

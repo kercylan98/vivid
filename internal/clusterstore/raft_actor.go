@@ -114,7 +114,7 @@ type RaftActor struct {
 	pending              map[uint64]*raftWrite
 	pendingBytes         uint64
 	bootstrapBytes       uint64                // 待接纳写出共享总额度，并至少为原组保留一个最大复制包
-	readPending          map[uint64]*raftWrite // 与复制分别持有每成员一个写出，共用字节额度
+	readPending          map[uint64]*raftWrite // 读取及预留确认与复制分开，每目标一个写出，共用字节额度
 	reads                []raftReadWait
 	readRequest          uint64
 	executions           map[uint64]raftExecutionWait
@@ -124,9 +124,11 @@ type RaftActor struct {
 	heartbeatDeadline    time.Time
 	status               RaftStatus
 	err                  error
-	registration         []byte                    // 规范化初始登记，只在管理与恢复边界使用
-	registrationRevision uint64                    // 最近校验并发布的登记版本
-	initialRoutes        map[uint64]vivid.ActorRef // 锚定路径的原始联络表，重建时不沿用旧运行期表
+	registration         []byte                         // 规范化初始登记，只在管理与恢复边界使用
+	registrationRevision uint64                         // 最近校验并发布的登记版本
+	initialRoutes        map[uint64]vivid.ActorRef      // 锚定路径的原始联络表，重建时不沿用旧运行期表
+	learnerConfirmations map[uint64]learnerConfirmation // 仅本任Leader的预留确认，不代替成员角色
+	learnerNext          int
 }
 
 func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
@@ -233,6 +235,8 @@ func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitte
 		a.localGet(ctx, message)
 	case RaftRuntimeRoute:
 		ctx.Reply(RaftRuntimeResult{Err: a.route(message)})
+	case RaftRuntimeLearnerConfirmationRequest:
+		a.learnerConfirmation(ctx, message.ID)
 	case raftActorTick:
 		if message.lifetime == a.lifetime && a.available() == nil {
 			now := time.Now()
@@ -270,6 +274,7 @@ func (a *RaftActor) start(ctx raftRuntimeContext) {
 		a.opts.Routes = maps.Clone(a.initialRoutes)
 	}
 	a.registration, a.registrationRevision = nil, 0
+	a.learnerConfirmations, a.learnerNext = nil, 0
 	if len(a.opts.Config.Registration) != 0 {
 		command, err := RegisterMembersCommand(0, a.opts.Config.Registration)
 		if err != nil {
@@ -367,6 +372,10 @@ func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 	if a.available() != nil {
 		return
 	}
+	a.confirmLearner(ctx)
+	if a.available() != nil {
+		return
+	}
 	for _, id := range a.node.targets {
 		peer := a.node.peers[id]
 		if peer == nil || !peer.snapshot || a.pending[id] != nil {
@@ -386,7 +395,10 @@ func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) {
 	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
 	activity := false
-	if len(data) >= 8 && string(data[:8]) == snapshotPacketMagic {
+	if len(data) >= 8 && string(data[:8]) == learnerConfirmationMagic {
+		a.receiveLearnerConfirmation(ctx, data)
+		return
+	} else if len(data) >= 8 && string(data[:8]) == snapshotPacketMagic {
 		packet, err := DecodeSnapshotPacket(data)
 		if err != nil {
 			return
@@ -641,4 +653,5 @@ func (a *RaftActor) close() {
 	a.node, a.storage, a.transfer, a.pending, a.pendingBytes, a.bootstrapBytes = nil, nil, nil, nil, 0, 0
 	a.readPending = nil
 	a.store = nil
+	a.learnerConfirmations, a.learnerNext = nil, 0
 }

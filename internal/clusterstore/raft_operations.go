@@ -233,7 +233,7 @@ func (a *RaftActor) enqueueOperation(ctx vivid.ActorContext, message vivid.Messa
 
 func raftReadOnlyOperation(message vivid.Message) bool {
 	switch m := message.(type) {
-	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest:
+	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest, RaftRuntimeLearnerConfirmationRequest:
 		return true
 	case *RaftControlRequest:
 		return m != nil && (m.Operation == RaftControlLocate || m.Operation == RaftControlGet)
@@ -265,6 +265,8 @@ func raftOperationSize(message vivid.Message) (uint64, bool) {
 		}
 		return 0, true
 	case RaftRuntimeCompact, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest:
+		return 0, true
+	case RaftRuntimeLearnerConfirmationRequest:
 		return 0, true
 	}
 	return 0, false
@@ -488,6 +490,8 @@ func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Messag
 		ctx.Reply(RaftRuntimeResult{Err: err})
 	case RaftRuntimeLocalLog:
 		ctx.Reply(RaftRuntimeLog{Err: err})
+	case RaftRuntimeLearnerConfirmationRequest:
+		ctx.Reply(RaftRuntimeLearnerConfirmation{ID: m.ID, Err: err})
 	case *RaftControlRequest:
 		if m == nil {
 			return

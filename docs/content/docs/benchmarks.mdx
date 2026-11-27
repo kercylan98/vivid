@@ -97,6 +97,10 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="learner-reservation" />
 
+`BenchmarkLearnerConfirmation_Codec` 测量单个 128 字节预留询问或响应的编解码及完整性校验，不包含运行时状态核对。`BenchmarkLearnerConfirmation_RoundTrip` 使用两个已登记编号和一个待接纳副本，每次重新发起询问，核对两端已应用状态并消费响应；使用内存节点和测试邮箱，写出完成由基准驱动，不包含 Actor 调度、Remoting 信封编解码、网络或 WAL。确认只记录目标已应用指定预留，不表示持续健康、日志追平或已取得 Learner 资格，以上结果均不代表完整加入耗时。
+
+<BenchmarkResults group="learner-confirmation" />
+
 ## 复制包编解码
 
 `BenchmarkRaftPacket_EncodeDecode` 每次编码并解码一个普通复制包，包含一个 64 字节的普通条目及完整性校验。消息预先创建，计时包含输出缓冲与解码条目分配，不包含 Remoting 信封、网络、持久化或状态机应用。

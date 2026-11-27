@@ -52,6 +52,13 @@ func runRaftBootstrapTCP(t *testing.T, compact bool) {
 	}
 	config, err := store.PrepareRaftBootstrap(coordinationInitialConfig(source.options.ClusterOptions, 1), 4)
 	require.NoError(t, err)
+	reservation, err := store.PrepareLearnerReservation(coordinationInitialConfig(source.options.ClusterOptions, 1), 4)
+	require.NoError(t, err)
+	result, err = source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: reservation}, time.Second).Result()
+	require.NoError(t, err)
+	reserved := result.(clusterstore.RaftRuntimeExecution)
+	require.NoError(t, reserved.Err)
+	require.True(t, reserved.Result.Applied)
 	if compact {
 		for index := range 5 {
 			result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: fmt.Sprint(index), Value: bytes.Repeat([]byte("v"), 1<<20)}}, time.Second).Result()
@@ -86,6 +93,16 @@ func runRaftBootstrapTCP(t *testing.T, compact bool) {
 	require.NoError(t, err)
 	// Leader 从已提交登记自行发现目标；不由测试构造或手工发送复制包。
 	require.Eventually(t, func() bool { return status().RegistrationRevision == executed.Index }, 3*time.Second, 5*time.Millisecond)
+	confirmed := func() clusterstore.RaftRuntimeLearnerConfirmation {
+		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeLearnerConfirmationRequest{ID: 4}, time.Second).Result()
+		require.NoError(t, err)
+		confirmation := result.(clusterstore.RaftRuntimeLearnerConfirmation)
+		require.NoError(t, confirmation.Err)
+		return confirmation
+	}
+	require.Eventually(t, func() bool { return confirmed().Confirmed }, 3*time.Second, 5*time.Millisecond)
+	require.Equal(t, reserved.Index, confirmed().Revision)
+	require.GreaterOrEqual(t, confirmed().Applied, reserved.Index)
 	if compact {
 		snapshot, err := source.CoordinationStatus(time.Second).Result()
 		require.NoError(t, err)
@@ -130,6 +147,10 @@ func runRaftBootstrapTCP(t *testing.T, compact bool) {
 			return record.Err == nil && record.Exists && bytes.Equal(record.Value, []byte("value"))
 		}, 3*time.Second, 5*time.Millisecond, "round=%d, target=%+v", round, status())
 		require.True(t, status().Bootstrapping)
+		require.Eventually(t, func() bool { return confirmed().Confirmed }, 3*time.Second, 5*time.Millisecond)
+		leader, err := source.CoordinationStatus(time.Second).Result()
+		require.NoError(t, err)
+		require.Equal(t, leader.Term, confirmed().Term)
 	}
 	current = status()
 	// 更高任期的合法选票请求也不能让待接纳副本投票或观察该任期。
