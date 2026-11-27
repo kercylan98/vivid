@@ -207,6 +207,8 @@ func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitte
 		a.checkConfigurationWait(ctx)
 	}()
 	switch message := value.(type) {
+	case RaftRuntimeBootstrapRequest:
+		a.bootstrap(ctx, message.ID)
 	case RaftRuntimeConfigurationRequest:
 		a.configuration(ctx, false)
 	case CoordinationConfigurationRequest:

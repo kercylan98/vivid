@@ -79,14 +79,14 @@ z
     </g>
     <g id="xtick_2">
      <g id="line2d_3">
-      <path d="M 269.614948 162.9504
-L 269.614948 31.7952
+      <path d="M 268.836372 162.9504
+L 268.836372 31.7952
 " clip-path="url(#p9b4e508316)" style="fill: none; stroke: #3f3f46; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_4"/>
      <g id="text_2">
       <!-- 20 -->
-      <g style="fill: #e4e4e7" transform="translate(263.252448 178.548837) scale(0.1 -0.1)">
+      <g style="fill: #e4e4e7" transform="translate(262.473872 178.548837) scale(0.1 -0.1)">
        <defs>
         <path id="DejaVuSans-32" d="M 1228 531
 L 3431 531
@@ -120,14 +120,14 @@ z
     </g>
     <g id="xtick_3">
      <g id="line2d_5">
-      <path d="M 373.341895 162.9504
-L 373.341895 31.7952
+      <path d="M 371.784743 162.9504
+L 371.784743 31.7952
 " clip-path="url(#p9b4e508316)" style="fill: none; stroke: #3f3f46; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_6"/>
      <g id="text_3">
       <!-- 40 -->
-      <g style="fill: #e4e4e7" transform="translate(366.979395 178.548837) scale(0.1 -0.1)">
+      <g style="fill: #e4e4e7" transform="translate(365.422243 178.548837) scale(0.1 -0.1)">
        <defs>
         <path id="DejaVuSans-34" d="M 2419 4116
 L 825 1625
@@ -156,14 +156,14 @@ z
     </g>
     <g id="xtick_4">
      <g id="line2d_7">
-      <path d="M 477.068843 162.9504
-L 477.068843 31.7952
+      <path d="M 474.733115 162.9504
+L 474.733115 31.7952
 " clip-path="url(#p9b4e508316)" style="fill: none; stroke: #3f3f46; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_8"/>
      <g id="text_4">
       <!-- 60 -->
-      <g style="fill: #e4e4e7" transform="translate(470.706343 178.548837) scale(0.1 -0.1)">
+      <g style="fill: #e4e4e7" transform="translate(468.370615 178.548837) scale(0.1 -0.1)">
        <defs>
         <path id="DejaVuSans-36" d="M 2113 2584
 Q 1688 2584 1439 2293
@@ -203,14 +203,14 @@ z
     </g>
     <g id="xtick_5">
      <g id="line2d_9">
-      <path d="M 580.795791 162.9504
-L 580.795791 31.7952
+      <path d="M 577.681487 162.9504
+L 577.681487 31.7952
 " clip-path="url(#p9b4e508316)" style="fill: none; stroke: #3f3f46; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_10"/>
      <g id="text_5">
       <!-- 80 -->
-      <g style="fill: #e4e4e7" transform="translate(574.433291 178.548837) scale(0.1 -0.1)">
+      <g style="fill: #e4e4e7" transform="translate(571.318987 178.548837) scale(0.1 -0.1)">
        <defs>
         <path id="DejaVuSans-38" d="M 2034 2216
 Q 1584 2216 1326 1975
@@ -738,8 +738,8 @@ z
 " style="stroke: #60a5fa; stroke-opacity: 0.8"/>
     </defs>
     <g clip-path="url(#p9b4e508316)">
-     <use xlink:href="#m34a042d11d" x="622.531884" y="90.159264" style="fill: #60a5fa; fill-opacity: 0.8; stroke: #60a5fa; stroke-opacity: 0.8"/>
-     <use xlink:href="#m34a042d11d" x="623.511258" y="97.3728" style="fill: #60a5fa; fill-opacity: 0.8; stroke: #60a5fa; stroke-opacity: 0.8"/>
+     <use xlink:href="#m34a042d11d" x="618.756754" y="90.159264" style="fill: #60a5fa; fill-opacity: 0.8; stroke: #60a5fa; stroke-opacity: 0.8"/>
+     <use xlink:href="#m34a042d11d" x="625.572812" y="97.3728" style="fill: #60a5fa; fill-opacity: 0.8; stroke: #60a5fa; stroke-opacity: 0.8"/>
      <use xlink:href="#m34a042d11d" x="626.688" y="104.586336" style="fill: #60a5fa; fill-opacity: 0.8; stroke: #60a5fa; stroke-opacity: 0.8"/>
     </g>
    </g>
@@ -753,11 +753,11 @@ z
 " style="stroke: #18181b; stroke-width: 0.8"/>
     </defs>
     <g clip-path="url(#p9b4e508316)">
-     <use xlink:href="#m3b8101e0c8" x="623.511258" y="97.3728" style="fill: #60a5fa; stroke: #18181b; stroke-width: 0.8"/>
+     <use xlink:href="#m3b8101e0c8" x="625.572812" y="97.3728" style="fill: #60a5fa; stroke: #18181b; stroke-width: 0.8"/>
     </g>
    </g>
    <g id="LineCollection_1">
-    <path d="M 622.531884 97.3728
+    <path d="M 618.756754 97.3728
 L 626.688 97.3728
 " clip-path="url(#p9b4e508316)" style="fill: none; stroke: #60a5fa; stroke-opacity: 0.6; stroke-width: 2"/>
    </g>

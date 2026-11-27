@@ -9,7 +9,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 | 项目 | 条件 |
 | --- | --- |
-| 测量日期 | 2026-11-27 |
+| 测量日期 | 2026-11-28 |
 | 工具链 | Go 1.27.0 |
 | 平台 | Windows / amd64 |
 | CPU | Intel Core i5-10400F @ 2.90GHz，12 个逻辑处理器 |
@@ -86,6 +86,8 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 <BenchmarkResults group="registration-routes" />
 
 `BenchmarkRaftBootstrap_Prepare` 从已应用的 3 项或 256 项登记准备一个待接纳副本的内部引导身份，包含原组声明校验、登记解码和独立副本构造，不包含 WAL、网络、复制或正式成员接纳。当前尚未开放未知节点加入，此项不能代表完整加入耗时。
+
+`BenchmarkRaftBootstrap_Handoff` 使用 1 个初始投票节点、3 项或 256 项登记及一个已应用预留，测量固定引导身份与原组地址的导出，包含绑定校验和配置副本构造，不包含 Actor 调度、WAL、网络或完整加入流程。登记追加后仍使用首次预留的身份依据。
 
 <BenchmarkResults group="bootstrap" />
 

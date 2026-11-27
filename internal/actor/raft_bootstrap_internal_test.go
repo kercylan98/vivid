@@ -65,6 +65,25 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	reserved := result.(clusterstore.RaftRuntimeExecution)
 	require.NoError(t, reserved.Err)
 	require.True(t, reserved.Result.Applied)
+	// 预留后继续追加登记，重新取得的引导身份仍须匹配目标原WAL。
+	command, err = clusterstore.RegisterMembersCommand(executed.Index, []clusterstore.RegisteredMember{{ID: 1, Address: address}, {ID: 4, Address: target}, {ID: 5, Address: "127.0.0.1:1"}})
+	require.NoError(t, err)
+	result, err = source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: command}, time.Second).Result()
+	require.NoError(t, err)
+	registered := result.(clusterstore.RaftRuntimeExecution)
+	require.NoError(t, registered.Err)
+	require.True(t, registered.Result.Applied)
+	handoff := func() clusterstore.RaftRuntimeBootstrap {
+		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeBootstrapRequest{ID: 4}, time.Second).Result()
+		require.NoError(t, err)
+		value := result.(clusterstore.RaftRuntimeBootstrap)
+		require.NoError(t, value.Err)
+		require.Equal(t, config, value.Config)
+		require.Equal(t, reserved.Index, value.ReservationRevision)
+		require.Equal(t, registered.Index, value.RegistrationRevision)
+		return value
+	}
+	require.False(t, handoff().Admitted)
 	if compact {
 		for index := range 5 {
 			result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: fmt.Sprint(index), Value: bytes.Repeat([]byte("v"), 1<<20)}}, time.Second).Result()
@@ -77,10 +96,11 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	}
 	path := filepath.Join(t.TempDir(), "joining.wal")
 	start := func(create bool) (*System, vivid.ActorRef) {
+		bootstrap := handoff()
 		system := publicVirtualSystem(t, target)
 		self, err := NewRef(target, "/@coordination")
 		require.NoError(t, err)
-		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Path: path, Config: config, Create: create, Routes: map[uint64]vivid.ActorRef{1: source.coordinationRef, 4: self}, HeartbeatInterval: 5 * time.Millisecond, ElectionMin: 30 * time.Millisecond, ElectionMax: 60 * time.Millisecond})
+		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Path: path, Config: bootstrap.Config, Create: create, Routes: map[uint64]vivid.ActorRef{1: source.coordinationRef, 4: self}, HeartbeatInterval: 5 * time.Millisecond, ElectionMin: 30 * time.Millisecond, ElectionMax: 60 * time.Millisecond})
 		require.NoError(t, err)
 		ref, err := system.ActorOf(driver, vivid.WithActorName("@coordination"))
 		require.NoError(t, err)
@@ -98,7 +118,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	group, err := clusterstore.RaftControlGroup(config)
 	require.NoError(t, err)
 	// Leader 从已提交登记自行发现目标；不由测试构造或手工发送复制包。
-	require.Eventually(t, func() bool { return status().RegistrationRevision == executed.Index }, 3*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return status().RegistrationRevision == registered.Index }, 3*time.Second, 5*time.Millisecond)
 	confirmed := func() clusterstore.RaftRuntimeLearnerConfirmation {
 		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeLearnerConfirmationRequest{ID: 4}, time.Second).Result()
 		require.NoError(t, err)
@@ -138,7 +158,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	}
 	require.NoError(t, system.Stop(3*time.Second))
 	system, ref = start(false)
-	require.Equal(t, executed.Index, status().RegistrationRevision)
+	require.Equal(t, registered.Index, status().RegistrationRevision)
 	require.Equal(t, !admit, status().Bootstrapping)
 	for round := range 2 {
 		if round == 1 {
@@ -185,6 +205,13 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 		require.Eventually(t, func() bool { return status().ConfigurationVersion == 3 && !status().Learner }, 3*time.Second, 5*time.Millisecond)
 		// 两投票节点失去一人不能重新选主；保留原组多数派契约。
 		require.Equal(t, clusterstore.RaftFollower, status().Role)
+		result, err := system.Ask(ref, clusterstore.RaftRuntimeBootstrapRequest{ID: 4}, time.Second).Result()
+		require.NoError(t, err)
+		reexported := result.(clusterstore.RaftRuntimeBootstrap)
+		require.NoError(t, reexported.Err)
+		require.Equal(t, config, reexported.Config)
+		require.True(t, reexported.Admitted)
+		require.False(t, reexported.Removed)
 		require.NoError(t, system.Stop(3*time.Second))
 		system, ref = start(false)
 		require.EqualValues(t, 3, status().ConfigurationVersion)
