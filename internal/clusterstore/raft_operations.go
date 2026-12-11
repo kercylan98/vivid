@@ -233,7 +233,7 @@ func (a *RaftActor) enqueueOperation(ctx vivid.ActorContext, message vivid.Messa
 
 func raftReadOnlyOperation(message vivid.Message) bool {
 	switch m := message.(type) {
-	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest, RaftRuntimeLearnerConfirmationRequest, RaftRuntimeBootstrapRequest:
+	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest, RaftRuntimeLearnerConfirmationRequest, RaftRuntimeBootstrapRequest, RaftRuntimeLearnerPreparationRequest:
 		return true
 	case *RaftControlRequest:
 		return m != nil && (m.Operation == RaftControlLocate || m.Operation == RaftControlGet)
@@ -243,6 +243,8 @@ func raftReadOnlyOperation(message vivid.Message) bool {
 
 func raftOperationSize(message vivid.Message) (uint64, bool) {
 	switch m := message.(type) {
+	case RaftRuntimePrepareLearner:
+		return uint64(len(m.Address)), true
 	case RaftRuntimeAdmitLearner:
 		return 0, true
 	case RaftRuntimeChangeConfiguration:
@@ -268,7 +270,7 @@ func raftOperationSize(message vivid.Message) (uint64, bool) {
 		return 0, true
 	case RaftRuntimeCompact, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest:
 		return 0, true
-	case RaftRuntimeLearnerConfirmationRequest, RaftRuntimeBootstrapRequest:
+	case RaftRuntimeLearnerConfirmationRequest, RaftRuntimeBootstrapRequest, RaftRuntimeLearnerPreparationRequest:
 		return 0, true
 	}
 	return 0, false
@@ -286,11 +288,14 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 		a.checkConfigurationWait(ctx)
 		configuration := !advanced && a.configurationAdvanceReady()
 		registration := !advanced && a.registrationAdvanceReady()
-		control := (configuration || registration || q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
+		preparation := !advanced && a.learnerPreparationAdvanceReady()
+		control := (configuration || registration || preparation || q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
 		if control && registration {
 			request.message, advanced = raftRegistrationAdvance{}, true
 		} else if control && configuration {
 			request.message, advanced = raftConfigurationAdvance{}, true
+		} else if control && preparation {
+			request.message, advanced = raftLearnerPreparationAdvance{}, true
 		} else if control && q.tick != nil {
 			request.message, q.tick = *q.tick, nil
 		} else if control {
@@ -315,7 +320,7 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 			continue
 		}
 		q.active = operation
-		prepared := a.prepareRegistrationOperation(operation) || a.prepareConfigurationOperation(operation) || a.prepareProposalOperation(operation) || a.prepareWireOperation(operation) || a.prepareCampaignOperation(operation)
+		prepared := a.prepareLearnerOperation(operation) || a.prepareRegistrationOperation(operation) || a.prepareConfigurationOperation(operation) || a.prepareProposalOperation(operation) || a.prepareWireOperation(operation) || a.prepareCampaignOperation(operation)
 		if prepared && operation.persistence() == nil {
 			q.active = nil
 			q.bytes -= request.size
@@ -352,6 +357,11 @@ func (r raftOperationRequest) expired() error {
 	var timeout time.Duration
 	var execution bool
 	switch m := r.message.(type) {
+	case RaftRuntimePrepareLearner:
+		if m.Timeout >= 0 && time.Since(r.admitted) >= configurationWaitTimeout(m.Timeout) {
+			return ErrRaftExecutionTimeout
+		}
+		return nil
 	case RaftRuntimeAdmitLearner:
 		if m.Timeout >= 0 && time.Since(r.admitted) >= configurationWaitTimeout(m.Timeout) {
 			return ErrRaftConfigurationTimeout
@@ -396,6 +406,8 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 	q.bytes -= operation.request.size
 	if operation.proposal != nil && operation.err == nil {
 		switch operation.request.message.(type) {
+		case RaftRuntimePrepareLearner, raftLearnerPreparationAdvance:
+			a.finishLearnerOperation(operation)
 		case raftRegistrationAdvance:
 			a.finishRegistrationOperation(operation)
 		case RaftRuntimeChangeConfiguration, RaftRuntimeAdmitLearner, raftConfigurationAdvance:
@@ -416,6 +428,11 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 	if operation.err != nil {
 		a.fail(operation.err)
 		found := false
+		switch operation.request.message.(type) {
+		case RaftRuntimePrepareLearner, raftLearnerPreparationAdvance:
+			a.endLearnerPreparation(&operation.context, operation.err)
+			found = true
+		}
 		if _, configuration := operation.request.message.(RaftRuntimeChangeConfiguration); configuration {
 			a.endConfigurationWait(&operation.context, operation.err)
 			found = true
@@ -477,6 +494,10 @@ func (a *RaftActor) rejectQueuedOperations(ctx vivid.ActorContext, err error) {
 
 func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Message, err error) {
 	switch m := message.(type) {
+	case RaftRuntimePrepareLearner:
+		ctx.Reply(RaftRuntimeLearnerPreparation{ID: m.ID, Err: err})
+	case RaftRuntimeLearnerPreparationRequest:
+		ctx.Reply(RaftRuntimeLearnerPreparation{ID: m.ID, Err: err})
 	case RaftRuntimeBootstrapRequest:
 		ctx.Reply(RaftRuntimeBootstrap{Err: err})
 	case RaftRuntimeAdmitLearner:

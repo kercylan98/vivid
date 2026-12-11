@@ -120,6 +120,7 @@ type RaftActor struct {
 	executions           map[uint64]raftExecutionWait
 	executionTerm        uint64
 	configurationWait    *raftConfigurationWait
+	learnerPreparation   *raftLearnerPreparation // 有界为一个等待者，恢复及继续只依赖已提交状态
 	electionDeadline     time.Time
 	heartbeatDeadline    time.Time
 	status               RaftStatus
@@ -207,6 +208,8 @@ func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitte
 		a.checkConfigurationWait(ctx)
 	}()
 	switch message := value.(type) {
+	case RaftRuntimeLearnerPreparationRequest:
+		ctx.Reply(a.learnerPreparationStatus(message.ID))
 	case RaftRuntimeBootstrapRequest:
 		a.bootstrap(ctx, message.ID)
 	case RaftRuntimeConfigurationRequest:
@@ -631,9 +634,10 @@ func (a *RaftActor) apply(ctx raftRuntimeContext) {
 		return
 	}
 	var applied func(RaftEntry, Result)
-	if len(a.executions) != 0 {
+	if len(a.executions) != 0 || a.learnerPreparation != nil {
 		applied = func(entry RaftEntry, result Result) {
 			a.appliedExecution(ctx, entry, result, time.Now())
+			a.appliedLearnerPreparation(entry, result)
 		}
 	}
 	store, err := replayRaftStore(a.node, a.store, applied)

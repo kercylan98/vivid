@@ -230,6 +230,7 @@ func (a *RaftActor) finishConfigurationOperation(operation *raftOperation) {
 }
 
 func (a *RaftActor) checkConfigurationWait(ctx raftRuntimeContext) {
+	a.checkLearnerPreparation(ctx)
 	wait := a.configurationWait
 	if wait == nil {
 		return

@@ -102,6 +102,9 @@ func (a *RaftActor) duringPersistence(ctx vivid.ActorContext, message vivid.Mess
 		return false
 	}
 	switch m := message.(type) {
+	case RaftRuntimeLearnerPreparationRequest:
+		ctx.Reply(a.learnerPreparationStatus(m.ID))
+		return true
 	case RaftRuntimeBootstrapRequest:
 		a.bootstrap(ctx, m.ID)
 		return true

@@ -35,23 +35,16 @@ func TestRaftBootstrapSuccessor_TCPAndRestart(t *testing.T) {
 		require.True(t, value.Result.Applied)
 		return value
 	}
-	command, err := clusterstore.RegisterMembersCommand(revision, []clusterstore.RegisteredMember{{ID: 1, Address: address}, {ID: 4, Address: successorAddress}})
-	require.NoError(t, err)
-	registered := execute(source, source.coordinationRef, command)
-	// 从真实已提交日志准备首个预留；后续目标的实际身份均通过运行时交接查询取得。
-	result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeLocalLog{}, time.Second).Result()
-	require.NoError(t, err)
-	var store clusterstore.Store
-	for _, entry := range result.(clusterstore.RaftRuntimeLog).Entries {
-		decoded, err := clusterstore.DecodeCommand(entry.Data)
+	prepare := func(system *System, ref vivid.ActorRef, id uint64, address string) clusterstore.RaftRuntimeLearnerPreparation {
+		result, err := system.Ask(ref, clusterstore.RaftRuntimePrepareLearner{ID: id, Address: address}, 6*time.Second).Result()
 		require.NoError(t, err)
-		_, err = store.Apply(entry.Index, decoded)
-		require.NoError(t, err)
+		value := result.(clusterstore.RaftRuntimeLearnerPreparation)
+		require.NoError(t, value.Err)
+		require.Equal(t, clusterstore.RaftLearnerReserved, value.Phase)
+		return value
 	}
 	initial := coordinationInitialConfig(source.options.ClusterOptions, 1)
-	command, err = store.PrepareLearnerReservation(initial, 4)
-	require.NoError(t, err)
-	execute(source, source.coordinationRef, command)
+	prepared := prepare(source, source.coordinationRef, 4, successorAddress)
 	handoff := func(system *System, ref vivid.ActorRef, id uint64) clusterstore.RaftRuntimeBootstrap {
 		result, err := system.Ask(ref, clusterstore.RaftRuntimeBootstrapRequest{ID: id}, time.Second).Result()
 		require.NoError(t, err)
@@ -83,14 +76,14 @@ func TestRaftBootstrapSuccessor_TCPAndRestart(t *testing.T) {
 		require.NoError(t, value.Err)
 		return value
 	}
-	successorConfig := handoff(source, source.coordinationRef, 4).Config
+	successorConfig := prepared.Config
 	successorPath := filepath.Join(t.TempDir(), "successor.wal")
 	successor, successorRef := start(successorAddress, successorPath, successorConfig, true)
 	require.Eventually(t, func() bool {
 		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeLearnerConfirmationRequest{ID: 4}, time.Second).Result()
 		return err == nil && result.(clusterstore.RaftRuntimeLearnerConfirmation).Confirmed
 	}, 5*time.Second, 5*time.Millisecond)
-	result, err = source.Ask(source.coordinationRef, clusterstore.RaftRuntimeAdmitLearner{ID: 4, ExpectedVersion: 1}, 3*time.Second).Result()
+	result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeAdmitLearner{ID: 4, ExpectedVersion: 1}, 3*time.Second).Result()
 	require.NoError(t, err)
 	require.NoError(t, result.(clusterstore.RaftRuntimeConfigurationResult).Err)
 	require.Eventually(t, func() bool {
@@ -111,27 +104,14 @@ func TestRaftBootstrapSuccessor_TCPAndRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, result.(clusterstore.RaftRuntimeConfigurationResult).Err)
 	require.NoError(t, source.Stop(3*time.Second))
-	command, err = clusterstore.RegisterMembersCommand(registered.Index, []clusterstore.RegisteredMember{{ID: 1, Address: address}, {ID: 4, Address: successorAddress}, {ID: 5, Address: targetAddress}})
-	require.NoError(t, err)
-	registered = execute(successor, successorRef, command)
-	// 仅用已确认的登记命令准备内部预留，不依赖可能已被自动压缩的诊断日志。
-	for store.Index()+1 < registered.Index {
-		_, err = store.Apply(store.Index()+1, clusterstore.Command{})
-		require.NoError(t, err)
-	}
-	applied, err := store.Apply(registered.Index, command)
-	require.NoError(t, err)
-	require.True(t, applied.Applied)
-	command, err = store.PrepareLearnerReservation(initial, 5)
-	require.NoError(t, err)
-	execute(successor, successorRef, command)
+	prepared = prepare(successor, successorRef, 5, targetAddress)
 	execute(successor, successorRef, clusterstore.Command{Operation: clusterstore.Put, Key: "large", Value: bytes.Repeat([]byte("v"), 1<<20)})
-	config := handoff(successor, successorRef, 5).Config
+	config := prepared.Config
 	path := filepath.Join(t.TempDir(), "target.wal")
 	target, targetRef := start(targetAddress, path, config, true)
 	require.Eventually(t, func() bool {
 		current := status(target, targetRef)
-		return current.RegistrationRevision == registered.Index && current.BaseIndex >= registered.Index
+		return current.RegistrationRevision == prepared.RegistrationRevision && current.BaseIndex >= prepared.RegistrationRevision
 	}, 8*time.Second, 5*time.Millisecond, "新Leader须自行准备并发送引导快照")
 	require.True(t, status(target, targetRef).Bootstrapping)
 	require.NoError(t, target.Stop(3*time.Second))
@@ -145,4 +125,9 @@ func TestRaftBootstrapSuccessor_TCPAndRestart(t *testing.T) {
 		return err == nil && result.(clusterstore.RaftRuntimeRecord).Exists
 	}, 5*time.Second, 5*time.Millisecond)
 	require.True(t, status(target, targetRef).Bootstrapping)
+	// 重启后以相同身份继续只读取已有预留，不新增登记或日志。
+	again := prepare(successor, successorRef, 5, targetAddress)
+	require.Zero(t, again.Index)
+	require.Equal(t, prepared.Config, again.Config)
+	require.Equal(t, prepared.ReservationRevision, again.ReservationRevision)
 }
