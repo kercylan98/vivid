@@ -116,6 +116,10 @@ type ActorSystem interface {
 	// CoordinationLearner 查询本地已应用的准备阶段，不写入或等待远端，不提供线性一致读。
 	CoordinationLearner(id uint64, timeout ...time.Duration) Future[CoordinationLearnerPreparation]
 
+	// AdmitCoordinationLearner 在本地Leader等待预留确认并正式接纳，不改变投票集合。
+	// 预算沿用 admission.Timeout；结果未知后查询 CoordinationLearner 与 CoordinationConfiguration。
+	AdmitCoordinationLearner(admission CoordinationLearnerAdmission) Future[CoordinationConfigurationResult]
+
 	// ChangeCoordinationConfiguration 在本地托管 Leader 上提交一次完整目标，不自动转发或重试。
 	// 成功等待稳定并应用；变更预算由 change.Timeout 控制，不套用默认 Ask 超时。
 	// 结果未知时先查询实际配置，不能盲目重发；Close 只结束当前等待。

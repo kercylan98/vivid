@@ -174,6 +174,20 @@ type CoordinationLearnerRequest struct {
 	Timeout time.Duration
 }
 
+// CoordinationLearnerAdmission 等待目标在本任确认指定预留，再提交正式Learner接纳。
+// Timeout 默认5秒，包含排队、确认和提交；不授予投票权，不自动转发或重试。
+type CoordinationLearnerAdmission struct {
+	ID, ReservationRevision, ExpectedVersion uint64
+	Timeout                                  time.Duration
+}
+
+func (r CoordinationLearnerAdmission) Validate() error {
+	if r.ID == 0 || r.ReservationRevision == 0 || r.ExpectedVersion == 0 || r.Timeout < 0 {
+		return ErrorIllegalArgument.WithMessage("learner admission requires an ID, reservation revision, configuration version and nonnegative timeout")
+	}
+	return nil
+}
+
 func (r CoordinationLearnerRequest) Validate() error {
 	if r.ID == 0 || r.Timeout < 0 {
 		return ErrorIllegalArgument.WithMessage("learner preparation requires a nonzero ID and nonnegative timeout")
@@ -217,7 +231,7 @@ func (e *CoordinationLearnerError) Error() string {
 func (e *CoordinationLearnerError) Unwrap() error { return e.Err }
 
 // CoordinationConfigurationResult 成功时表示目标版本已经稳定并应用。
-// Index/Term 标识本次联合提案，不提供后续业务操作的多数派授权。
+// Index/Term 标识本次配置或Learner接纳提案，不提供后续业务操作的多数派授权。
 type CoordinationConfigurationResult struct {
 	Version, Index, Term uint64
 }

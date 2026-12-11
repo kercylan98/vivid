@@ -7,6 +7,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/kercylan98/vivid"
 )
 
 const (
@@ -130,10 +132,81 @@ func checkAdmissionBinding(config RaftConfig, store *Store, r raftLearnerAdmissi
 }
 
 // RaftRuntimeAdmitLearner 只接纳已登记并在本任确认应用预留的目标，不更改投票集合。
-// 这是内部入口；公共加入流程尚未开放，等待语义沿用配置变更，不自动重试。
+// 内部直接入口在未确认时拒绝；公共请求可在同一配置管理名额内等待确认。
 type RaftRuntimeAdmitLearner struct {
 	ID, ExpectedVersion uint64
 	Timeout             time.Duration
+	reservationRevision uint64
+	public              bool
+}
+
+func NewCoordinationLearnerAdmission(r vivid.CoordinationLearnerAdmission) RaftRuntimeAdmitLearner {
+	return RaftRuntimeAdmitLearner{ID: r.ID, ExpectedVersion: r.ExpectedVersion, Timeout: r.Timeout, reservationRevision: r.ReservationRevision, public: true}
+}
+
+type raftLearnerAdmissionAdvance struct{}
+
+// learnerAdmissionAdvanceReady 只提示有确认可消费，完整依据在串行提案边界再次校验。
+func (a *RaftActor) learnerAdmissionAdvanceReady() bool {
+	w := a.configurationWait
+	if w == nil || w.admission == nil || w.result.Index != 0 || a.available() != nil || a.node.role != RaftLeader {
+		return false
+	}
+	c := a.learnerConfirmations[w.admission.ID]
+	return c.term == a.node.hard.Term && c.applied >= w.admission.reservationRevision && c.applied != 0
+}
+
+func (a *RaftActor) checkAdmissionRequest(r RaftRuntimeAdmitLearner) error {
+	if r.ID == 0 || r.reservationRevision == 0 {
+		return ErrInvalidRaftConfigurationRequest
+	}
+	if p := a.node.configuration; p != nil && (p.jointIndex != 0 || p.pendingAdmission != nil) {
+		return ErrRaftConfigurationInProgress
+	}
+	if a.node.member(r.ID) || a.node.configuration.admission(r.ID) != nil {
+		return ErrRaftConfigurationConflict // 已接纳或退休的编号不能重复追加接纳。
+	}
+	if !a.node.bootstrapReplica(r.ID) {
+		return ErrRaftConfigurationUnsupported
+	}
+	record, exists := a.store.records[learnerReservationKey(r.ID)]
+	if !exists || record.Revision != r.reservationRevision || a.applied < record.Revision {
+		return ErrRaftConfigurationConflict
+	}
+	return nil
+}
+
+func (a *RaftActor) prepareLearnerAdmissionAdvance(operation *raftOperation) bool {
+	w := a.configurationWait
+	if w == nil || w.admission == nil || w.result.Index != 0 {
+		return true
+	}
+	r := *w.admission
+	err := a.checkAdmissionRequest(r)
+	var data []byte
+	if err == nil {
+		data, err = a.learnerAdmissionData(r.ID)
+	}
+	if errors.Is(err, ErrRaftLearnerUnconfirmed) {
+		return true
+	}
+	if err == nil {
+		operation.proposal, err = a.node.prepareConfigurationEntry(RaftEntryLearnerAdmission, data)
+	}
+	if err != nil {
+		a.endConfigurationWait(&operation.context, err)
+		a.checkFailure()
+		return true
+	}
+	decoded, _ := decodeLearnerAdmission(data)
+	target := a.node.config
+	if a.node.configuration != nil {
+		target = a.node.configuration.stable
+	}
+	target.Version, target.Voters, target.Learners = decoded.change.Version, decoded.change.Voters, decoded.change.Learners
+	w.target = raftConfigurationIdentity(target)
+	w.result = RaftRuntimeConfigurationResult{Version: decoded.change.Version, Index: operation.proposal.index, Term: operation.proposal.hard.Term}
+	return true
 }
 
 func (a *RaftActor) learnerAdmissionData(id uint64) ([]byte, error) {

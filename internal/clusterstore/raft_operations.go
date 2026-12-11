@@ -289,13 +289,16 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 		configuration := !advanced && a.configurationAdvanceReady()
 		registration := !advanced && a.registrationAdvanceReady()
 		preparation := !advanced && a.learnerPreparationAdvanceReady()
-		control := (configuration || registration || preparation || q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
+		admission := !advanced && a.learnerAdmissionAdvanceReady()
+		control := (configuration || registration || preparation || admission || q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
 		if control && registration {
 			request.message, advanced = raftRegistrationAdvance{}, true
 		} else if control && configuration {
 			request.message, advanced = raftConfigurationAdvance{}, true
 		} else if control && preparation {
 			request.message, advanced = raftLearnerPreparationAdvance{}, true
+		} else if control && admission {
+			request.message, advanced = raftLearnerAdmissionAdvance{}, true
 		} else if control && q.tick != nil {
 			request.message, q.tick = *q.tick, nil
 		} else if control {
@@ -410,7 +413,7 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 			a.finishLearnerOperation(operation)
 		case raftRegistrationAdvance:
 			a.finishRegistrationOperation(operation)
-		case RaftRuntimeChangeConfiguration, RaftRuntimeAdmitLearner, raftConfigurationAdvance:
+		case RaftRuntimeChangeConfiguration, RaftRuntimeAdmitLearner, raftConfigurationAdvance, raftLearnerAdmissionAdvance:
 			a.finishConfigurationOperation(operation)
 		default:
 			a.finishProposalOperation(operation)
@@ -433,7 +436,8 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 			a.endLearnerPreparation(&operation.context, operation.err)
 			found = true
 		}
-		if _, configuration := operation.request.message.(RaftRuntimeChangeConfiguration); configuration {
+		switch operation.request.message.(type) {
+		case RaftRuntimeChangeConfiguration, RaftRuntimeAdmitLearner, raftConfigurationAdvance, raftLearnerAdmissionAdvance:
 			a.endConfigurationWait(&operation.context, operation.err)
 			found = true
 		}
@@ -501,7 +505,7 @@ func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Messag
 	case RaftRuntimeBootstrapRequest:
 		ctx.Reply(RaftRuntimeBootstrap{Err: err})
 	case RaftRuntimeAdmitLearner:
-		ctx.Reply(RaftRuntimeConfigurationResult{Err: err})
+		replyConfiguration(ctx, ctx.Sender(), RaftRuntimeConfigurationResult{Err: err}, m.public)
 	case RaftRuntimeConfigurationRequest:
 		ctx.Reply(RaftRuntimeConfiguration{Err: err})
 	case CoordinationConfigurationRequest:

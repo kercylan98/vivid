@@ -31,7 +31,7 @@ func NewCoordinationChangeRequest(change vivid.CoordinationConfigurationChange) 
 type CoordinationConfigurationRequest struct{}
 
 // RaftRuntimeConfigurationResult 成功表示目标版本已经稳定并应用，不表示持续多数派可用。
-// Index/Term 标识本次联合提案；ErrRaftOutcomeUnknown 要求查询实际配置，不能盲目重试。
+// Index/Term 标识本次配置或接纳提案；ErrRaftOutcomeUnknown 要求查询实际配置，不能盲目重试。
 type RaftRuntimeConfigurationResult struct {
 	Version, Index, Term uint64
 	Err                  error
@@ -90,11 +90,12 @@ func (a *RaftActor) configuration(ctx raftRuntimeContext, public bool) {
 }
 
 type raftConfigurationWait struct {
-	sender   vivid.ActorRef
-	target   [sha256.Size]byte
-	result   RaftRuntimeConfigurationResult
-	deadline time.Time
-	public   bool
+	sender    vivid.ActorRef
+	target    [sha256.Size]byte
+	result    RaftRuntimeConfigurationResult
+	deadline  time.Time
+	public    bool
+	admission *RaftRuntimeAdmitLearner // 未提出时保留确认等待；仍共用唯一配置管理名额
 }
 
 // raftConfigurationAdvance 只在串行队列内部生成，完成推进不依赖原请求的等待者。
@@ -148,10 +149,13 @@ func (a *RaftActor) configurationAdvanceReady() bool {
 }
 
 func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool {
+	if _, ok := operation.request.message.(raftLearnerAdmissionAdvance); ok {
+		return a.prepareLearnerAdmissionAdvance(operation)
+	}
 	message, requested := operation.request.message.(RaftRuntimeChangeConfiguration)
 	admission, admitting := operation.request.message.(RaftRuntimeAdmitLearner)
 	if admitting {
-		message = RaftRuntimeChangeConfiguration{ExpectedVersion: admission.ExpectedVersion, Timeout: admission.Timeout}
+		message = RaftRuntimeChangeConfiguration{ExpectedVersion: admission.ExpectedVersion, Timeout: admission.Timeout, public: admission.public}
 		requested = true
 	}
 	if !requested {
@@ -182,10 +186,20 @@ func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool
 		}
 		if err == nil {
 			if admitting {
-				data, err = a.learnerAdmissionData(admission.ID)
+				if admission.public {
+					err = a.checkAdmissionRequest(admission)
+				}
+				if err == nil {
+					data, err = a.learnerAdmissionData(admission.ID)
+				}
 			} else {
 				data, err = a.node.configurationData(message.Voters, message.Learners)
 			}
+		}
+		if admitting && admission.public && errors.Is(err, ErrRaftLearnerUnconfirmed) {
+			a.configurationWait = &raftConfigurationWait{sender: operation.request.sender, public: true, admission: &admission,
+				result: RaftRuntimeConfigurationResult{Term: a.node.hard.Term}, deadline: operation.request.admitted.Add(configurationWaitTimeout(admission.Timeout))}
+			return true
 		}
 	} else if a.configurationAdvanceReady() {
 		data, err = a.node.configurationCompletionData()
@@ -243,13 +257,16 @@ func (a *RaftActor) checkConfigurationWait(ctx raftRuntimeContext) {
 	if err == nil {
 		progress := a.node.configuration
 		// 完成记录可能同时移除本地 Leader，先确认已稳定的目标，再判断失权。
-		if progress != nil && progress.jointIndex == 0 && progress.pendingAdmission == nil && progress.stable.Version == wait.result.Version && raftConfigurationIdentity(progress.stable) == wait.target && a.applied == a.node.hard.Commit {
+		if wait.result.Index != 0 && progress != nil && progress.jointIndex == 0 && progress.pendingAdmission == nil && progress.stable.Version == wait.result.Version && raftConfigurationIdentity(progress.stable) == wait.target && a.applied == a.node.hard.Commit {
 			a.configurationWait = nil
 			replyConfiguration(ctx, wait.sender, wait.result, wait.public)
 			return
 		}
 		if a.node.role != RaftLeader || a.node.hard.Term != wait.result.Term {
 			err = ErrRaftNotLeader
+		}
+		if err == nil && wait.admission != nil && wait.result.Index == 0 && wait.admission.ExpectedVersion != a.node.configurationVersion() {
+			err = ErrRaftConfigurationConflict
 		}
 	}
 	if err != nil {
@@ -264,7 +281,10 @@ func (a *RaftActor) endConfigurationWait(ctx raftRuntimeContext, err error) {
 	}
 	a.configurationWait = nil
 	result := wait.result
-	result.Err = errors.Join(ErrRaftOutcomeUnknown, err)
+	result.Err = err
+	if result.Index != 0 {
+		result.Err = errors.Join(ErrRaftOutcomeUnknown, err)
+	}
 	replyConfiguration(ctx, wait.sender, result, wait.public)
 }
 

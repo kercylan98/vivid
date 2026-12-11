@@ -113,3 +113,18 @@ func TestCoordinationLearnerRequest_Validate(t *testing.T) {
 		require.ErrorIs(t, request.Validate(), vivid.ErrorIllegalArgument)
 	}
 }
+
+func TestCoordinationLearnerAdmission_Validate(t *testing.T) {
+	r := vivid.CoordinationLearnerAdmission{ID: 2, ReservationRevision: 3, ExpectedVersion: 1}
+	require.NoError(t, r.Validate())
+	for _, change := range []func(*vivid.CoordinationLearnerAdmission){
+		func(r *vivid.CoordinationLearnerAdmission) { r.ID = 0 },
+		func(r *vivid.CoordinationLearnerAdmission) { r.ReservationRevision = 0 },
+		func(r *vivid.CoordinationLearnerAdmission) { r.ExpectedVersion = 0 },
+		func(r *vivid.CoordinationLearnerAdmission) { r.Timeout = -1 },
+	} {
+		invalid := r
+		change(&invalid)
+		require.ErrorIs(t, invalid.Validate(), vivid.ErrorIllegalArgument)
+	}
+}

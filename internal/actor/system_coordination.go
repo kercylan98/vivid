@@ -145,6 +145,17 @@ func (s *System) CoordinationLearner(id uint64, timeout ...time.Duration) vivid.
 	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationLearnerPreparation](s.Ask(ref, clusterstore.NewCoordinationLearnerQuery(id), timeout...))
 }
 
+func (s *System) AdmitCoordinationLearner(admission vivid.CoordinationLearnerAdmission) vivid.Future[vivid.CoordinationConfigurationResult] {
+	ref, err := s.coordinationTarget()
+	if err == nil {
+		err = admission.Validate()
+	}
+	if err != nil {
+		return future.NewFutureFail[vivid.CoordinationConfigurationResult](err)
+	}
+	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationConfigurationResult](s.Ask(ref, clusterstore.NewCoordinationLearnerAdmission(admission), 0))
+}
+
 // coordinationInitialConfig 为托管与虚拟客户端构造相同启动身份，不从发现视图推导投票权。
 func coordinationInitialConfig(options *vivid.ActorSystemClusterOptions, id uint64) clusterstore.RaftConfig {
 	config := clusterstore.RaftConfig{GroupID: options.Name, NodeID: id, Voters: make([]uint64, 0, len(options.CoordinationMembers)), Learners: slices.Clone(options.CoordinationLearners)}
