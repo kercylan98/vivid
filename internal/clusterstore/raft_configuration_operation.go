@@ -289,17 +289,17 @@ func coordinationConfigurationError(err error) error {
 	switch {
 	case errors.Is(err, ErrRaftNotLeader):
 		mapped = vivid.ErrorCoordinationNotLeader.With(err)
-	case errors.Is(err, ErrRaftConfigurationConflict):
+	case errors.Is(err, ErrRaftConfigurationConflict), errors.Is(err, ErrMemberRegistrationConflict):
 		mapped = vivid.ErrorCoordinationConflict.With(err)
-	case errors.Is(err, ErrRaftConfigurationInProgress):
+	case errors.Is(err, ErrRaftConfigurationInProgress), errors.Is(err, ErrLearnerPreparationInProgress):
 		mapped = vivid.ErrorCoordinationChangeInProgress.With(err)
 	case errors.Is(err, ErrRaftLearnerNotReady):
 		mapped = vivid.ErrorCoordinationLearnerNotReady.With(err)
 	case errors.Is(err, ErrRaftConfigurationUnsupported):
 		mapped = vivid.ErrorCoordinationMemberNotRegistered.With(err)
-	case errors.Is(err, ErrRaftConfigurationTimeout):
+	case errors.Is(err, ErrRaftConfigurationTimeout), errors.Is(err, ErrRaftExecutionTimeout):
 		mapped = vivid.ErrorCoordinationTimeout.With(err)
-	case errors.Is(err, ErrInvalidRaftConfigurationRequest), errors.Is(err, ErrInvalidRaftConfigurationChange), errors.Is(err, ErrInvalidRaftConfig):
+	case errors.Is(err, ErrInvalidRaftConfigurationRequest), errors.Is(err, ErrInvalidRaftConfigurationChange), errors.Is(err, ErrInvalidRaftConfig), errors.Is(err, ErrInvalidRaftBootstrap), errors.Is(err, ErrInvalidCommand):
 		mapped = vivid.ErrorIllegalArgument.With(err)
 	case errors.Is(err, ErrRaftOperationCapacity), errors.Is(err, ErrRaftCapacity), errors.Is(err, ErrJournalCapacity):
 		mapped = vivid.ErrorCoordinationOverloaded.With(err)

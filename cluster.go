@@ -98,8 +98,20 @@ func (o *ActorSystemClusterOptions) Validate() error {
 		if err := o.Coordination.Validate(); err != nil {
 			return err
 		}
-		if _, ok := o.CoordinationMembers[o.Coordination.NodeID]; !ok {
-			return ErrorIllegalArgument.WithMessage("coordination node ID is absent from cluster coordination members")
+		if err := o.Coordination.Bootstrap.validate(o.Name, o.Coordination.NodeID); err != nil {
+			return err
+		}
+		_, registered := o.CoordinationMembers[o.Coordination.NodeID]
+		if !registered && o.Coordination.Bootstrap == nil || registered && o.Coordination.Bootstrap != nil {
+			return ErrorIllegalArgument.WithMessage("coordination node ID requires initial membership or an exclusive bootstrap identity")
+		}
+		if bootstrap := o.Coordination.Bootstrap; bootstrap != nil {
+			for _, member := range o.CoordinationMembers {
+				address, _ := utils.NormalizeRemoteAddress(member)
+				if address == bootstrap.Address {
+					return ErrorIllegalArgument.WithMessage("coordination bootstrap address conflicts with an initial member")
+				}
+			}
 		}
 	}
 	if o.VirtualActors != nil {

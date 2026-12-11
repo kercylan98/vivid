@@ -8,14 +8,36 @@ import (
 )
 
 // ClusterCoordinationOptions 配置本集群在当前系统托管的协调节点。
-// NodeID 必须存在于集群 CoordinationMembers，跨重启保持稳定；各节点使用独立 WAL。
+// NodeID 必须存在于集群 CoordinationMembers，或由 Bootstrap 绑定为新 Learner；各节点使用独立 WAL。
 type ClusterCoordinationOptions struct {
-	NodeID            uint64        // 本节点稳定编号，非零，必须存在于集群 CoordinationMembers
-	Path              string        // 本节点 WAL 路径，父目录须已存在
-	Create            bool          // true 仅用于首次创建；false 恢复已有数据，缺失时报错
-	HeartbeatInterval time.Duration // 心跳与驱动周期，0 使用 100ms
-	ElectionMin       time.Duration // 最短竞选等待，0 使用 1s，至少为心跳周期的三倍
-	ElectionMax       time.Duration // 最长竞选等待，0 使用 2s，须大于 ElectionMin
+	NodeID            uint64                 // 本节点稳定编号，非零，由初始成员或 Bootstrap 绑定
+	Path              string                 // 本节点 WAL 路径，父目录须已存在
+	Create            bool                   // true 仅用于首次创建；false 恢复已有数据，缺失时报错
+	Bootstrap         *CoordinationBootstrap // 新 Learner 首次引导凭据；仅用于接收已登记副本
+	HeartbeatInterval time.Duration          // 心跳与驱动周期，0 使用 100ms
+	ElectionMin       time.Duration          // 最短竞选等待，0 使用 1s，至少为心跳周期的三倍
+	ElectionMax       time.Duration          // 最长竞选等待，0 使用 2s，须大于 ElectionMin
+}
+
+// CoordinationBootstrap 绑定一个已登记的 Learner 身份，不授予投票或接纳资格。
+// 应通过可信管理通道传递；摘要用于核对存储依据，不提供认证或多数派证明。
+type CoordinationBootstrap struct {
+	ClusterName string
+	NodeID      uint64
+	Address     string
+	Revision    uint64
+	Digest      [32]byte
+}
+
+func (b *CoordinationBootstrap) validate(clusterName string, nodeID uint64) error {
+	if b == nil {
+		return nil
+	}
+	address, ok := utils.NormalizeRemoteAddress(b.Address)
+	if !utils.IsValidClusterLabel(b.ClusterName) || b.ClusterName != clusterName || b.NodeID != nodeID || !ok || address != b.Address || b.Revision == 0 || b.Digest == [32]byte{} {
+		return ErrorIllegalArgument.WithMessage("invalid coordination bootstrap identity")
+	}
+	return nil
 }
 
 func cloneCoordinationOptions(options *ClusterCoordinationOptions) *ClusterCoordinationOptions {
@@ -23,6 +45,10 @@ func cloneCoordinationOptions(options *ClusterCoordinationOptions) *ClusterCoord
 		return nil
 	}
 	copy := *options
+	if copy.Bootstrap != nil {
+		bootstrap := *copy.Bootstrap
+		copy.Bootstrap = &bootstrap
+	}
 	if copy.HeartbeatInterval == 0 {
 		copy.HeartbeatInterval = 100 * time.Millisecond
 	}
@@ -46,6 +72,9 @@ func (o *ClusterCoordinationOptions) Validate() error {
 	}
 	if n.HeartbeatInterval <= 0 || n.ElectionMin <= 0 || n.HeartbeatInterval > n.ElectionMin/3 || n.ElectionMax <= n.ElectionMin {
 		return ErrorIllegalArgument.WithMessage("coordination requires positive intervals, election min at least three heartbeats, and election max greater than min")
+	}
+	if n.Bootstrap != nil {
+		return n.Bootstrap.validate(n.Bootstrap.ClusterName, n.NodeID)
 	}
 	return nil
 }
@@ -91,9 +120,10 @@ type CoordinationStatus struct {
 	Applied              uint64 // 本地状态机应用位置
 	ConfigurationVersion uint64 // 本地持久化的投票配置版本，不表示当前具有多数派
 	RegistrationRevision uint64 // 本地已提交、应用并构造联络引用的登记版本，0 表示尚未完成
-	Learner              bool   // 当前成员不参与本地竞选或计票
+	Learner              bool   // 当前配置中的非投票成员，不包含尚未接纳的引导副本
 	Joint                bool   // 正在联合阶段，提交仍需新旧两组多数派
 	Removed              bool   // 已从当前配置移除
+	Bootstrapping        bool   // 已预留的接收副本，尚未正式接纳为 Learner
 }
 
 // CoordinationMembers 是一个配置版本的成员角色副本，编号仍使用集群登记的地址表。
@@ -135,6 +165,56 @@ func (c CoordinationConfigurationChange) Validate() error {
 	}
 	return nil
 }
+
+// CoordinationLearnerRequest 请求 Leader 登记目标地址并预留不可替换的 Learner 身份。
+// Timeout 默认 5 秒且包含排队时间；超时后先查询，再用相同编号和地址继续。
+type CoordinationLearnerRequest struct {
+	ID      uint64
+	Address string
+	Timeout time.Duration
+}
+
+func (r CoordinationLearnerRequest) Validate() error {
+	if r.ID == 0 || r.Timeout < 0 {
+		return ErrorIllegalArgument.WithMessage("learner preparation requires a nonzero ID and nonnegative timeout")
+	}
+	if _, ok := utils.NormalizeRemoteAddress(r.Address); !ok {
+		return ErrorIllegalArgument.WithMessage("learner preparation requires a remote address")
+	}
+	return nil
+}
+
+// CoordinationLearnerPhase 表示本地已应用的成员准备阶段。
+type CoordinationLearnerPhase uint8
+
+const (
+	CoordinationLearnerUnregistered CoordinationLearnerPhase = iota
+	CoordinationLearnerRegistered
+	CoordinationLearnerReserved
+	CoordinationLearnerAdmitted
+	CoordinationLearnerRemoved
+)
+
+// CoordinationLearnerPreparation 是准备请求的本地结果；仅 Reserved 提供首次启动凭据。
+// 它不表示目标已在线、追平或取得投票权。
+type CoordinationLearnerPreparation struct {
+	ID, Applied, RegistrationRevision, ReservationRevision uint64
+	Address                                                string
+	Phase                                                  CoordinationLearnerPhase
+	Bootstrap                                              *CoordinationBootstrap
+}
+
+// CoordinationLearnerError 保留结果未知时最后尝试的日志位置；不表示该阶段已经提交。
+type CoordinationLearnerError struct {
+	ID, Index, Term uint64
+	Err             error
+}
+
+func (e *CoordinationLearnerError) Error() string {
+	return fmt.Sprintf("coordination learner %d at %d/%d: %v", e.ID, e.Index, e.Term, e.Err)
+}
+
+func (e *CoordinationLearnerError) Unwrap() error { return e.Err }
 
 // CoordinationConfigurationResult 成功时表示目标版本已经稳定并应用。
 // Index/Term 标识本次联合提案，不提供后续业务操作的多数派授权。

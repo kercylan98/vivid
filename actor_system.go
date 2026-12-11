@@ -109,6 +109,13 @@ type ActorSystem interface {
 	// CoordinationConfiguration 查询本地托管节点的稳定配置与联合目标，等待规则沿用 Ask。
 	CoordinationConfiguration(timeout ...time.Duration) Future[CoordinationConfiguration]
 
+	// PrepareCoordinationLearner 在本地托管 Leader 上登记并预留 Learner；不自动转发或接纳。
+	// Reserved 结果可作为新节点的 ClusterCoordinationOptions.Bootstrap。
+	PrepareCoordinationLearner(request CoordinationLearnerRequest) Future[CoordinationLearnerPreparation]
+
+	// CoordinationLearner 查询本地已应用的准备阶段，不写入或等待远端，不提供线性一致读。
+	CoordinationLearner(id uint64, timeout ...time.Duration) Future[CoordinationLearnerPreparation]
+
 	// ChangeCoordinationConfiguration 在本地托管 Leader 上提交一次完整目标，不自动转发或重试。
 	// 成功等待稳定并应用；变更预算由 change.Timeout 控制，不套用默认 Ask 超时。
 	// 结果未知时先查询实际配置，不能盲目重发；Close 只结束当前等待。

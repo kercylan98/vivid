@@ -1,4 +1,5 @@
 import rawResults from '../../public/benchmarks/results.json';
+import learnerResults from '../../public/benchmarks/learner-query.json';
 
 // JSON 样本依次为 ns/op、B/op、allocs/op；绘图脚本校验列数。
 type Sample = number[];
@@ -15,7 +16,9 @@ type BenchmarkGroup = {
   cases: BenchmarkCase[];
 };
 
-const results: { groups: Record<string, BenchmarkGroup> } = rawResults;
+const results: { groups: Record<string, BenchmarkGroup> } = {
+  groups: { ...rawResults.groups, ...learnerResults.groups },
+};
 
 export function BenchmarkDataLink() {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? '';

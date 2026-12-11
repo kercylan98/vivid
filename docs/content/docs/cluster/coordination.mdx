@@ -32,7 +32,7 @@ system := bootstrap.NewActorSystem(
 
 多节点初始部署或全部重启时，保留一个可用的 Bootstrap 入口，其余节点加入它；Bootstrap 只控制成员发现，不授予协调 Leader 或投票资格。
 
-NodeID 跨重启保持稳定，不是启动实例 ID。本成员地址须与 Remoting 广告地址一致，不能使用通配地址。WAL 父目录须存在；创建不覆盖已有文件，恢复不补建缺失文件。恢复使用相同名称、编号、初始成员地址表和初始角色声明，地址也绑定持久化身份；实际角色来自持久化配置，不能通过改启动表扩缩容或迁址。所有节点须使用相同协议版本，框架不自动转换不匹配的 WAL 格式。当前支持已登记成员的角色变更与移除，尚不支持未知节点加入或丢失 WAL 后直接复用编号。
+NodeID 跨重启保持稳定，不是启动实例 ID。本成员地址须与 Remoting 广告地址一致，不能使用通配地址。WAL 父目录须存在；创建不覆盖已有文件，恢复不补建缺失文件。恢复使用相同名称、编号、初始成员地址表和初始角色声明，地址也绑定持久化身份；实际角色来自持久化配置，不能通过改启动表扩缩容或迁址。所有节点须使用相同协议版本，框架不自动转换不匹配的 WAL 格式。当前支持已登记成员的角色变更与移除，以及新接收副本的准备和启动；新节点的正式接纳尚无公共入口，不支持丢失 WAL 后直接复用编号。
 
 心跳周期默认 100ms，竞选等待默认 1–2s；通过 `HeartbeatInterval`、`ElectionMin`、`ElectionMax` 调整。最短竞选等待须至少为心跳周期三倍，最大值须大于最小值；跨机房应按实际延迟与抖动设置，较长等待会延迟故障后的选主。
 
@@ -68,7 +68,35 @@ if err != nil {
 fmt.Println(status.ClusterName, status.NodeID, status.Role, status.Leader, status.ConfigurationVersion)
 ```
 
-角色为 `CoordinationFollower`、`CoordinationCandidate` 或 `CoordinationLeader`，Leader 为 0 表示未知。`Learner` 表示当前不参与投票，`Removed` 表示已移除，`Joint` 表示变更仍在联合阶段。`ConfigurationVersion` 是本地稳定配置版本，初始为 1。这些都是本地观察，不能作为实时健康、业务就绪或多数派授权。未托管时返回 `ErrorCoordinationNotEnabled`，初始化或运行失败返回 `ErrorCoordinationUnavailable`；错误可通过 `errors.Is` 检查，等待规则沿用 Ask。
+角色为 `CoordinationFollower`、`CoordinationCandidate` 或 `CoordinationLeader`，Leader 为 0 表示未知。`Bootstrapping` 表示仅接收数据、尚未正式接纳的副本；`Learner` 表示已接纳的不投票成员，`Removed` 表示已移除，`Joint` 表示变更仍在联合阶段。`ConfigurationVersion` 是本地稳定配置版本，初始为 1。这些都是本地观察，不能作为实时健康、业务就绪或多数派授权。未托管时返回 `ErrorCoordinationNotEnabled`，初始化或运行失败返回 `ErrorCoordinationUnavailable`；错误可通过 `errors.Is` 检查，等待规则沿用 Ask。
+
+## 准备新接收副本
+
+在托管 Leader 的系统上登记目标编号和广告地址，并取得固定引导凭据：
+
+```go
+prepared, err := system.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{
+    ID: 4, Address: "127.0.0.1:9104", Timeout: 5 * time.Second,
+}).Result()
+if err != nil {
+    return err
+}
+```
+
+成功的 `Reserved` 阶段提供 `prepared.Bootstrap`。通过可信管理通道传给目标，在相同集群名称、原始成员表和原始角色声明下配置：
+
+```go
+vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{
+    NodeID: 4, Path: "node-4.wal", Create: true,
+    Bootstrap: prepared.Bootstrap,
+})
+```
+
+目标启用 Remoting，广告地址与凭据一致；不要把新编号加入初始成员表。保存这份凭据，恢复原 WAL 时仍传入它并设置 `Create: false`。凭据不提供认证，不能用于丢失 WAL 后重建或复用编号。目标启动后处于 `Bootstrapping`，只接收日志或快照，不投票；正式接纳尚未开放，不能用角色变更接口绕过。
+
+`PrepareCoordinationLearner` 不自动转发或重试；`Timeout` 默认 5 秒，包含排队，不套用默认 Ask 超时。结果未知后先用 `CoordinationLearner(id, timeout...)` 查询本地已应用阶段：`Unregistered`、`Registered`、`Reserved`、`Admitted` 或 `Removed`；查询不写入，等待规则沿用 Ask。尚未完成时可用相同编号和地址继续，已有预留不会替换或重复追加。查询不是线性一致读，不证明历史请求结果、目标健康或日志追平；正式接纳或移除后不再返回首次启动凭据。已登记编号换地址会返回 `ErrorCoordinationConflict`。
+
+`ErrorCoordinationOutcomeUnknown` 表示操作可能已生效，用 `errors.As` 读取 `*vivid.CoordinationLearnerError` 可取得最后尝试的日志位置。关闭 Future 只结束当前等待，不撤销已投递请求；未取得位置也不能证明请求未开始。
 
 ## 查询与变更成员
 

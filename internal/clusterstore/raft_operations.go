@@ -150,7 +150,7 @@ func (a *RaftActor) operationMessage(ctx vivid.ActorContext, value vivid.Message
 		} else if status.Err != nil {
 			ctx.Reply(vivid.ErrorCoordinationUnavailable.With(status.Err))
 		} else {
-			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied, ConfigurationVersion: status.ConfigurationVersion, RegistrationRevision: status.RegistrationRevision, Learner: status.Learner, Joint: status.Joint, Removed: status.Removed})
+			ctx.Reply(vivid.CoordinationStatus{ClusterName: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied, ConfigurationVersion: status.ConfigurationVersion, RegistrationRevision: status.RegistrationRevision, Learner: status.Learner, Joint: status.Joint, Removed: status.Removed, Bootstrapping: status.Bootstrapping})
 		}
 	default:
 		if a.duringPersistence(ctx, message) {
@@ -495,9 +495,9 @@ func (a *RaftActor) rejectQueuedOperations(ctx vivid.ActorContext, err error) {
 func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Message, err error) {
 	switch m := message.(type) {
 	case RaftRuntimePrepareLearner:
-		ctx.Reply(RaftRuntimeLearnerPreparation{ID: m.ID, Err: err})
+		a.replyLearnerPreparation(ctx, ctx.Sender(), RaftRuntimeLearnerPreparation{ID: m.ID, Err: err}, m.public)
 	case RaftRuntimeLearnerPreparationRequest:
-		ctx.Reply(RaftRuntimeLearnerPreparation{ID: m.ID, Err: err})
+		a.replyLearnerPreparation(ctx, ctx.Sender(), RaftRuntimeLearnerPreparation{ID: m.ID, Err: err}, m.public)
 	case RaftRuntimeBootstrapRequest:
 		ctx.Reply(RaftRuntimeBootstrap{Err: err})
 	case RaftRuntimeAdmitLearner:

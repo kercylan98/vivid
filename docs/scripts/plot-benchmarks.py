@@ -1,9 +1,11 @@
 """从 public/benchmarks/results.json 生成 WIKI 静态图；需要 Python 与 matplotlib。
 
-运行 python docs/scripts/plot-benchmarks.py。图片随源码提交，构建 WIKI 无需安装绘图库。
+运行 python docs/scripts/plot-benchmarks.py，可附加指定数据文件路径。
+图片随源码提交，构建 WIKI 无需安装绘图库。
 """
 
 import json
+import sys
 from pathlib import Path
 from statistics import median
 
@@ -16,7 +18,8 @@ from matplotlib.font_manager import FontProperties
 
 plt.rcParams["svg.hashsalt"] = "vivid-benchmarks"
 directory = Path(__file__).resolve().parents[1] / "public" / "benchmarks"
-results = json.loads((directory / "results.json").read_text(encoding="utf-8"))
+source = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else directory / "results.json"
+results = json.loads(source.read_text(encoding="utf-8"))
 font_path = Path("C:/Windows/Fonts/msyh.ttc")
 font = FontProperties(fname=str(font_path)) if font_path.exists() else FontProperties(
     family=["Noto Sans CJK SC", "DejaVu Sans"]

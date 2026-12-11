@@ -11,7 +11,7 @@ description: ActorSystemClusterOptions 的可用配置、默认值与调用方�
 |------|------|--------|------|
 | **WithActorSystemClusterCoordinationMembers** | `map[uint64]string` | 无 | 初始登记协调成员，成员发现与虚拟路由共用地址表 |
 | **WithActorSystemClusterCoordinationLearners** | `...uint64` | 无 | 初始不投票成员，编号须来自同一地址表；其余成员初始为 voter |
-| **WithActorSystemClusterCoordination** | `ClusterCoordinationOptions` | 不托管 | 本节点托管协调副本，设置稳定编号及 WAL 创建/恢复 |
+| **WithActorSystemClusterCoordination** | `ClusterCoordinationOptions` | 不托管 | 本节点托管协调副本；新接收副本另传入可信取得的 Bootstrap |
 | **WithActorSystemClusterVirtualActors** | `VirtualActorRoutingOptions` | 仅本地激活 | 启用虚拟 Actor 的跨节点逻辑路由 |
 | **WithActorSystemClusterName** | `string` | 无，必填 | 逻辑集群名称，只有名称完全相同才交换成员视图 |
 | **WithActorSystemClusterDataCenter** | `string` | 空 | 本实例声明的机房标识；声明后按机房轮换新观察与其余 Gossip 发送 |

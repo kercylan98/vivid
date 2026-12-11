@@ -198,6 +198,14 @@ ActorRef 解析、格式及 Agent 引用。
 |------|--------|------|------|
 | 180000 | **ErrorCoordinationNotEnabled** | 未启用托管协调节点 | — |
 | 180001 | **ErrorCoordinationUnavailable** | 协调节点尚未初始化或已失败；保留底层原因 | — |
+| 180002 | **ErrorCoordinationNotLeader** | 管理请求未由当前 Leader 接纳 | — |
+| 180003 | **ErrorCoordinationConflict** | 预期配置版本或已登记目标身份冲突 | — |
+| 180004 | **ErrorCoordinationChangeInProgress** | 尚有同类管理请求或配置变更未完成 | — |
+| 180005 | **ErrorCoordinationLearnerNotReady** | 待晋升 Learner 尚未由本任 Leader 确认追平 | — |
+| 180006 | **ErrorCoordinationMemberNotRegistered** | 目标尚未取得配置变更资格 | — |
+| 180007 | **ErrorCoordinationOutcomeUnknown** | 已开始的管理操作可能生效，须先查询 | — |
+| 180008 | **ErrorCoordinationTimeout** | 管理请求等待超时 | — |
+| 180009 | **ErrorCoordinationOverloaded** | 管理操作或存储容量不足 | — |
 
 ---
 

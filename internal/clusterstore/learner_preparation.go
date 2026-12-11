@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/kercylan98/vivid"
+	"github.com/kercylan98/vivid/internal/utils"
 )
 
 var ErrLearnerPreparationInProgress = errors.New("learner preparation is already in progress")
@@ -16,6 +17,13 @@ type RaftRuntimePrepareLearner struct {
 	ID      uint64
 	Address string
 	Timeout time.Duration
+	public  bool
+}
+
+// NewCoordinationLearnerRequest 规范化公共地址，沿用内部有界准备流程。
+func NewCoordinationLearnerRequest(request vivid.CoordinationLearnerRequest) RaftRuntimePrepareLearner {
+	address, _ := utils.NormalizeRemoteAddress(request.Address)
+	return RaftRuntimePrepareLearner{ID: request.ID, Address: address, Timeout: request.Timeout, public: true}
 }
 
 type RaftLearnerPreparationPhase uint8
@@ -28,7 +36,14 @@ const (
 	RaftLearnerRemoved
 )
 
-type RaftRuntimeLearnerPreparationRequest struct{ ID uint64 }
+type RaftRuntimeLearnerPreparationRequest struct {
+	ID     uint64
+	public bool
+}
+
+func NewCoordinationLearnerQuery(id uint64) RaftRuntimeLearnerPreparationRequest {
+	return RaftRuntimeLearnerPreparationRequest{ID: id, public: true}
+}
 
 // RaftRuntimeLearnerPreparation 是本地已应用状态，不证明历史请求结果或持续健康。
 // Reserved起Config可用于可信引导交接；Index/Term仅在管理回执中标识最后尝试的日志。
@@ -89,6 +104,33 @@ func (a *RaftActor) learnerPreparationStatus(id uint64) RaftRuntimeLearnerPrepar
 		}
 	}
 	return r
+}
+
+func (a *RaftActor) replyLearnerPreparation(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeLearnerPreparation, public bool) {
+	if !public {
+		ctx.Tell(sender, result)
+		return
+	}
+	if result.Err != nil {
+		err := coordinationConfigurationError(result.Err)
+		if errors.Is(result.Err, ErrRaftOutcomeUnknown) {
+			err = &vivid.CoordinationLearnerError{ID: result.ID, Index: result.Index, Term: result.Term, Err: err}
+		}
+		ctx.Tell(sender, err)
+		return
+	}
+	preparation := vivid.CoordinationLearnerPreparation{
+		ID: result.ID, Applied: result.Applied, Address: result.Address, Phase: vivid.CoordinationLearnerPhase(result.Phase),
+		RegistrationRevision: result.RegistrationRevision, ReservationRevision: result.ReservationRevision,
+	}
+	if result.Phase == RaftLearnerReserved && result.Config.Bootstrap != nil {
+		preparation.Bootstrap = &vivid.CoordinationBootstrap{
+			ClusterName: result.Config.GroupID, NodeID: result.Config.NodeID,
+			Address: result.Config.Bootstrap.Address, Revision: result.Config.Bootstrap.Revision,
+			Digest: result.Config.Bootstrap.Digest,
+		}
+	}
+	ctx.Tell(sender, preparation)
 }
 
 // learnerPreparationCommand 每个阶段只读取已应用依据；后接纳Leader仍沿用原组锚点。
@@ -153,7 +195,7 @@ func (a *RaftActor) prepareLearnerOperation(operation *raftOperation) bool {
 			err = ErrLearnerPreparationInProgress
 		}
 		if err != nil {
-			operation.context.Reply(RaftRuntimeLearnerPreparation{ID: m.ID, Err: err})
+			a.replyLearnerPreparation(&operation.context, operation.request.sender, RaftRuntimeLearnerPreparation{ID: m.ID, Err: err}, m.public)
 			return true
 		}
 		a.learnerPreparation = &raftLearnerPreparation{request: m, sender: operation.request.sender, started: operation.request.admitted, leaderTerm: a.node.hard.Term}
@@ -276,5 +318,5 @@ func (a *RaftActor) endLearnerPreparation(ctx raftRuntimeContext, err error) {
 		err = errors.Join(ErrRaftOutcomeUnknown, err)
 	}
 	r.Err = err
-	ctx.Tell(p.sender, r)
+	a.replyLearnerPreparation(ctx, p.sender, r, p.request.public)
 }

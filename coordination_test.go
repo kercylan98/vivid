@@ -74,3 +74,42 @@ func TestCoordinationChange_Validate(t *testing.T) {
 		require.ErrorIs(t, copy.Validate(), vivid.ErrorIllegalArgument)
 	}
 }
+
+func TestCoordinationBootstrap_ValidateAndSnapshot(t *testing.T) {
+	bootstrap := vivid.CoordinationBootstrap{ClusterName: "owners", NodeID: 2, Address: "127.0.0.1:9002", Revision: 3, Digest: [32]byte{1}}
+	option := vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: 2, Path: "node.wal", Bootstrap: &bootstrap})
+	build := func() *vivid.ActorSystemClusterOptions {
+		return vivid.NewActorSystemClusterOptions(vivid.WithActorSystemClusterName("owners"),
+			vivid.WithActorSystemClusterCoordinationMembers(map[uint64]string{1: "127.0.0.1:9001"}), option)
+	}
+	bootstrap.Address = "later:9002"
+	first, second := build(), build()
+	require.NoError(t, first.Validate())
+	require.Equal(t, "127.0.0.1:9002", first.Coordination.Bootstrap.Address)
+	first.Coordination.Bootstrap.Address = "another:9002"
+	require.Equal(t, "127.0.0.1:9002", second.Coordination.Bootstrap.Address)
+	for _, change := range []func(*vivid.ActorSystemClusterOptions){
+		func(o *vivid.ActorSystemClusterOptions) { o.Coordination.Bootstrap = nil },
+		func(o *vivid.ActorSystemClusterOptions) { o.Coordination.Bootstrap.ClusterName = "other" },
+		func(o *vivid.ActorSystemClusterOptions) { o.Coordination.Bootstrap.NodeID = 3 },
+		func(o *vivid.ActorSystemClusterOptions) { o.Coordination.Bootstrap.Revision = 0 },
+		func(o *vivid.ActorSystemClusterOptions) { o.Coordination.Bootstrap.Digest = [32]byte{} },
+		func(o *vivid.ActorSystemClusterOptions) { o.Coordination.Bootstrap.Address = "0.0.0.0:9002" },
+		func(o *vivid.ActorSystemClusterOptions) { o.Coordination.Bootstrap.Address = "127.0.0.1:9001" },
+		func(o *vivid.ActorSystemClusterOptions) { o.CoordinationMembers[2] = "127.0.0.1:9002" },
+	} {
+		o := build()
+		change(o)
+		require.ErrorIs(t, o.Validate(), vivid.ErrorIllegalArgument)
+	}
+}
+
+func TestCoordinationLearnerRequest_Validate(t *testing.T) {
+	require.NoError(t, (vivid.CoordinationLearnerRequest{ID: 2, Address: "127.0.0.1:9002"}).Validate())
+	for _, request := range []vivid.CoordinationLearnerRequest{
+		{Address: "127.0.0.1:9002"}, {ID: 2}, {ID: 2, Address: "0.0.0.0:9002"},
+		{ID: 2, Address: "127.0.0.1:9002", Timeout: -1},
+	} {
+		require.ErrorIs(t, request.Validate(), vivid.ErrorIllegalArgument)
+	}
+}

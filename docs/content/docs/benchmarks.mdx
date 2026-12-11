@@ -103,6 +103,10 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="learner-reservation" />
 
+`BenchmarkSystem_CoordinationLearnerQuery` 测量公开 `CoordinationLearner` 的本地查询，包含 Ask/应答、Actor 调度、已应用登记与预留校验及独立凭据构造。使用 3 项或 256 项登记、一个已预留目标；不含登记写入、日志提交、网络、目标启动或完整加入。下列结果测于 2026-12-11，同机同工具链，每项 300ms、3 次采样；[原始数据与源码指纹](/benchmarks/learner-query.json) 单独记录。
+
+<BenchmarkResults group="learner-query" />
+
 `BenchmarkLearnerConfirmation_Codec` 测量单个 128 字节预留询问或响应的编解码及完整性校验，不包含运行时状态核对。`BenchmarkLearnerConfirmation_RoundTrip` 使用两个已登记编号和一个待接纳副本，每次重新发起询问，核对两端已应用状态并消费响应；使用内存节点和测试邮箱，写出完成由基准驱动，不包含 Actor 调度、Remoting 信封编解码、网络或 WAL。确认只记录目标已应用指定预留，不表示持续健康、日志追平或已取得 Learner 资格，以上结果均不代表完整加入耗时。
 
 <BenchmarkResults group="learner-confirmation" />

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/kercylan98/vivid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -150,6 +151,10 @@ func TestRaftBootstrapHandoff_RolesDoNotChangeIdentity(t *testing.T) {
 	require.Equal(t, config, result.Config)
 	require.True(t, result.Admitted)
 	require.False(t, result.Removed)
+	leader.replyLearnerPreparation(ctx, ctx.sender, leader.learnerPreparationStatus(4), true)
+	prepared := operationReply(t, ctx).(vivid.CoordinationLearnerPreparation)
+	require.Equal(t, vivid.CoordinationLearnerAdmitted, prepared.Phase)
+	require.Nil(t, prepared.Bootstrap)
 	_, _, err = leader.node.proposeConfiguration([]uint64{1}, nil)
 	require.NoError(t, err)
 	_, _, err = leader.node.completeConfiguration()
@@ -163,6 +168,10 @@ func TestRaftBootstrapHandoff_RolesDoNotChangeIdentity(t *testing.T) {
 	require.Equal(t, config, result.Config)
 	require.True(t, result.Admitted)
 	require.True(t, result.Removed)
+	leader.replyLearnerPreparation(ctx, ctx.sender, leader.learnerPreparationStatus(4), true)
+	prepared = operationReply(t, ctx).(vivid.CoordinationLearnerPreparation)
+	require.Equal(t, vivid.CoordinationLearnerRemoved, prepared.Phase)
+	require.Nil(t, prepared.Bootstrap)
 	require.False(t, leader.node.bootstrapReplica(4), "取得历史身份不能重新启用已移除目标")
 }
 

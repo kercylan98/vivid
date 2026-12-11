@@ -17,10 +17,14 @@ func (s *System) validateCoordination() error {
 	if err := o.Validate(); err != nil {
 		return err
 	}
-	if s.options.RemotingBindAddress == "" || s.options.ClusterOptions.CoordinationMembers[o.NodeID] == "" {
+	if s.options.RemotingBindAddress == "" {
 		return vivid.ErrorIllegalArgument.WithMessage("coordination requires Remoting")
 	}
-	local, _ := utils.NormalizeRemoteAddress(s.options.ClusterOptions.CoordinationMembers[o.NodeID])
+	localAddress := s.options.ClusterOptions.CoordinationMembers[o.NodeID]
+	if o.Bootstrap != nil {
+		localAddress = o.Bootstrap.Address
+	}
+	local, _ := utils.NormalizeRemoteAddress(localAddress)
 	if local != s.options.RemotingAdvertiseAddress {
 		return vivid.ErrorIllegalArgument.WithMessage("coordination local member must match Remoting advertise address")
 	}
@@ -42,6 +46,14 @@ func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 			routes[id] = ref
 		}
 		config := coordinationInitialConfig(s.options.ClusterOptions, o.NodeID)
+		if bootstrap := o.Bootstrap; bootstrap != nil {
+			config.Bootstrap = &clusterstore.RaftBootstrap{Address: bootstrap.Address, Revision: bootstrap.Revision, Digest: bootstrap.Digest}
+			ref, err := NewRef(bootstrap.Address, "/"+coordinationActorName)
+			if err != nil {
+				return vivid.ErrorIllegalArgument.With(err)
+			}
+			routes[o.NodeID] = ref
+		}
 		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{
 			Path: o.Path, Config: config,
 			Create: o.Create, Routes: routes, HeartbeatInterval: o.HeartbeatInterval, ElectionMin: o.ElectionMin, ElectionMax: o.ElectionMax,
@@ -109,6 +121,28 @@ func (s *System) ChangeCoordinationConfiguration(change vivid.CoordinationConfig
 	}
 	request := clusterstore.NewCoordinationChangeRequest(change)
 	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationConfigurationResult](s.Ask(ref, request, 0))
+}
+
+func (s *System) PrepareCoordinationLearner(request vivid.CoordinationLearnerRequest) vivid.Future[vivid.CoordinationLearnerPreparation] {
+	ref, err := s.coordinationTarget()
+	if err == nil {
+		err = request.Validate()
+	}
+	if err != nil {
+		return future.NewFutureFail[vivid.CoordinationLearnerPreparation](err)
+	}
+	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationLearnerPreparation](s.Ask(ref, clusterstore.NewCoordinationLearnerRequest(request), 0))
+}
+
+func (s *System) CoordinationLearner(id uint64, timeout ...time.Duration) vivid.Future[vivid.CoordinationLearnerPreparation] {
+	ref, err := s.coordinationTarget()
+	if err == nil && id == 0 {
+		err = vivid.ErrorIllegalArgument
+	}
+	if err != nil {
+		return future.NewFutureFail[vivid.CoordinationLearnerPreparation](err)
+	}
+	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationLearnerPreparation](s.Ask(ref, clusterstore.NewCoordinationLearnerQuery(id), timeout...))
 }
 
 // coordinationInitialConfig 为托管与虚拟客户端构造相同启动身份，不从发现视图推导投票权。
