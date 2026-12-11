@@ -491,7 +491,7 @@ func (n *RaftNode) sendAppend(id uint64) ([]RaftMessage, error) {
 	if err != nil {
 		return nil, n.fail(err)
 	}
-	if peer.next <= base {
+	if peer.next <= base || !n.config.member(n.config.NodeID) && n.bootstrapReplica(id) && peer.match == 0 {
 		peer.snapshot = true
 		return nil, nil
 	}
@@ -611,6 +611,9 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 		return false
 	}
 	if !n.quorum().voter(m.From) {
+		if m.Type == RaftSnapshotRequest && m.Snapshot != nil && n.snapshotSource(m.From, *m.Snapshot) != "" {
+			return validRaftMessage(m)
+		}
 		if n.bootstrapReplica(m.From) {
 			// 待接纳副本只确认本任 Leader 的在途复制，不能以高任期撤销其权限。
 			return n.validBootstrapResponse(m) && validRaftMessage(m)

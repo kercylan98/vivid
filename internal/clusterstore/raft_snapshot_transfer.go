@@ -11,6 +11,8 @@ type snapshotTransferSession struct {
 	data     []byte
 	offset   uint64
 	deadline time.Time
+	address  string                     // 首块核对的后接纳发送方，仅供本会话使用
+	baseline *raftConfigurationProgress // 本地配置改变后须重新校验，不延续临时准入
 }
 
 // RaftSnapshotTransfer 串行驱动分块收发，每个 node 只使用一个传输器并定期调用 Expire。
@@ -106,7 +108,11 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 		return nil, nil, ErrInvalidSnapshotPacket
 	}
 	if p.Type == SnapshotChunk {
-		if p.ID.To != t.node.config.NodeID || !t.member(p.ID.From) {
+		address := ""
+		if !t.member(p.ID.From) {
+			address = t.bootstrapSource(p)
+		}
+		if p.ID.To != t.node.config.NodeID || !t.member(p.ID.From) && address == "" {
 			return nil, nil, ErrInvalidSnapshotPacket
 		}
 		// 配置元数据完整位于首块内，在观察任期和申请整份额度之前检查。
@@ -123,7 +129,7 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 		if err := t.Expire(now); err != nil {
 			return nil, nil, err
 		}
-		frame, err := t.receive(p, now)
+		frame, err := t.receive(p, now, address)
 		return frame, nil, err
 	}
 	if p.ID.From != t.node.config.NodeID || !t.node.quorum().voter(p.ID.From) || !t.member(p.ID.To) && !t.node.bootstrapReplica(p.ID.To) {
@@ -149,7 +155,7 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 	return t.acknowledge(p, now)
 }
 
-func (t *RaftSnapshotTransfer) receive(p SnapshotPacket, now time.Time) (*SnapshotFrame, error) {
+func (t *RaftSnapshotTransfer) receive(p SnapshotPacket, now time.Time, address string) (*SnapshotFrame, error) {
 	if p.ID.Term != t.node.hard.Term {
 		return t.reply(p.ID, 0, false, true)
 	}
@@ -166,7 +172,7 @@ func (t *RaftSnapshotTransfer) receive(p SnapshotPacket, now time.Time) (*Snapsh
 		}
 		t.node.follow(p.ID.From)
 		t.last, t.completed = p.ID, false
-		t.incoming = &snapshotTransferSession{id: p.ID, data: make([]byte, int(p.ID.Size)), deadline: now.Add(t.budget.limits.Timeout)}
+		t.incoming = &snapshotTransferSession{id: p.ID, data: make([]byte, int(p.ID.Size)), deadline: now.Add(t.budget.limits.Timeout), address: address, baseline: t.node.configuration}
 	}
 	session := t.incoming
 	end := p.Offset + uint64(len(p.Data))
@@ -252,6 +258,20 @@ func (t *RaftSnapshotTransfer) member(id uint64) bool {
 	return t.node.member(id)
 }
 
+// bootstrapSource 后续块只沿用完整会话身份；不能为其他发送方或旧配置建立临时许可。
+func (t *RaftSnapshotTransfer) bootstrapSource(p SnapshotPacket) string {
+	if p.Type != SnapshotChunk || p.ID.Cluster != t.node.cluster {
+		return ""
+	}
+	if session := t.incoming; session != nil && session.id == p.ID && session.baseline == t.node.configuration && session.id.Index > t.node.hard.Commit {
+		return session.address
+	}
+	if p.Offset == 0 {
+		return t.node.snapshotSource(p.ID.From, RaftSnapshot{Index: p.ID.Index, Term: p.ID.LogTerm, Data: p.Data})
+	}
+	return ""
+}
+
 // Expire 使用调用方的本地单调时间，清理超时、任期/角色变化或再次压缩失效的会话。
 // 调用方应在普通 Raft 状态变更后调用，静默期间也需定期驱动；重发与重复块不延长截止时间。
 func (t *RaftSnapshotTransfer) Expire(now time.Time) error {
@@ -278,7 +298,8 @@ func (t *RaftSnapshotTransfer) Expire(now time.Time) error {
 	}
 	if t.incoming != nil {
 		session := t.incoming
-		if session.id.Term != t.node.hard.Term || t.node.role != RaftFollower || t.node.leader != session.id.From || !t.member(session.id.From) || !now.Before(session.deadline) {
+		bootstrap := session.address != "" && session.baseline == t.node.configuration && session.id.Index > t.node.hard.Commit
+		if session.id.Term != t.node.hard.Term || t.node.role != RaftFollower || t.node.leader != session.id.From || !t.member(session.id.From) && !bootstrap || !now.Before(session.deadline) {
 			t.dropIncoming()
 		}
 	}

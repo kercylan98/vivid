@@ -364,6 +364,10 @@ func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 		return
 	}
 	a.heartbeatDeadline = now.Add(a.opts.HeartbeatInterval)
+	if err := a.prepareBootstrapSnapshot(); err != nil {
+		a.fail(err)
+		return
+	}
 	a.messages(ctx, a.node.retryRead())
 	out, err := a.node.Heartbeat()
 	if err != nil {
@@ -409,12 +413,18 @@ func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) 
 		if packet.Type == SnapshotChunkAck {
 			from = packet.ID.To
 		}
+		route := a.opts.Routes[from]
 		if !a.sender(ctx, from) {
-			return
+			address := a.transfer.bootstrapSource(packet)
+			local, sender := a.opts.Routes[a.opts.Config.NodeID], ctx.Sender()
+			if address == "" || local == nil || sender == nil || sender.IsVirtual() || sender.GetAddress() != address || sender.GetPath() != local.GetPath() || len(sender.String()) > maxRaftRouteBytes {
+				return
+			}
+			route = sender
 		}
 		frame, out, err := a.transfer.Step(packet, now)
 		if frame != nil {
-			a.frame(ctx, from, frame)
+			a.frameTo(ctx, from, frame, route)
 		}
 		activity = packet.Type == SnapshotChunk && packet.ID.Term == a.node.hard.Term && a.node.leader == from
 		if err == nil {
@@ -487,6 +497,10 @@ func (a *RaftActor) message(ctx raftRuntimeContext, message RaftMessage, keepali
 }
 
 func (a *RaftActor) frame(ctx raftRuntimeContext, peer uint64, frame *SnapshotFrame) {
+	a.frameTo(ctx, peer, frame, a.opts.Routes[peer])
+}
+
+func (a *RaftActor) frameTo(ctx raftRuntimeContext, peer uint64, frame *SnapshotFrame, route vivid.ActorRef) {
 	if a.available() != nil || a.pending[peer] != nil || !a.admitWrite(peer, uint64(len(frame.Bytes))) {
 		frame.Release()
 		return
@@ -497,10 +511,14 @@ func (a *RaftActor) frame(ctx raftRuntimeContext, peer uint64, frame *SnapshotFr
 		a.fail(err)
 		return
 	}
-	a.send(ctx, &raftWrite{peer: peer, size: uint64(len(frame.Bytes)), snapshot: packet.ID, offset: packet.Offset}, frame.Bytes, frame)
+	a.sendTo(ctx, &raftWrite{peer: peer, size: uint64(len(frame.Bytes)), snapshot: packet.ID, offset: packet.Offset}, frame.Bytes, frame, route)
 }
 
 func (a *RaftActor) send(ctx raftRuntimeContext, write *raftWrite, data []byte, frame *SnapshotFrame) {
+	a.sendTo(ctx, write, data, frame, a.opts.Routes[write.peer])
+}
+
+func (a *RaftActor) sendTo(ctx raftRuntimeContext, write *raftWrite, data []byte, frame *SnapshotFrame, route vivid.ActorRef) {
 	if write.read {
 		a.readPending[write.peer] = write
 	} else {
@@ -512,8 +530,8 @@ func (a *RaftActor) send(ctx raftRuntimeContext, write *raftWrite, data []byte, 
 		a.bootstrapBytes += write.size
 	}
 	system, self, lifetime := ctx.System().(raftTransportSystem), ctx.Ref(), a.lifetime
-	envelop := mailbox.NewEnvelop(false, self, a.opts.Routes[write.peer], &RaftWire{Data: data})
-	system.ResolveMailbox(a.opts.Routes[write.peer]).Enqueue(remoting.NewOwnedEnvelop(envelop, func(bool) {
+	envelop := mailbox.NewEnvelop(false, self, route, &RaftWire{Data: data})
+	system.ResolveMailbox(route).Enqueue(remoting.NewOwnedEnvelop(envelop, func(bool) {
 		frame.Release()
 		if !lifetime.closed.Load() {
 			system.Tell(self, raftWriteDone{lifetime: lifetime, write: write})

@@ -91,6 +91,10 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="bootstrap" />
 
+`BenchmarkRaftBootstrapSnapshot_Admission` 使用 1 个或 255 个已接纳身份的配置元数据，测量落后节点对后接纳发送方的快照首块准入，包括配置解码、本地已提交配置及发送方角色核对。业务负载以占位字节代替，不恢复业务状态，不包含整份快照缓冲分配、Actor、网络或 WAL；不代表完整快照接收或加入耗时。
+
+<BenchmarkResults group="bootstrap-snapshot" />
+
 `BenchmarkRaftBootstrapReplication_Prepare` 校验 3 项或 256 项已应用登记，并准备其中非初始成员的复制目标编号；不包含发布复制进度、路由构造、WAL 或网络。该操作只在登记变化及恢复时执行，不代表完整追赶或加入耗时。
 
 <BenchmarkResults group="bootstrap-targets" />
