@@ -93,7 +93,7 @@ Ask 超时包含排队和初始化等待，并沿用发起 Actor 的默认超时
 
 在同一套集群配置中启用虚拟 Actor，不创建另一种集群：
 
-声明了初始 Learner 时，业务节点和发送节点也须使用相同成员地址表与 `WithActorSystemClusterCoordinationLearners`，详见[协调节点](/docs/cluster/coordination)。客户端可以联络已登记成员中后来晋升的 Leader。
+声明了初始 Learner 时，业务节点和发送节点也须使用相同成员地址表与 `WithActorSystemClusterCoordinationLearners`，详见[协调节点](/docs/cluster/coordination)。客户端按需发现已登记的新编号，联络后来晋升的 Leader；初始入口全部退出后，本地成员视图须含可用协调节点，新启动的客户端可用 `Seeds` 加入存活节点。发现不会重发结果未知的写入，也不授权迁移或接管已有归属。
 
 ```go
 vivid.WithActorSystemClusterOptions(

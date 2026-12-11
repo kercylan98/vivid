@@ -1,5 +1,6 @@
 import rawResults from '../../public/benchmarks/results.json';
 import learnerResults from '../../public/benchmarks/learner-query.json';
+import controlResults from '../../public/benchmarks/control-routing.json';
 
 // JSON 样本依次为 ns/op、B/op、allocs/op；绘图脚本校验列数。
 type Sample = number[];
@@ -17,7 +18,7 @@ type BenchmarkGroup = {
 };
 
 const results: { groups: Record<string, BenchmarkGroup> } = {
-  groups: { ...rawResults.groups, ...learnerResults.groups },
+  groups: { ...rawResults.groups, ...learnerResults.groups, ...controlResults.groups },
 };
 
 export function BenchmarkDataLink() {

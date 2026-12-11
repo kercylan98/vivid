@@ -137,6 +137,10 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="reads" />
 
+`BenchmarkVirtualClusterTCPAsk` 包含命中路由后的公开 Ask、归属复核、本机 TCP 和业务应答；单投票协调、首次激活与连接预热在计时外。下列结果同时展示单投票 `BenchmarkSystem_RaftConsistentGet`，测于 2026-12-11，同机同工具链、每项 300ms、3 次采样；[完整数据与源码指纹](/benchmarks/control-routing.json) 单独记录。稳定调用不执行联络发现；这些结果不代表首次发现、新 Leader 切换耗时或跨机房多数派延迟。
+
+<BenchmarkResults group="control-routing" />
+
 ## Tell 投递
 
 `BenchmarkContext_Tell` 测量异步投递，消息为空结构体，接收行为为空。计时结束不等于所有业务处理完成，不能据此计算业务请求吞吐。信封按组分配，显示为 `0 allocs/op` 时仍可能发生摊销分配与共享存活期。
