@@ -15,7 +15,7 @@ type virtualOwnershipBackend interface {
 	release(context.Context, clusterstore.VirtualOwnership) error
 }
 
-// virtualOwnershipClient 通过固定成员联络共识入口，不将 Leader 线索当作归属授权。
+// virtualOwnershipClient 通过已登记成员联络共识入口，不将 Leader 线索当作归属授权。
 type virtualOwnershipClient struct {
 	control *raftControlClient
 	owner   clusterstore.VirtualOwner
@@ -106,7 +106,7 @@ type virtualOwnershipState struct {
 	checking   bool
 }
 
-// configureOwnership 只在系统启动前安装内部准入策略，不开放尚未完整的公共集群配置。
+// configureOwnership 只在系统启动前安装准入策略，启动后不替换后端或共识组。
 func (v *virtualCoordinator) configureOwnership(backend virtualOwnershipBackend, timeout time.Duration) error {
 	var group [32]byte
 	var owner clusterstore.VirtualOwner
@@ -172,6 +172,7 @@ func (v *virtualCoordinator) releaseOwnership(entry *virtualActivation) {
 	err := v.gate.backend.release(ctx, state.value)
 	cancel()
 	v.mu.Lock()
+	v.failDrainLocked(err)
 	entry.ownership = nil
 	after := state.after
 	var queued []virtualDelivery
@@ -196,6 +197,7 @@ func (v *virtualCoordinator) releaseOwnership(entry *virtualActivation) {
 	v.running--
 	v.startLocked()
 	v.finishOwnershipLocked()
+	v.finishDrainLocked()
 	v.mu.Unlock()
 }
 

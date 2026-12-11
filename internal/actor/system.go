@@ -63,6 +63,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 	system.remotingEnvelopHandler = remoting.NewActorSystemEnvelopHandler(system, system)
 	// 在任何 Actor 回调启动前固定协调器引用，启动期间不再并发替换路由入口。
 	system.virtualCoordinator = newVirtualCoordinator(system)
+	system.virtualCoordinator.clusterError = system.initializeVirtualCluster()
 	return system
 }
 
@@ -288,16 +289,21 @@ func (s *System) Start() error {
 		s.options.RemotingAdvertiseAddress = address
 	}
 	if s.options.ClusterOptions != nil {
+		s.prepareClusterSeeds()
 		if err := s.options.ClusterOptions.Validate(); err != nil {
 			s.completeStart()
 			return vivid.ErrorActorSystemStartFailed.With(err).With(s.Stop(s.options.StopTimeout))
 		}
 	}
-	if s.options.CoordinationOptions != nil {
+	if s.options.ClusterOptions != nil && s.options.ClusterOptions.Coordination != nil {
 		if err := s.validateCoordination(); err != nil {
 			s.completeStart()
 			return vivid.ErrorActorSystemStartFailed.With(err).With(s.Stop(s.options.StopTimeout))
 		}
+	}
+	if s.virtualCoordinator.clusterError != nil {
+		s.completeStart()
+		return vivid.ErrorActorSystemStartFailed.With(s.virtualCoordinator.clusterError).With(s.Stop(s.options.StopTimeout))
 	}
 	s.Logger().Debug("actor system starting")
 
@@ -417,6 +423,9 @@ func (s *System) finishStop() {
 
 	if s.virtualCoordinator != nil {
 		s.virtualCoordinator.close()
+		if s.virtualCoordinator.cluster != nil {
+			s.virtualCoordinator.cluster.workers.Wait()
+		}
 	}
 
 	// 等待已开始的外部创建完成后再通知根 Actor，避免遗漏刚创建的子节点。

@@ -86,6 +86,9 @@ func (f *Future[T]) IsCompleted() bool {
 	}
 }
 
+// Done 供内部异步投递观察请求结束，不等待业务应答或注册额外回调。
+func (f *Future[T]) Done() <-chan struct{} { return f.done }
+
 func (f *Future[T]) PipeTo(forwarders vivid.ActorRefs) {
 	if len(forwarders) == 0 {
 		return

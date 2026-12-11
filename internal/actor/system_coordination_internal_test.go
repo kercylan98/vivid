@@ -16,8 +16,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func coordinationTestOptions(path, address string) vivid.ActorSystemCoordinationOptions {
-	return vivid.ActorSystemCoordinationOptions{GroupID: "managed", NodeID: 1, Members: map[uint64]string{1: address}, Path: path, Create: true,
+type coordinationTestConfig struct {
+	GroupID                                     string
+	NodeID                                      uint64
+	Members                                     map[uint64]string
+	Bootstrap                                   *vivid.CoordinationBootstrap
+	Learners                                    []uint64
+	Path                                        string
+	Create                                      bool
+	HeartbeatInterval, ElectionMin, ElectionMax time.Duration
+}
+
+func testCoordinationOption(o coordinationTestConfig) vivid.ActorSystemOption {
+	return vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterName(o.GroupID),
+		vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(5*time.Millisecond), vivid.WithActorSystemClusterGracefulShutdownTimeout(300*time.Millisecond), vivid.WithActorSystemClusterCoordinationMembers(o.Members),
+		vivid.WithActorSystemClusterCoordinationLearners(o.Learners...),
+		vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: o.NodeID, Path: o.Path, Create: o.Create, Bootstrap: o.Bootstrap,
+			HeartbeatInterval: o.HeartbeatInterval, ElectionMin: o.ElectionMin, ElectionMax: o.ElectionMax}))
+}
+
+func coordinationTestOptions(path, address string) coordinationTestConfig {
+	return coordinationTestConfig{GroupID: "managed", NodeID: 1, Members: map[uint64]string{1: address}, Path: path, Create: true,
 		HeartbeatInterval: 5 * time.Millisecond, ElectionMin: 30 * time.Millisecond, ElectionMax: 60 * time.Millisecond}
 }
 
@@ -32,7 +51,7 @@ func BenchmarkSystem_CoordinationStartStop(b *testing.B) {
 	for b.Loop() {
 		index++
 		options := coordinationTestOptions(filepath.Join(directory, fmt.Sprintf("node-%d.wal", index)), address)
-		s := NewSystem(vivid.WithActorSystemCoordination(options), vivid.WithActorSystemRemoting(address),
+		s := NewSystem(testCoordinationOption(options), vivid.WithActorSystemRemoting(address),
 			vivid.WithActorSystemLogger(&loggerProbe{}))
 		if err := s.Start(); err != nil {
 			b.Fatal(err)
@@ -43,10 +62,14 @@ func BenchmarkSystem_CoordinationStartStop(b *testing.B) {
 	}
 }
 
-func coordinationTestSystem(t testing.TB, options vivid.ActorSystemCoordinationOptions, extra ...vivid.ActorSystemOption) *System {
+func coordinationTestSystem(t testing.TB, options coordinationTestConfig, extra ...vivid.ActorSystemOption) *System {
 	t.Helper()
-	s := NewSystem(append([]vivid.ActorSystemOption{vivid.WithActorSystemCoordination(options),
-		vivid.WithActorSystemRemoting(options.Members[options.NodeID]),
+	address := options.Members[options.NodeID]
+	if options.Bootstrap != nil {
+		address = options.Bootstrap.Address
+	}
+	s := NewSystem(append([]vivid.ActorSystemOption{testCoordinationOption(options),
+		vivid.WithActorSystemRemoting(address),
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false)))}, extra...)...)
 	t.Cleanup(func() {
 		if !s.requestsStopped() {
@@ -54,6 +77,78 @@ func coordinationTestSystem(t testing.TB, options vivid.ActorSystemCoordinationO
 		}
 	})
 	return s
+}
+
+func TestSystem_PrepareAndStartCoordinationLearner(t *testing.T) {
+	leaderAddress, learnerAddress := admissionSystemAddress(t), admissionSystemAddress(t)
+	options := coordinationTestOptions(filepath.Join(t.TempDir(), "leader.wal"), leaderAddress)
+	leader := coordinationTestSystem(t, options, vivid.WithActorSystemDefaultAskTimeout(time.Nanosecond))
+	require.NoError(t, leader.Start())
+	waitCoordinationLeader(t, leader)
+
+	request := vivid.CoordinationLearnerRequest{ID: 2, Address: learnerAddress, Timeout: 2 * time.Second}
+	preparation, err := leader.PrepareCoordinationLearner(request).Result()
+	require.NoError(t, err)
+	require.Equal(t, vivid.CoordinationLearnerReserved, preparation.Phase)
+	require.Equal(t, learnerAddress, preparation.Address)
+	require.Positive(t, preparation.RegistrationRevision)
+	require.Greater(t, preparation.ReservationRevision, preparation.RegistrationRevision)
+	require.NotNil(t, preparation.Bootstrap)
+	require.Equal(t, options.GroupID, preparation.Bootstrap.ClusterName)
+	require.EqualValues(t, request.ID, preparation.Bootstrap.NodeID)
+	require.Equal(t, learnerAddress, preparation.Bootstrap.Address)
+	require.NotEqual(t, [32]byte{}, preparation.Bootstrap.Digest)
+	observed, err := leader.CoordinationLearner(request.ID, time.Second).Result()
+	require.NoError(t, err)
+	require.Equal(t, preparation, observed)
+
+	// 同一身份重复准备只读已有预留，不追加新日志。
+	again, err := leader.PrepareCoordinationLearner(request).Result()
+	require.NoError(t, err)
+	require.Equal(t, preparation, again)
+
+	learnerOptions := options
+	learnerOptions.NodeID = request.ID
+	learnerOptions.Path = filepath.Join(t.TempDir(), "learner.wal")
+	learnerOptions.Bootstrap = preparation.Bootstrap
+	learner := coordinationTestSystem(t, learnerOptions, vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(true)))
+	require.NoError(t, learner.Start())
+	require.Eventually(t, func() bool {
+		status, err := learner.CoordinationStatus(time.Second).Result()
+		return err == nil && status.Bootstrapping && status.Applied >= preparation.ReservationRevision
+	}, 5*time.Second, 5*time.Millisecond)
+	status, err := learner.CoordinationStatus(time.Second).Result()
+	require.NoError(t, err)
+	require.False(t, status.Learner, "引导副本尚未正式接纳")
+	require.False(t, status.Removed)
+	require.True(t, status.Bootstrapping)
+	configuration, err := learner.CoordinationConfiguration(time.Second).Result()
+	require.NoError(t, err)
+	require.Equal(t, []uint64{1}, configuration.Stable.Voters)
+	require.Empty(t, configuration.Stable.Learners)
+	// 相同凭据恢复原 WAL；错误凭据不能覆盖数据或留下独占锁。
+	require.NoError(t, learner.Stop(3*time.Second))
+	learnerOptions.Create = false
+	wrong := *preparation.Bootstrap
+	wrong.Digest[0] ^= 1
+	learnerOptions.Bootstrap = &wrong
+	invalid := coordinationTestSystem(t, learnerOptions)
+	require.ErrorIs(t, invalid.Start(), clusterstore.ErrRaftIdentity)
+	learnerOptions.Bootstrap = preparation.Bootstrap
+	recovered := coordinationTestSystem(t, learnerOptions)
+	require.NoError(t, recovered.Start())
+	require.Eventually(t, func() bool {
+		current, err := recovered.CoordinationStatus(time.Second).Result()
+		return err == nil && current.Bootstrapping && !current.Learner && !current.Removed && current.Applied >= preparation.ReservationRevision
+	}, 3*time.Second, 5*time.Millisecond)
+	queried, err := leader.CoordinationLearner(request.ID, time.Second).Result()
+	require.NoError(t, err)
+	require.Equal(t, preparation.Bootstrap, queried.Bootstrap)
+	_, err = recovered.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{ID: 3, Address: admissionSystemAddress(t)}).Result()
+	require.ErrorIs(t, err, vivid.ErrorCoordinationNotLeader)
+	_, err = leader.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{ID: 2, Address: admissionSystemAddress(t)}).Result()
+	require.ErrorIs(t, err, vivid.ErrorCoordinationConflict)
+	require.NotErrorIs(t, err, vivid.ErrorCoordinationOutcomeUnknown)
 }
 
 func waitCoordinationLeader(t testing.TB, s *System) vivid.CoordinationStatus {
@@ -76,8 +171,9 @@ func TestSystem_CoordinationCreateRecoverAndRollback(t *testing.T) {
 	require.ErrorIs(t, err, vivid.ErrorActorSystemNotStarted)
 	require.NoError(t, s.Start(), "本地存储初始化不使用业务默认 Ask 超时")
 	status := waitCoordinationLeader(t, s)
-	require.Equal(t, o.GroupID, status.GroupID)
+	require.Equal(t, o.GroupID, status.ClusterName)
 	require.Equal(t, o.NodeID, status.NodeID)
+	require.EqualValues(t, 1, status.ConfigurationVersion)
 	ref, err := s.FindActor(address + ":/@coordination")
 	require.NoError(t, err)
 	result, err := s.Ask(ref, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: "saved", Value: []byte("value")}}, time.Second).Result()
@@ -98,6 +194,7 @@ func TestSystem_CoordinationCreateRecoverAndRollback(t *testing.T) {
 	require.NoError(t, recovered.Start())
 	status, err = recovered.CoordinationStatus(time.Second).Result()
 	require.NoError(t, err)
+	require.EqualValues(t, 1, status.ConfigurationVersion)
 	require.GreaterOrEqual(t, status.Applied, executed.Index)
 	message, err := recovered.Ask(recovered.coordinationRef, clusterstore.RaftRuntimeLocalGet{Key: "saved"}, time.Second).Result()
 	require.NoError(t, err)
@@ -197,13 +294,13 @@ func TestSystem_CoordinationSurvivesBusinessCleanup(t *testing.T) {
 	listener, err = net.Listen("tcp", o.Members[1])
 	require.NoError(t, err)
 	require.NoError(t, listener.Close())
-	storage, err := clusterstore.OpenRaftStorage(o.Path, clusterstore.RaftConfig{GroupID: o.GroupID, NodeID: 1, Voters: []uint64{1}})
+	storage, err := clusterstore.OpenRaftStorage(o.Path, coordinationInitialConfig(s.options.ClusterOptions, 1))
 	require.NoError(t, err, "停止完成后 WAL 锁已经释放")
 	require.NoError(t, storage.Close())
 }
 
 func TestSystem_CoordinationPublicThreeNodePartitionRecovery(t *testing.T) {
-	n := newRaftRuntimeNetwork(t, false, nil)
+	n := newRaftRuntimeConfigurationAnchored(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2, 3}}, true)
 	// 托管系统各自登记清理，网络只负责最后关闭代理，避免重复停止同一实例。
 	t.Cleanup(func() {
 		for id, s := range n.systems {
@@ -214,7 +311,9 @@ func TestSystem_CoordinationPublicThreeNodePartitionRecovery(t *testing.T) {
 		}
 	})
 	leader := n.leader(t, 1, 2, 3)
-	n.command(t, leader, clusterstore.Command{Operation: clusterstore.Put, Key: "before", Value: []byte("saved")})
+	savedIndex := n.command(t, leader, clusterstore.Command{Operation: clusterstore.Put, Key: "before", Value: []byte("saved")})
+	// 固定各节点已持久化提交位置，再验证各自的本地恢复，不以刚选出的 Leader 角色代替提交完成。
+	n.committed(t, savedIndex, 1, 2, 3)
 	members := make(map[uint64]string, 3)
 	for id := uint64(1); id <= 3; id++ {
 		require.NoError(t, n.systems[id].Stop(3*time.Second))
@@ -223,7 +322,7 @@ func TestSystem_CoordinationPublicThreeNodePartitionRecovery(t *testing.T) {
 	}
 	// 使用公开配置恢复同一持久化组，固定入口由系统托管，不手动 ActorOf。
 	for id := uint64(1); id <= 3; id++ {
-		o := vivid.ActorSystemCoordinationOptions{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id],
+		o := coordinationTestConfig{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id],
 			HeartbeatInterval: 20 * time.Millisecond, ElectionMin: 200 * time.Millisecond, ElectionMax: 400 * time.Millisecond}
 		s := coordinationTestSystem(t, o, vivid.WithActorSystemRemoting(n.backends[id], members[id]),
 			vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingReconnect(2, 20*time.Millisecond, 40*time.Millisecond, 2, false)))
@@ -290,7 +389,7 @@ func TestSystem_CoordinationStopDuringStartAndLaterRollback(t *testing.T) {
 			} else {
 				require.ErrorIs(t, receiveRetryResult(t, result), vivid.ErrorActorSystemStartFailed)
 			}
-			storage, err := clusterstore.OpenRaftStorage(o.Path, clusterstore.RaftConfig{GroupID: o.GroupID, NodeID: 1, Voters: []uint64{1}})
+			storage, err := clusterstore.OpenRaftStorage(o.Path, coordinationInitialConfig(s.options.ClusterOptions, 1))
 			require.NoError(t, err)
 			require.NoError(t, storage.Close())
 			listener, err := net.Listen("tcp", o.Members[1])

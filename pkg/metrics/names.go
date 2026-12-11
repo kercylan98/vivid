@@ -99,3 +99,15 @@ const (
 	// RemotingEnvelopSizeBytesHistogram 单条 Envelop 载荷大小（字节）分布，用于观察消息体积。
 	RemotingEnvelopSizeBytesHistogram = "remoting_envelop_size_bytes"
 )
+
+// 集群协调
+const (
+	// CoordinationStorageInProgressGauge 当前执行中的协调存储保存、压缩或快照安装调用数。
+	CoordinationStorageInProgressGauge = "coordination_storage_in_progress"
+
+	// CoordinationStorageDurationSecondsHistogram 已结束的协调存储调用耗时（秒），包含失败。
+	CoordinationStorageDurationSecondsHistogram = "coordination_storage_duration_seconds"
+
+	// CoordinationStorageFailedTotalCounter 协调存储调用返回错误的总次数，不代表写入一定未生效。
+	CoordinationStorageFailedTotalCounter = "coordination_storage_failed_total"
+)

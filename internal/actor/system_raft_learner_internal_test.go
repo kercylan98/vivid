@@ -1,0 +1,52 @@
+package actor
+
+import (
+	"testing"
+	"time"
+
+	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/stretchr/testify/require"
+)
+
+func TestSystem_RaftLearnerRecoveryAndQuorum(t *testing.T) {
+	n := newRaftRuntimeConfiguration(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2}, Learners: []uint64{3}})
+	leader := n.leader(t, 1, 2)
+	index := n.propose(t, leader, "initial")
+	n.committed(t, index, 1, 2, 3)
+	require.True(t, n.status(t, 3).Learner)
+	other := uint64(3) - leader
+	n.partition(other)
+	result, err := n.systems[leader].Ask(n.refs[leader], clusterstore.RaftRuntimeExecute{
+		Command: clusterstore.Command{Operation: clusterstore.Put, Key: "pending", Value: []byte("pending")}, Timeout: 200 * time.Millisecond,
+	}, 2*time.Second).Result()
+	require.NoError(t, err)
+	unknown := result.(clusterstore.RaftRuntimeExecution)
+	require.ErrorIs(t, unknown.Err, clusterstore.ErrRaftOutcomeUnknown)
+	require.Eventually(t, func() bool { return n.status(t, 3).LastIndex >= unknown.Index }, 3*time.Second, 10*time.Millisecond)
+	require.Less(t, n.status(t, leader).Commit, unknown.Index, "Leader 与 Learner 不构成多数派")
+	require.False(t, n.get(t, 3, "pending").Exists)
+	n.partition()
+	leader = n.leader(t, 1, 2)
+	index = n.propose(t, leader, "recovered")
+	n.committed(t, index, 1, 2, 3)
+	require.Equal(t, []byte("recovered"), n.get(t, 3, "recovered").Value)
+	// 停止实例后使用原 WAL 恢复，取得新实例引用再读取本地结果。
+	require.NoError(t, n.systems[3].Stop(3*time.Second))
+	delete(n.systems, 3)
+	n.start(t, 3, false)
+	n.committed(t, index, 3)
+	require.True(t, n.status(t, 3).Learner)
+	require.Equal(t, []byte("recovered"), n.get(t, 3, "recovered").Value)
+	n.partition(3)
+	term := n.status(t, 3).Term
+	// 覆盖最长竞选等待的两个周期，隔离期间的周期驱动不得发起竞选或使节点失败。
+	require.Never(t, func() bool {
+		status := n.status(t, 3)
+		return status.Role != clusterstore.RaftFollower || status.Term != term || !status.Learner
+	}, time.Second, 20*time.Millisecond)
+	index = n.propose(t, n.leader(t, 1, 2), "without-learner")
+	n.committed(t, index, 1, 2)
+	n.partition()
+	n.committed(t, index, 3)
+	require.Equal(t, []byte("without-learner"), n.get(t, 3, "without-learner").Value)
+}

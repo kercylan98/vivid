@@ -76,6 +76,9 @@ func TestCommand_Invalid(t *testing.T) {
 func FuzzCommand_Decode(f *testing.F) {
 	data, _ := EncodeCommand(Command{Operation: Put, Key: "owner", Value: []byte("node-a")})
 	f.Add(data)
+	registration, _ := RegisterMembersCommand(0, []RegisteredMember{{ID: 1, Address: "node-a:9101"}})
+	data, _ = EncodeCommand(registration)
+	f.Add(data)
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 16<<10 {

@@ -23,9 +23,9 @@ func run() (err error) {
 	create := flag.Bool("create", false, "首次创建；恢复已有文件时不指定")
 	flag.Parse()
 	system := bootstrap.NewActorSystem(vivid.WithActorSystemRemoting(*address),
-		vivid.WithActorSystemCoordination(vivid.ActorSystemCoordinationOptions{
-			GroupID: "example", NodeID: 1, Members: map[uint64]string{1: *address}, Path: *path, Create: *create,
-		}))
+		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterName("example"),
+			vivid.WithActorSystemClusterCoordinationMembers(map[uint64]string{1: *address}),
+			vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: 1, Path: *path, Create: *create})))
 	if err = system.Start(); err != nil {
 		return err
 	}
@@ -34,6 +34,11 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("group=%s node=%d term=%d leader=%d applied=%d\n", status.GroupID, status.NodeID, status.Term, status.Leader, status.Applied)
+	fmt.Printf("cluster=%s node=%d term=%d leader=%d applied=%d\n", status.ClusterName, status.NodeID, status.Term, status.Leader, status.Applied)
+	configuration, err := system.CoordinationConfiguration(time.Second).Result()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("version=%d voters=%v learners=%v\n", configuration.Stable.Version, configuration.Stable.Voters, configuration.Stable.Learners)
 	return nil
 }

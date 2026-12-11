@@ -2,44 +2,89 @@ package clusterstore
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 )
 
 const (
-	raftRecordMagic       = "VIVIDRF1"
-	raftConfigRecord      = 1
-	raftUpdateRecord      = 2
-	raftConfigHeaderBytes = 21
-	raftUpdateHeaderBytes = 37
-	raftEntryHeaderBytes  = 20
+	raftRecordMagic            = "VIVIDRF3"
+	raftConfigRecord           = 5
+	raftRegisteredConfigRecord = 6
+	raftBootstrapConfigRecord  = 7
+	raftUpdateRecord           = 2
+	raftConfigHeaderBytes      = 31
+	raftUpdateHeaderBytes      = 37
+	raftEntryHeaderBytes       = 21
 )
 
 func encodeRaftConfig(config RaftConfig) []byte {
-	data := make([]byte, 0, raftConfigHeaderBytes+len(config.GroupID)+len(config.Voters)*8)
+	data := make([]byte, 0, raftConfigHeaderBytes+len(config.GroupID)+(len(config.Voters)+len(config.Learners))*8)
 	data = append(data, raftRecordMagic...)
 	data = append(data, raftConfigRecord)
 	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.GroupID)))
 	data = binary.LittleEndian.AppendUint64(data, config.NodeID)
+	data = binary.LittleEndian.AppendUint64(data, config.Version)
 	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Voters)))
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Learners)))
 	data = append(data, config.GroupID...)
 	for _, id := range config.Voters {
 		data = binary.LittleEndian.AppendUint64(data, id)
+	}
+	for _, id := range config.Learners {
+		data = binary.LittleEndian.AppendUint64(data, id)
+	}
+	if len(config.Registration) != 0 {
+		data[8] = raftRegisteredConfigRecord
+		command, _ := RegisterMembersCommand(0, config.Registration)
+		data = append(data, command.Value...)
+	}
+	if config.Bootstrap != nil {
+		data[8] = raftBootstrapConfigRecord
+		data = binary.LittleEndian.AppendUint64(data, config.Bootstrap.Revision)
+		data = append(data, config.Bootstrap.Digest[:]...)
+		data = append(data, config.Bootstrap.Address...)
+		data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Bootstrap.Address)))
 	}
 	return data
 }
 
 func validRaftConfigRecord(data []byte) bool {
-	if len(data) < raftConfigHeaderBytes || string(data[:8]) != raftRecordMagic || data[8] != raftConfigRecord {
+	if len(data) < raftConfigHeaderBytes || string(data[:8]) != raftRecordMagic || data[8] != raftConfigRecord && data[8] != raftRegisteredConfigRecord && data[8] != raftBootstrapConfigRecord {
 		return false
 	}
 	groupBytes := int(binary.LittleEndian.Uint16(data[9:]))
-	count := int(binary.LittleEndian.Uint16(data[19:]))
-	if groupBytes > maxRaftGroupBytes || count > maxRaftVoters || len(data) != raftConfigHeaderBytes+groupBytes+count*8 {
+	count := int(binary.LittleEndian.Uint16(data[27:]))
+	learners := int(binary.LittleEndian.Uint16(data[29:]))
+	end := raftConfigHeaderBytes + groupBytes + (count+learners)*8
+	if groupBytes > maxRaftGroupBytes || count+learners > maxRaftMembers || len(data) < end || data[8] == raftConfigRecord && len(data) != end {
 		return false
 	}
-	config := RaftConfig{GroupID: string(data[raftConfigHeaderBytes : raftConfigHeaderBytes+groupBytes]), NodeID: binary.LittleEndian.Uint64(data[11:]), Voters: make([]uint64, count)}
+	config := RaftConfig{GroupID: string(data[raftConfigHeaderBytes : raftConfigHeaderBytes+groupBytes]), NodeID: binary.LittleEndian.Uint64(data[11:]), Version: binary.LittleEndian.Uint64(data[19:]), Voters: make([]uint64, count), Learners: make([]uint64, learners)}
 	for i := range config.Voters {
 		config.Voters[i] = binary.LittleEndian.Uint64(data[raftConfigHeaderBytes+groupBytes+i*8:])
+	}
+	for i := range config.Learners {
+		config.Learners[i] = binary.LittleEndian.Uint64(data[raftConfigHeaderBytes+groupBytes+(count+i)*8:])
+	}
+	registrationEnd := len(data)
+	if data[8] == raftBootstrapConfigRecord {
+		if len(data)-end < 8+sha256.Size+3 {
+			return false
+		}
+		size := int(binary.LittleEndian.Uint16(data[len(data)-2:]))
+		registrationEnd = len(data) - 2 - size - 8 - sha256.Size
+		if size == 0 || size > maxMemberAddressBytes || registrationEnd < end {
+			return false
+		}
+		config.Bootstrap = &RaftBootstrap{Revision: binary.LittleEndian.Uint64(data[registrationEnd:]), Address: string(data[len(data)-2-size : len(data)-2])}
+		copy(config.Bootstrap.Digest[:], data[registrationEnd+8:registrationEnd+8+sha256.Size])
+	}
+	if data[8] == raftRegisteredConfigRecord || data[8] == raftBootstrapConfigRecord {
+		var err error
+		config.Registration, err = decodeRegisteredMembers(data[end:registrationEnd])
+		if err != nil {
+			return false
+		}
 	}
 	canonical, err := normalizeRaftConfig(config)
 	return err == nil && bytes.Equal(data, encodeRaftConfig(canonical))
@@ -61,6 +106,7 @@ func encodeRaftUpdate(update RaftUpdate) []byte {
 		data = binary.LittleEndian.AppendUint64(data, entry.Index)
 		data = binary.LittleEndian.AppendUint64(data, entry.Term)
 		data = binary.LittleEndian.AppendUint32(data, uint32(len(entry.Data)))
+		data = append(data, byte(entry.Type))
 		data = append(data, entry.Data...)
 	}
 	return data
@@ -86,11 +132,16 @@ func decodeRaftUpdate(data []byte) (RaftUpdate, error) {
 		index := binary.LittleEndian.Uint64(data)
 		term := binary.LittleEndian.Uint64(data[8:])
 		length := uint64(binary.LittleEndian.Uint32(data[16:]))
+		kind := RaftEntryType(data[20])
 		data = data[raftEntryHeaderBytes:]
 		if length > maxRaftEntryBytes || length > uint64(len(data)) {
 			return RaftUpdate{}, ErrInvalidRaftState
 		}
-		update.Entries = append(update.Entries, RaftEntry{Index: index, Term: term, Data: data[:length:length]})
+		entry := RaftEntry{Index: index, Term: term, Data: data[:length:length], Type: kind}
+		if !validRaftEntry(entry) {
+			return RaftUpdate{}, ErrInvalidRaftState
+		}
+		update.Entries = append(update.Entries, entry)
 		data = data[length:]
 	}
 	if len(data) != 0 {

@@ -1,7 +1,9 @@
 package vivid
 
 import (
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/kercylan98/vivid/internal/utils"
@@ -23,22 +25,39 @@ func NewActorSystemClusterOptions(options ...ActorSystemClusterOption) *ActorSys
 	for _, option := range options {
 		option(opts)
 	}
-	return opts
+	return cloneClusterOptions(opts)
+}
+
+func cloneClusterOptions(options *ActorSystemClusterOptions) *ActorSystemClusterOptions {
+	if options == nil {
+		return nil
+	}
+	copy := *options
+	copy.Seeds = slices.Clone(options.Seeds)
+	copy.CoordinationMembers = maps.Clone(options.CoordinationMembers)
+	copy.CoordinationLearners = slices.Clone(options.CoordinationLearners)
+	copy.Coordination = cloneCoordinationOptions(options.Coordination)
+	copy.VirtualActors = cloneVirtualRoutingOptions(options.VirtualActors)
+	return &copy
 }
 
 type ActorSystemClusterOptions struct {
-	Name                    string        // 逻辑集群名称，必填，区分大小写，最多 128 字节
-	DataCenter              string        // 本实例所属机房，空表示未声明，区分大小写，最多 128 字节
-	Seeds                   []string      // 集群种子节点地址列表
-	Bootstrap               bool          // 配置了种子时仍主动独立启动，默认 false
-	LaunchDelay             time.Duration // 延迟启动时间，避免所有节点同时启动，导致集群瞬间压力过大，通常以随机值设置，默认 50~1000ms
-	GossipInterval          time.Duration // 周期交换视图与本地稳定采样的间隔，默认 200 ms
-	GossipPeersCount        int           // 每轮 Gossip 最多联络的目标地址数量，默认 5
-	MaxConcurrentProbes     int           // 未完成直接往返观察的最大地址数量，默认 5，与每轮发送数量独立
-	GracefulShutdownTimeout time.Duration // 优雅退出超时时间，默认 10 秒
-	JoinTimeout             time.Duration // 每个种子的初始加入总超时，包含有限重发，默认 3 秒
-	ProbeTimeout            time.Duration // Gossip 直接往返的等待预算，默认 3 秒
-	ReachabilityTTL         time.Duration // 可达性观察结果的有效期，默认 10 秒
+	Name                    string                      // 逻辑集群名称，必填，区分大小写，最多 128 字节
+	DataCenter              string                      // 本实例所属机房，空表示未声明，区分大小写，最多 128 字节
+	Seeds                   []string                    // 集群种子节点地址列表
+	Bootstrap               bool                        // 配置了种子时仍主动独立启动，默认 false
+	LaunchDelay             time.Duration               // 延迟启动时间，避免所有节点同时启动，导致集群瞬间压力过大，通常以随机值设置，默认 50~1000ms
+	GossipInterval          time.Duration               // 周期交换视图与本地稳定采样的间隔，默认 200 ms
+	GossipPeersCount        int                         // 每轮 Gossip 最多联络的目标地址数量，默认 5
+	MaxConcurrentProbes     int                         // 未完成直接往返观察的最大地址数量，默认 5，与每轮发送数量独立
+	GracefulShutdownTimeout time.Duration               // 优雅退出超时时间，默认 10 秒
+	JoinTimeout             time.Duration               // 每个种子的初始加入总超时，包含有限重发，默认 3 秒
+	ProbeTimeout            time.Duration               // Gossip 直接往返的等待预算，默认 3 秒
+	ReachabilityTTL         time.Duration               // 可达性观察结果的有效期，默认 10 秒
+	CoordinationMembers     map[uint64]string           // 初始登记协调成员，编号跨重启稳定，不根据成员发现自动扩缩容
+	CoordinationLearners    []uint64                    // 初始不投票成员的编号，其余登记成员初始为 voter
+	Coordination            *ClusterCoordinationOptions // 本节点托管协调副本；nil 不托管
+	VirtualActors           *VirtualActorRoutingOptions // 启用虚拟 Actor 逻辑路由；nil 仅本地激活
 }
 
 // Validate 校验集群参数，不修改调用方配置，也不解析 DNS。
@@ -59,6 +78,44 @@ func (o *ActorSystemClusterOptions) Validate() error {
 		if _, ok := utils.NormalizeRemoteAddress(seed); !ok {
 			return ErrorIllegalArgument.WithMessage("invalid cluster seed address: " + seed)
 		}
+	}
+	if len(o.CoordinationMembers) > 0 || len(o.CoordinationLearners) > 0 || o.Coordination != nil || o.VirtualActors != nil {
+		if err := validateCoordinationMembers(o.CoordinationMembers); err != nil {
+			return err
+		}
+		learners := make(map[uint64]bool, len(o.CoordinationLearners))
+		for _, id := range o.CoordinationLearners {
+			if o.CoordinationMembers[id] == "" || learners[id] {
+				return ErrorIllegalArgument.WithMessage("coordination learners require distinct registered member IDs")
+			}
+			learners[id] = true
+		}
+		if len(learners) == len(o.CoordinationMembers) {
+			return ErrorIllegalArgument.WithMessage("coordination requires at least one initial voter")
+		}
+	}
+	if o.Coordination != nil {
+		if err := o.Coordination.Validate(); err != nil {
+			return err
+		}
+		if err := o.Coordination.Bootstrap.validate(o.Name, o.Coordination.NodeID); err != nil {
+			return err
+		}
+		_, registered := o.CoordinationMembers[o.Coordination.NodeID]
+		if !registered && o.Coordination.Bootstrap == nil || registered && o.Coordination.Bootstrap != nil {
+			return ErrorIllegalArgument.WithMessage("coordination node ID requires initial membership or an exclusive bootstrap identity")
+		}
+		if bootstrap := o.Coordination.Bootstrap; bootstrap != nil {
+			for _, member := range o.CoordinationMembers {
+				address, _ := utils.NormalizeRemoteAddress(member)
+				if address == bootstrap.Address {
+					return ErrorIllegalArgument.WithMessage("coordination bootstrap address conflicts with an initial member")
+				}
+			}
+		}
+	}
+	if o.VirtualActors != nil {
+		return o.VirtualActors.Validate()
 	}
 	return nil
 }
@@ -134,6 +191,20 @@ func WithActorSystemClusterSeeds(seeds ...string) ActorSystemClusterOption {
 	return func(o *ActorSystemClusterOptions) {
 		o.Seeds = append(o.Seeds, seeds...)
 	}
+}
+
+// WithActorSystemClusterCoordinationMembers 配置本集群的初始登记成员，复制地址表。
+// 业务节点与发送节点使用相同配置，不根据 Gossip 自动扩缩容。
+func WithActorSystemClusterCoordinationMembers(members map[uint64]string) ActorSystemClusterOption {
+	snapshot := maps.Clone(members)
+	return func(o *ActorSystemClusterOptions) { o.CoordinationMembers = maps.Clone(snapshot) }
+}
+
+// WithActorSystemClusterCoordinationLearners 声明初始不投票成员，编号须来自同一成员地址表。
+// 其余登记成员初始为 voter；恢复时仍使用原始声明，实际角色来自持久化配置。
+func WithActorSystemClusterCoordinationLearners(ids ...uint64) ActorSystemClusterOption {
+	snapshot := slices.Clone(ids)
+	return func(o *ActorSystemClusterOptions) { o.CoordinationLearners = slices.Clone(snapshot) }
 }
 
 func WithActorSystemClusterLaunchDelay(delay time.Duration) ActorSystemClusterOption {

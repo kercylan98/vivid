@@ -75,6 +75,11 @@ var (
 	ErrorVirtualActorProviderNotFound = RegisterError(160000, "virtual actor provider not found", ErrorNotFound) // 虚拟 Actor 种类未找到
 	ErrorVirtualRecipientException    = RegisterError(160001, "virtual recipient exception", ErrorException)     // 虚拟 Actor 接收者异常，该错误通常是框架内部逻辑错误，正常不应该产生
 	ErrorVirtualPendingMessagesFull   = RegisterError(160002, "virtual pending messages full")                   // 等待虚拟 Actor 激活或钝化的消息已满
+	ErrorVirtualRouteUnavailable      = RegisterError(160003, "virtual route unavailable")                       // 本次无法解析或确认虚拟目标
+	ErrorVirtualRouteOverloaded       = RegisterError(160004, "virtual route concurrency limit exceeded")        // 发送端逻辑投递已满
+	ErrorVirtualOutcomeUnknown        = RegisterError(160005, "virtual operation outcome unknown")               // 激活、投递或归属写入结果未知，不能自动重试
+	ErrorVirtualOwnershipConflict     = RegisterError(160006, "virtual ownership conflict")                      // 归属比较失败
+	ErrorVirtualActorsDraining        = RegisterError(160007, "virtual actors are draining")                     // 本节点不再接纳虚拟激活或业务
 )
 
 // Gossip 相关错误。
@@ -88,8 +93,16 @@ var (
 
 // Coordination 相关错误。
 var (
-	ErrorCoordinationNotEnabled  = RegisterError(180000, "coordination is not enabled") // 未托管协调节点
-	ErrorCoordinationUnavailable = RegisterError(180001, "coordination is unavailable") // 协调节点尚未初始化或已失败
+	ErrorCoordinationNotEnabled          = RegisterError(180000, "coordination is not enabled")                      // 未托管协调节点
+	ErrorCoordinationUnavailable         = RegisterError(180001, "coordination is unavailable")                      // 协调节点尚未初始化或已失败
+	ErrorCoordinationNotLeader           = RegisterError(180002, "coordination node is not the leader")              // 管理请求未由当前 Leader 接纳
+	ErrorCoordinationConflict            = RegisterError(180003, "coordination configuration conflict")              // 预期版本不匹配
+	ErrorCoordinationChangeInProgress    = RegisterError(180004, "coordination configuration change is in progress") // 尚有未完成变更
+	ErrorCoordinationLearnerNotReady     = RegisterError(180005, "coordination learner is not caught up")            // 新 voter 尚未由本任 Leader 确认追平
+	ErrorCoordinationMemberNotRegistered = RegisterError(180006, "coordination member is not registered")            // 目标包含未知初始成员
+	ErrorCoordinationOutcomeUnknown      = RegisterError(180007, "coordination configuration outcome is unknown")    // 已开始的变更可能生效
+	ErrorCoordinationTimeout             = RegisterError(180008, "coordination configuration wait timed out")        // 管理等待超时
+	ErrorCoordinationOverloaded          = RegisterError(180009, "coordination operation capacity exceeded")         // 管理或存储容量不足
 )
 
 var (

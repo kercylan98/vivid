@@ -1,0 +1,122 @@
+package actor
+
+import (
+	"context"
+	"errors"
+	"hash/fnv"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kercylan98/vivid"
+	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/kercylan98/vivid/internal/utils"
+)
+
+type virtualPlacementBackend interface {
+	selectOwner(context.Context, virtualKey) (clusterstore.VirtualOwner, error)
+}
+
+// selectOwner 只在一致性查询确认无归属后使用；成员视图只提供联系地址，不授权接管。
+// 不发布托管状态缓存，排空、重启与不支持 kind 都由每次只读发现确认。
+func (c *virtualOwnershipClient) selectOwner(ctx context.Context, key virtualKey) (clusterstore.VirtualOwner, error) {
+	if err := ctx.Err(); err != nil {
+		return clusterstore.VirtualOwner{}, err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	request := c.control.system.ClusterSnapshot(0)
+	stop := context.AfterFunc(ctx, func() { request.Close(ctx.Err()) })
+	defer stop()
+	snapshot, err := request.Result()
+	if err != nil {
+		return clusterstore.VirtualOwner{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return clusterstore.VirtualOwner{}, err
+	}
+	return selectVirtualOwner(ctx, key, snapshot.Members(), c.discover)
+}
+
+// selectVirtualOwner 串行发现，复用本次路由名额；不会按成员数创建并行任务。
+// 只读探测失败可继续，选中后的激活由调用方单独执行，不能据未知激活换节点。
+func selectVirtualOwner(ctx context.Context, key virtualKey, members []vivid.ClusterMember, discover func(context.Context, string, string) (clusterstore.VirtualOwner, error)) (clusterstore.VirtualOwner, error) {
+	candidates := virtualCandidates(key, members)
+	if err := ctx.Err(); err != nil {
+		return clusterstore.VirtualOwner{}, err
+	}
+	budget := 5 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = time.Until(deadline)
+	}
+	if len(candidates) > 1 {
+		budget /= time.Duration(min(len(candidates), 4))
+	}
+	var last error
+	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return clusterstore.VirtualOwner{}, err
+		}
+		// 单个无响应地址不能耗尽整个路由预算，所有探测仍受原总期限约束。
+		probe, cancel := context.WithTimeout(ctx, budget)
+		owner, err := discover(probe, candidate.address, key.kind)
+		if err == nil {
+			err = probe.Err()
+		}
+		cancel()
+		if err == nil {
+			_, invalid := clusterstore.ClaimVirtualOwnership(key.kind, key.name, owner, 0)
+			if owner.Address == candidate.address && invalid == nil {
+				return owner, nil
+			}
+			err = clusterstore.ErrInvalidVirtualOwnership
+		}
+		last = err
+	}
+	if err := ctx.Err(); err != nil {
+		return clusterstore.VirtualOwner{}, err
+	}
+	return clusterstore.VirtualOwner{}, errors.Join(errVirtualRouteNotFound, last)
+}
+
+type virtualCandidate struct {
+	address string
+	weight  uint64
+}
+
+// virtualCandidates 按逻辑身份和地址的固定散列降序排列；同一视图不依赖成员遍历顺序。
+// 散列仅分散首次联系顺序，不作为身份编码、实时负载或归属资格。
+func virtualCandidates(key virtualKey, members []vivid.ClusterMember) []virtualCandidate {
+	seen := make(map[string]bool)
+	var result []virtualCandidate
+	for _, member := range members {
+		if member.Status != vivid.ClusterMemberStatusUp {
+			continue
+		}
+		address, ok := utils.NormalizeRemoteAddress(member.Address)
+		if !ok || seen[address] {
+			continue
+		}
+		seen[address] = true
+		hash := fnv.New64a()
+		_, _ = hash.Write([]byte(key.kind))
+		_, _ = hash.Write([]byte{0})
+		_, _ = hash.Write([]byte(key.name))
+		_, _ = hash.Write([]byte{0})
+		_, _ = hash.Write([]byte(address))
+		result = append(result, virtualCandidate{address: address, weight: hash.Sum64()})
+	}
+	slices.SortFunc(result, func(a, b virtualCandidate) int {
+		if a.weight > b.weight {
+			return -1
+		}
+		if a.weight < b.weight {
+			return 1
+		}
+		return strings.Compare(a.address, b.address)
+	})
+	return result
+}

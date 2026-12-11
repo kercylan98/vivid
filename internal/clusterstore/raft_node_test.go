@@ -2,7 +2,6 @@ package clusterstore
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -22,7 +21,13 @@ type memoryRaftStorage struct {
 	snapshot RaftSnapshot
 }
 
-func (s *memoryRaftStorage) Configuration() RaftConfig     { return s.config }
+func (s *memoryRaftStorage) Configuration() RaftConfig { return s.config }
+func (s *memoryRaftStorage) configurationProgress() *raftConfigurationProgress {
+	return s.state.configuration
+}
+func (s *memoryRaftStorage) ConfigurationIndex() (uint64, error) {
+	return s.state.configurationIndex(), nil
+}
 func (s *memoryRaftStorage) State() (RaftHardState, error) { return s.state.hard, nil }
 func (s *memoryRaftStorage) LastIndex() (uint64, error)    { return s.state.lastIndex(), nil }
 func (s *memoryRaftStorage) LogBase() (uint64, uint64, error) {
@@ -56,7 +61,7 @@ func (s *memoryRaftStorage) Save(update RaftUpdate) error {
 		return s.failure
 	}
 	storage := RaftStorage{config: s.config, state: s.state}
-	change, err := storage.prepare(update)
+	change, err := storage.prepareWithSnapshot(update, s.snapshot.Data)
 	if err != nil {
 		return err
 	}
@@ -73,7 +78,8 @@ func (s *memoryRaftStorage) Snapshot() (RaftSnapshot, error) {
 }
 
 func (s *memoryRaftStorage) SnapshotMetadata() (RaftSnapshotMetadata, error) {
-	return RaftSnapshotMetadata{Index: s.snapshot.Index, Term: s.snapshot.Term, Size: uint64(len(s.snapshot.Data)), Digest: sha256.Sum256(s.snapshot.Data)}, nil
+	digest, err := snapshotTransferDigest(s.snapshot)
+	return RaftSnapshotMetadata{Index: s.snapshot.Index, Term: s.snapshot.Term, Size: uint64(len(s.snapshot.Data)), Digest: digest}, err
 }
 
 func (s *memoryRaftStorage) Compact(data []byte) error {
@@ -88,12 +94,16 @@ func (s *memoryRaftStorage) Compact(data []byte) error {
 	if index <= s.state.baseIndex || index > s.state.hard.Commit {
 		return ErrInvalidRaftUpdate
 	}
+	storage := RaftStorage{config: s.config, state: s.state}
+	configuration, err := storage.configurationAt(index)
+	if err != nil {
+		return err
+	}
 	term, err := s.Term(index)
 	if err != nil {
 		return err
 	}
-	s.installSnapshot(RaftSnapshot{Index: index, Term: term, Data: data}, s.state.hard, s.state.entries[index-s.state.baseIndex:])
-	return nil
+	return s.installSnapshot(RaftSnapshot{Index: index, Term: term, Data: data}, s.state.hard, s.state.entries[index-s.state.baseIndex:], configuration)
 }
 
 func (s *memoryRaftStorage) InstallSnapshot(snapshot RaftSnapshot) error {
@@ -102,22 +112,35 @@ func (s *memoryRaftStorage) InstallSnapshot(snapshot RaftSnapshot) error {
 	}
 	storage := RaftStorage{config: s.config, state: s.state}
 	// prepareSnapshot 仅查询状态，真实存储的可用性检查由磁盘用例覆盖。
-	hard, suffix, err := storage.prepareSnapshot(snapshot)
+	hard, suffix, configuration, err := storage.prepareSnapshot(snapshot)
 	if err != nil {
 		return err
 	}
-	s.installSnapshot(snapshot, hard, suffix)
-	return nil
+	return s.installSnapshot(snapshot, hard, suffix, configuration)
 }
 
-func (s *memoryRaftStorage) installSnapshot(snapshot RaftSnapshot, hard RaftHardState, suffix []RaftEntry) {
-	entries := append([]RaftEntry(nil), suffix...)
-	s.state = raftPersistentState{baseIndex: snapshot.Index, baseTerm: snapshot.Term, hard: hard, entries: entries}
-	for _, entry := range entries {
-		s.state.bytes += len(entry.Data)
+func (s *memoryRaftStorage) snapshotConfiguration(snapshot RaftSnapshot) (*raftConfigurationProgress, error) {
+	storage := RaftStorage{config: s.config, state: s.state}
+	return storage.snapshotConfiguration(snapshot)
+}
+
+func (s *memoryRaftStorage) installSnapshot(snapshot RaftSnapshot, hard RaftHardState, suffix []RaftEntry, configuration *raftConfigurationProgress) error {
+	// 与真实检查点一致，保留已有历史票，不将角色变化前的票当作新授票。
+	storage := RaftStorage{config: s.config, state: raftPersistentState{hard: RaftHardState{Term: hard.Term, Vote: hard.Vote}, baseIndex: snapshot.Index, baseTerm: snapshot.Term, configuration: configuration, baseConfiguration: configuration}}
+	change, err := storage.prepare(RaftUpdate{HardState: hard, Entries: suffix})
+	if err != nil {
+		return err
 	}
-	snapshot.Data = bytes.Clone(snapshot.Data)
+	storage.state.install(change)
+	s.state = storage.state
+	data, _, err := splitRaftSnapshot(snapshot)
+	if err != nil {
+		return err
+	}
+	prefix := raftSnapshotPrefix(snapshot.Index, snapshot.Term, encodeRaftCheckpointConfiguration(configuration))
+	snapshot.Data = append(prefix, data...)
 	s.snapshot = snapshot
+	return nil
 }
 
 type raftNetwork struct {
@@ -135,9 +158,14 @@ func newRaftNetwork(t testing.TB, count int) *raftNetwork {
 	for i := range voters {
 		voters[i] = uint64(i + 1)
 	}
+	return newRaftConfigurationNetwork(t, voters, nil)
+}
+
+func newRaftConfigurationNetwork(t testing.TB, voters, learners []uint64) *raftNetwork {
+	t.Helper()
 	network := &raftNetwork{nodes: make(map[uint64]*RaftNode), disks: make(map[uint64]*memoryRaftStorage), blocked: make(map[uint64]bool), leaders: make(map[uint64]uint64), committed: make(map[uint64]RaftEntry)}
-	for _, id := range voters {
-		config, err := normalizeRaftConfig(RaftConfig{GroupID: "test", NodeID: id, Voters: voters})
+	for _, id := range append(append([]uint64(nil), voters...), learners...) {
+		config, err := normalizeRaftConfig(RaftConfig{GroupID: "test", NodeID: id, Voters: voters, Learners: learners})
 		require.NoError(t, err)
 		disk := &memoryRaftStorage{config: config}
 		node, err := newRaftNode(disk)

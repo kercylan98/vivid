@@ -54,7 +54,7 @@ type SnapshotPacket struct {
 }
 
 func (p SnapshotPacket) valid() bool {
-	if p.ID.Session == [16]byte{} || p.ID.From == 0 || p.ID.To == 0 || p.ID.From == p.ID.To || p.ID.Term == 0 || p.ID.Request == 0 || p.ID.Index == 0 || p.ID.LogTerm == 0 || p.ID.LogTerm > p.ID.Term || p.ID.Size == 0 || p.ID.Size > maxSnapshotBytes || p.Offset > p.ID.Size {
+	if p.ID.Session == [16]byte{} || p.ID.From == 0 || p.ID.To == 0 || p.ID.From == p.ID.To || p.ID.Term == 0 || p.ID.Request == 0 || p.ID.Index == 0 || p.ID.LogTerm == 0 || p.ID.LogTerm > p.ID.Term || p.ID.Size == 0 || p.ID.Size > maxRaftSnapshotBytes || p.Offset > p.ID.Size {
 		return false
 	}
 	switch p.Type {

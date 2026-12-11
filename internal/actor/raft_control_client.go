@@ -10,44 +10,64 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/kercylan98/vivid/internal/utils"
 )
 
-// raftControlClient 只缓存固定成员的联系线索，不缓存归属地址或多数派授权。
+// raftControlClient 只缓存已登记成员的联系线索，不缓存归属地址或多数派授权。
 // 每次联络最多遍历一次成员；只有明确的提案前非 Leader 拒绝才允许另寻入口。
 type raftControlClient struct {
-	system  *System
-	group   [sha256.Size]byte
-	routes  map[uint64]vivid.ActorRef
-	peers   []uint64
-	leader  atomic.Uint64
-	contact time.Duration
+	system   *System
+	group    [sha256.Size]byte
+	leader   atomic.Uint64
+	contact  time.Duration
+	initial  clusterstore.RaftConfig
+	contacts atomic.Pointer[raftControlContacts]
+}
+
+type raftControlContacts struct {
+	revision uint64
+	routes   map[uint64]vivid.ActorRef
+	peers    []uint64
 }
 
 func newRaftControlClient(system *System, config clusterstore.RaftConfig, routes map[uint64]vivid.ActorRef) (*raftControlClient, error) {
 	group, err := clusterstore.RaftControlGroup(config)
-	if err != nil || system == nil || len(routes) != len(config.Voters) {
+	if err != nil || system == nil || len(routes) != len(config.Voters)+len(config.Learners) {
 		return nil, vivid.ErrorIllegalArgument
 	}
-	client := &raftControlClient{system: system, group: group, routes: make(map[uint64]vivid.ActorRef, len(routes)), peers: slices.Clone(config.Voters), contact: 200 * time.Millisecond}
-	slices.Sort(client.peers)
+	client := &raftControlClient{system: system, group: group, contact: 200 * time.Millisecond}
+	contacts := &raftControlContacts{routes: make(map[uint64]vivid.ActorRef, len(routes)), peers: slices.Concat(config.Voters, config.Learners)}
+	slices.Sort(contacts.peers)
 	addresses := make(map[string]bool, len(routes))
-	for _, id := range client.peers {
+	for _, id := range contacts.peers {
 		ref := routes[id]
 		if ref == nil || ref.IsVirtual() || ref.GetAddress() == "" || len(ref.String()) > 4<<10 || addresses[ref.GetAddress()] {
 			return nil, vivid.ErrorIllegalArgument
 		}
 		addresses[ref.GetAddress()] = true
-		client.routes[id] = ref.Clone()
+		contacts.routes[id] = ref.Clone()
 	}
+	config.Voters, config.Learners = slices.Clone(config.Voters), slices.Clone(config.Learners)
+	config.Registration = slices.Clone(config.Registration)
+	if config.Bootstrap != nil {
+		bootstrap := *config.Bootstrap
+		config.Bootstrap = &bootstrap
+	}
+	client.initial = config
+	client.contacts.Store(contacts)
 	return client, nil
 }
 
 func (c *raftControlClient) ask(ctx context.Context, node uint64, request *clusterstore.RaftControlRequest) (*clusterstore.RaftControlResponse, error) {
+	return c.askRef(ctx, c.contacts.Load().routes[node], node, request)
+}
+
+func (c *raftControlClient) askRef(ctx context.Context, ref vivid.ActorRef, node uint64, request *clusterstore.RaftControlRequest) (*clusterstore.RaftControlResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	request.Group, request.Node, request.Timeout = c.group, node, ownershipTimeout(ctx)
-	future := c.system.Ask(c.routes[node], request, 0)
+	future := c.system.Ask(ref, request, 0)
 	stop := context.AfterFunc(ctx, func() { future.Close(ctx.Err()) })
 	defer stop()
 	result, err := future.Result()
@@ -55,7 +75,7 @@ func (c *raftControlClient) ask(ctx context.Context, node uint64, request *clust
 		return nil, err
 	}
 	response, ok := result.(*clusterstore.RaftControlResponse)
-	if !ok || response == nil || response.Group != c.group || response.Node != node || response.Operation != request.Operation || response.Role > clusterstore.RaftLeader || response.Leader != 0 && c.routes[response.Leader] == nil {
+	if !ok || response == nil || response.Group != c.group || response.Node != node && !(node == 0 && request.Operation == clusterstore.RaftControlDiscover) || response.Operation != request.Operation || response.Role > clusterstore.RaftLeader {
 		return nil, clusterstore.ErrInvalidRaftControl
 	}
 	return response, nil
@@ -68,21 +88,35 @@ func (c *raftControlClient) call(ctx context.Context, operation clusterstore.Raf
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	visited := make(map[uint64]bool, len(c.peers))
+	contacts := c.contacts.Load()
+	visited := make(map[uint64]bool, len(contacts.peers))
 	candidate := c.leader.Load()
+	discovered := false
 	var last error = clusterstore.ErrRaftNotLeader
-	for len(visited) < len(c.peers) {
+	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if candidate == 0 || visited[candidate] || c.routes[candidate] == nil {
+		contacts = c.contacts.Load()
+		if candidate == 0 || visited[candidate] || contacts.routes[candidate] == nil {
 			candidate = 0
-			for _, peer := range c.peers {
+			for _, peer := range contacts.peers {
 				if !visited[peer] {
 					candidate = peer
 					break
 				}
 			}
+		}
+		if candidate == 0 {
+			if !discovered {
+				discovered = true
+				if err := c.discoverContacts(ctx, visited); err == nil {
+					continue
+				} else {
+					last = errors.Join(last, err)
+				}
+			}
+			return nil, last
 		}
 		visited[candidate] = true
 		// 定位超时不包含业务写入，可在同一总预算内继续联系其他成员。
@@ -90,6 +124,7 @@ func (c *raftControlClient) call(ctx context.Context, operation clusterstore.Raf
 		location, err := c.ask(contact, candidate, &clusterstore.RaftControlRequest{Operation: clusterstore.RaftControlLocate})
 		cancel()
 		if err != nil {
+			c.leader.CompareAndSwap(candidate, 0)
 			last, candidate = err, 0
 			continue
 		}
@@ -98,6 +133,9 @@ func (c *raftControlClient) call(ctx context.Context, operation clusterstore.Raf
 			continue
 		}
 		if location.Role != clusterstore.RaftLeader {
+			if location.Leader != 0 && c.contacts.Load().routes[location.Leader] == nil {
+				_ = c.discoverContact(ctx, contacts.routes[candidate])
+			}
 			candidate = location.Leader
 			continue
 		}
@@ -118,6 +156,9 @@ func (c *raftControlClient) call(ctx context.Context, operation clusterstore.Raf
 				}
 			}
 			c.leader.CompareAndSwap(candidate, 0)
+			if response.Leader != 0 && c.contacts.Load().routes[response.Leader] == nil {
+				_ = c.discoverContact(ctx, c.contacts.Load().routes[candidate])
+			}
 			last, candidate = response.Err(), response.Leader
 			continue
 		}
@@ -126,5 +167,106 @@ func (c *raftControlClient) call(ctx context.Context, operation clusterstore.Raf
 		}
 		return response, nil
 	}
-	return nil, last
+}
+
+// discoverContact 仅从匹配原始锚点的已应用登记追加线索，发布不可变快照供并发调用读取。
+func (c *raftControlClient) discoverContact(ctx context.Context, ref vivid.ActorRef) error {
+	probe, cancel := context.WithTimeout(ctx, c.contact)
+	defer cancel()
+	r, err := c.askRef(probe, ref, 0, &clusterstore.RaftControlRequest{Operation: clusterstore.RaftControlDiscover})
+	if err != nil {
+		return err
+	}
+	if err = probe.Err(); err != nil {
+		return err
+	}
+	members, err := clusterstore.RaftControlRegistration(c.initial, r)
+	if err != nil {
+		return err
+	}
+	if err := probe.Err(); err != nil {
+		return err
+	}
+	return c.publishContacts(ref, r, members)
+}
+
+func (c *raftControlClient) publishContacts(source vivid.ActorRef, response *clusterstore.RaftControlResponse, members []clusterstore.RegisteredMember) error {
+	if source == nil || source.IsVirtual() || len(source.String()) > 4<<10 {
+		return clusterstore.ErrInvalidRaftControl
+	}
+	routes := make(map[uint64]vivid.ActorRef, len(members))
+	peers := make([]uint64, 0, len(members))
+	for _, member := range members {
+		ref, err := NewRef(member.Address, source.GetPath())
+		if err != nil {
+			return err
+		}
+		routes[member.ID], peers = ref, append(peers, member.ID)
+	}
+	if routes[response.Node] == nil || !routes[response.Node].Equals(source) || response.Leader != 0 && routes[response.Leader] == nil {
+		return clusterstore.ErrInvalidRaftControl
+	}
+	for {
+		old := c.contacts.Load()
+		if response.Revision < old.revision {
+			return nil
+		}
+		for id, ref := range old.routes {
+			if routes[id] == nil || !routes[id].Equals(ref) {
+				return clusterstore.ErrInvalidRaftControl
+			}
+		}
+		if response.Revision == old.revision {
+			if len(routes) != len(old.routes) {
+				return clusterstore.ErrInvalidRaftControl
+			}
+			return nil
+		}
+		if c.contacts.CompareAndSwap(old, &raftControlContacts{revision: response.Revision, routes: routes, peers: peers}) {
+			return nil
+		}
+	}
+}
+
+// discoverContacts 仅在已知入口耗尽后查询本地成员视图；最多串行尝试256个去重地址，共用原预算。
+func (c *raftControlClient) discoverContacts(ctx context.Context, visited map[uint64]bool) error {
+	if len(c.initial.Registration) == 0 {
+		return clusterstore.ErrRaftNotLeader
+	}
+	request := c.system.ClusterSnapshot(0)
+	stop := context.AfterFunc(ctx, func() { request.Close(ctx.Err()) })
+	defer stop()
+	snapshot, err := request.Result()
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]bool)
+	var last error = clusterstore.ErrRaftNotLeader
+	for _, member := range snapshot.Members() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		address, ok := utils.NormalizeRemoteAddress(member.Address)
+		if !ok || member.Status != vivid.ClusterMemberStatusUp || seen[address] {
+			continue
+		}
+		if len(seen) == 256 {
+			break
+		}
+		seen[address] = true
+		ref, err := NewRef(address, "/"+coordinationActorName)
+		if err != nil {
+			continue
+		}
+		if err = c.discoverContact(ctx, ref); err == nil {
+			for _, id := range c.contacts.Load().peers {
+				if !visited[id] {
+					return nil
+				}
+			}
+		} else {
+			last = err
+		}
+	}
+	return last
 }

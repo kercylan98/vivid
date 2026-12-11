@@ -2,6 +2,24 @@ package vivid
 
 import "time"
 
+// VirtualActorActivation 是当前虚拟激活的值副本，可独立保存，不表示仍持有归属。
+// Generation 仅在同一未回退的集群共识历史内比较，不能跨删除重建的协调存储使用。
+type VirtualActorActivation struct {
+	Kind        string // 逻辑种类
+	Name        string // 逻辑名称，不是物理 Actor 名称
+	ClusterName string // 未启用集群路由时为空
+	Generation  uint64 // 取得归属的已提交代次；本地模式为 0，不能用于跨节点写入隔离
+}
+
+// VirtualActorOwnership 是一次一致性查询得到的归属快照，不代表所有者仍存活或允许接管。
+// Exists 为 false 时没有归属；快照不会随远端变化，撤销须比较完整快照及其代次。
+type VirtualActorOwnership struct {
+	VirtualActorActivation
+	Exists          bool
+	OwnerAddress    string
+	OwnerInstanceID [16]byte // 区分同地址的不同启动实例，不用于判断新旧
+}
+
 // VirtualActorProvider 按逻辑身份创建虚拟 Actor；首次激活、钝化后激活及重启均调用此接口。
 // 不同身份可以并行初始化，返回值必须是有效的非 nil Actor。
 type VirtualActorProvider interface {

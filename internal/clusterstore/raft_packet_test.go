@@ -100,7 +100,11 @@ func TestRaftPacket_InvalidStructure(t *testing.T) {
 func FuzzRaftPacket_Decode(f *testing.F) {
 	seed, _ := EncodeRaftPacket(RaftMessage{Type: RaftVoteRequest, From: 1, To: 2, Term: 1})
 	f.Add(seed)
-	f.Add([]byte("VIVIDRM1"))
+	configuration, err := EncodeRaftPacket(RaftMessage{Type: RaftAppendRequest, From: 1, To: 2, Term: 1, Request: 1,
+		Entries: []RaftEntry{{Index: 1, Term: 1, Type: RaftEntryConfiguration, Data: raftConfigurationPayload(f)}}})
+	require.NoError(f, err)
+	f.Add(configuration)
+	f.Add([]byte(raftPacketMagic))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 16<<10 {
 			return

@@ -210,25 +210,65 @@ func TestRaftExecution_LeadershipAndClose(t *testing.T) {
 
 type executionFailureStorage struct {
 	*memoryRaftStorage
-	commitErr error
+	commitErr   error
+	combinedErr error
 }
 
 func (s *executionFailureStorage) Save(update RaftUpdate) error {
 	if s.commitErr != nil && len(update.Entries) == 0 && update.HardState.Commit > s.state.hard.Commit {
 		return s.commitErr
 	}
+	if s.combinedErr != nil && len(update.Entries) != 0 && update.HardState.Commit > s.state.hard.Commit {
+		return s.combinedErr
+	}
 	return s.memoryRaftStorage.Save(update)
+}
+
+func TestRaftExecution_AtomicSaveFailure(t *testing.T) {
+	for _, failure := range []error{ErrJournalCapacity, io.ErrUnexpectedEOF} {
+		driver, ctx := newExecutionDriver(t)
+		storage := &executionFailureStorage{memoryRaftStorage: driver.node.storage.(*memoryRaftStorage), combinedErr: failure}
+		driver.node.storage = storage
+		driver.execute(ctx, RaftRuntimeExecute{Command: Command{Operation: Put, Key: "owner"}}, time.Now())
+		require.Len(t, ctx.replies, 1)
+		require.ErrorIs(t, ctx.replies[0].Err, failure)
+		require.Zero(t, ctx.replies[0].Index)
+		if failure == ErrJournalCapacity {
+			require.NotErrorIs(t, ctx.replies[0].Err, ErrRaftOutcomeUnknown, "原子批次在写入前被拒绝，没有已追加但未提交的中间状态")
+		} else {
+			require.ErrorIs(t, ctx.replies[0].Err, ErrRaftOutcomeUnknown, "没有返回位置不等于 I/O 失败前没有写入")
+		}
+		require.EqualValues(t, 1, storage.state.lastIndex())
+		require.EqualValues(t, 1, storage.state.hard.Commit)
+	}
 }
 
 func TestRaftExecution_SaveFailure(t *testing.T) {
 	for _, commitErr := range []error{ErrJournalCapacity, io.ErrUnexpectedEOF} {
-		driver, ctx := newExecutionDriver(t)
+		network := newRaftNetwork(t, 3)
+		network.campaign(t, 1)
+		network.drain(t)
+		driver := &RaftActor{node: network.nodes[1], store: &Store{}, lifetime: &raftActorLifetime{}, opts: RaftActorOptions{MaxPendingExecutions: 3}}
+		ctx := &executionTestContext{sender: &executionTestRef{}}
+		driver.apply(ctx)
 		storage := &executionFailureStorage{memoryRaftStorage: driver.node.storage.(*memoryRaftStorage), commitErr: commitErr}
 		driver.node.storage = storage
 		driver.execute(ctx, RaftRuntimeExecute{Command: Command{Operation: Put, Key: "owner"}}, time.Now())
+		require.Empty(t, ctx.replies, "本地追加不等于多数派提交")
+		require.ErrorIs(t, acknowledgeStorageProposal(driver.node), commitErr)
+		driver.checkFailure()
+		driver.checkExecutions(ctx)
+		if driver.node != nil {
+			// 容量拒绝不会使节点失败，等待方仍不能将已有条目当作确定未写入。
+			driver.expireExecutions(ctx, time.Now().Add(time.Hour))
+		}
 		require.Len(t, ctx.replies, 1)
 		require.ErrorIs(t, ctx.replies[0].Err, ErrRaftOutcomeUnknown)
-		require.ErrorIs(t, ctx.replies[0].Err, commitErr)
+		if commitErr != ErrJournalCapacity {
+			require.ErrorIs(t, ctx.replies[0].Err, commitErr)
+		} else {
+			require.ErrorIs(t, ctx.replies[0].Err, ErrRaftExecutionTimeout)
+		}
 		require.EqualValues(t, 2, ctx.replies[0].Index, "保存成功后提交失败也必须保留位置，不能当作确定拒绝")
 		require.EqualValues(t, 2, storage.state.lastIndex())
 		require.EqualValues(t, 1, storage.state.hard.Commit)

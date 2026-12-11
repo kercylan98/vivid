@@ -58,7 +58,10 @@ type virtualCoordinator struct {
 	running      int
 	pending      int
 	closed       bool
+	drain        *virtualDrain // 仅显式排空时创建；不影响发送端路由与协调节点
 	gate         *virtualOwnershipGate
+	cluster      *virtualCluster // 显式配置时使用的发送端，与本地归属准入共用生命周期
+	clusterError error           // 构造期配置错误，由 Start 返回
 	retiring     []*virtualActivation
 	checking     []*virtualRouteBatch
 	ingress      virtualIngressMailbox
@@ -85,6 +88,9 @@ func (s *System) dispatchVirtual(system bool, sender, recipient vivid.ActorRef, 
 	if s.virtualCoordinator == nil {
 		return vivid.ErrorVirtualActorProviderNotFound
 	}
+	if s.options.ClusterOptions != nil && s.options.ClusterOptions.VirtualActors != nil {
+		return s.virtualCoordinator.dispatchCluster(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request})
+	}
 	return s.virtualCoordinator.dispatch(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request})
 }
 
@@ -105,6 +111,9 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 	defer v.mu.Unlock()
 	if v.closed {
 		return vivid.ErrorActorSystemStopped
+	}
+	if v.drain != nil {
+		return vivid.ErrorVirtualActorsDraining
 	}
 	if delivery.request != nil && delivery.request.IsCompleted() {
 		return nil
@@ -203,8 +212,12 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 		)
 		initializer.mailboxFactory = func(ctx *Context) vivid.Mailbox {
 			m := &virtualMailbox{coordinator: v, entry: entry, ctx: ctx, lastActivity: time.Now()}
+			if entry.ownership != nil {
+				m.generation = entry.ownership.value.Generation
+			}
 			m.Mailbox = mailbox.NewUnboundedMailbox(256, m)
 			v.mu.Lock()
+			m.closing = v.drain != nil
 			entry.mailbox = m
 			v.mu.Unlock()
 			return m
@@ -219,6 +232,7 @@ func (v *virtualCoordinator) complete(entry *virtualActivation, err error) {
 		if !releasing {
 			v.system.actorCreations.Done()
 		}
+		v.finishDrain()
 	}()
 	v.mu.Lock()
 	v.running--
@@ -243,7 +257,11 @@ func (v *virtualCoordinator) complete(entry *virtualActivation, err error) {
 				entry.mailbox.deliverLocked(delivery)
 			}
 		}
+		if v.drain != nil {
+			entry.mailbox.drainLocked()
+		}
 	} else {
+		v.failDrainLocked(err)
 		v.pending -= len(activating)
 		if entry.ownership != nil {
 			if entry.mailbox != nil && !entry.mailbox.released {
@@ -301,6 +319,11 @@ func (v *virtualCoordinator) fail(delivery virtualDelivery, err error) {
 func (v *virtualCoordinator) close() {
 	v.mu.Lock()
 	v.closed = true
+	if v.drain != nil && !v.drain.finished {
+		v.drain.err = vivid.ErrorActorSystemStopped.With(v.drain.err)
+		v.drain.finished = true
+		close(v.drain.done)
+	}
 	if v.gate != nil {
 		v.gate.deadline = time.Now().Add(v.gate.timeout)
 	}
@@ -321,6 +344,9 @@ func (v *virtualCoordinator) close() {
 	v.startLocked()
 	v.finishOwnershipLocked()
 	v.mu.Unlock()
+	if v.cluster != nil {
+		v.cluster.cancel()
+	}
 	if v.gate != nil {
 		v.gate.cancel()
 	}
@@ -341,12 +367,25 @@ type virtualMailbox struct {
 	coordinator  *virtualCoordinator
 	entry        *virtualActivation
 	ctx          *Context
+	generation   uint64 // 构造期固定，释放或复用激活登记不得改变已发布的代次
 	pending      int
 	lastActivity time.Time
 	closing      bool
 	released     bool
 	timer        *scheduler.Timer
 	check        *virtualIdleCheck
+}
+
+func (c *Context) VirtualActivation() (vivid.VirtualActorActivation, bool) {
+	m, ok := c.mailbox.(*virtualMailbox)
+	if !ok {
+		return vivid.VirtualActorActivation{}, false
+	}
+	activation := vivid.VirtualActorActivation{Kind: m.entry.key.kind, Name: m.entry.key.name, Generation: m.generation}
+	if m.generation != 0 && c.system.options.ClusterOptions != nil {
+		activation.ClusterName = c.system.options.ClusterOptions.Name
+	}
+	return activation, true
 }
 
 func (m *virtualMailbox) deliverLocked(delivery virtualDelivery) {
@@ -444,6 +483,7 @@ func (m *virtualMailbox) release() {
 
 func (m *virtualMailbox) releaseThen(after func()) {
 	v := m.coordinator
+	defer v.finishDrain()
 	v.mu.Lock()
 	if m.released {
 		v.mu.Unlock()

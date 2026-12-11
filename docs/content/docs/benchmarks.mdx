@@ -1,0 +1,200 @@
+---
+title: 基准测试
+description: 协调存储、状态机应用、内存共识、快照、复制包、Actor 消息与虚拟 Actor 冷激活的测量范围、图表和复现方法。
+---
+
+本页展示当前实现的基准状态，包括耗时、内存分配、样本范围与复现方法。图表保留每次采样，表格报告中位数。结果仅适用于下述环境与负载，不是部署环境的延迟、吞吐或容量保证；代码变化后应重新测量。
+
+## 测试环境与口径
+
+| 项目 | 条件 |
+| --- | --- |
+| 测量日期 | 2026-11-28 |
+| 工具链 | Go 1.27.0 |
+| 平台 | Windows / amd64 |
+| CPU | Intel Core i5-10400F @ 2.90GHz，12 个逻辑处理器 |
+| WAL | 本机文件与真实 Sync；设备型号未记录 |
+| 采样 | 每项 3 次，保留全部样本 |
+| 计时 | 协调核心固定 100 次，快照压缩、恢复及托管启动停止固定 30 次，Actor 写入与冷激活固定 300 次，其余每次 300ms |
+
+正式采样不与构建、回归测试或剖析并行。`ns/op` 是基准计时范围内的平均耗时；`B/op` 与 `allocs/op` 是累计分配的平均值，不代表存活内存。Actor 基准还可能计入系统后台消息的分配。三次样本不能用于推导 P99 或生产稳定性。
+
+## 协调存储
+
+`BenchmarkRaftIncoming` 的三项包含入站请求校验、状态准备、本地 WAL 与完成接纳。`BenchmarkRaftMajorityCommit` 包含本地提案追加、匹配批次确认和提交刷盘；确认由基准驱动，**不包含远端 WAL、Actor、网络或状态机应用**。它们不能表示真实多节点多数派写入延迟。
+
+`BenchmarkRaftResponseTerm` 测量收到更高任期复制响应后的校验、任期准备、本地 WAL 与状态发布，不计入复制进度或业务提交。
+
+`BenchmarkRaftElection` 测量本地竞选、自投票与当选空操作保存。单投票项包含一次 Sync，三投票项包含两次 Sync；三投票项的选票由基准驱动，不包含远端授票、网络或空操作的多数派复制提交。周期性的复制确认与压缩仅用于控制日志保留，不计入竞选耗时。
+
+`BenchmarkRaftLearnerReplication` 测量单投票 Leader 与一个固定 Learner 完成 64 字节日志的保存和复制确认，包含两份本地 WAL 的 Sync；不包含 Actor、网络、状态机应用或动态加入。Learner 的确认不计入投票多数派。
+
+`BenchmarkRaftBootstrapReplication_WAL` 测量单投票 Leader 向一个待接纳副本复制 64 字节日志，包含两份 WAL 的 Sync 和复制确认。引导身份在计时前准备，不包含 Actor、网络、业务应用或正式成员接纳；待接纳副本的确认不参与多数派，结果不代表节点加入延迟。
+
+<BenchmarkResults group="coordination" />
+
+提交项包含两次本地 Sync，存储耗时受设备与运行环境影响。以上核心基准的周期压缩使用提交位置的空记录快照控制日志保留，不计时，也不验证业务状态恢复。[协调节点](/docs/cluster/coordination#持久化与超时)说明持久化、诊断与请求等待的使用边界。
+
+## 快照压缩与恢复
+
+`BenchmarkRaftCheckpoint` 使用固定成员，状态机包含 1 千或 1 万条记录，每条值为 64 字节。压缩计时包含快照文件持久化、WAL 重写、入口切换与回收，不包含调用前的业务更新和快照生成；恢复计时包含打开 WAL、校验并加载快照与关闭存储。均使用本机文件和真实 `Sync`，不包含网络传输，也不测量动态成员切换。
+
+<BenchmarkResults group="checkpoint" />
+
+## 快照导出与分块
+
+`BenchmarkRaftSnapshotExport` 使用一个 64 KiB 值，分别测量元数据查询与完整快照读取。元数据查询只读取文件信息并计算传输摘要，不加载业务文件；完整读取包含文件加载、摘要检查和业务格式校验。固定配置与内部联合配置分别采样，不包含安装、网络或动态成员切换。
+
+<BenchmarkResults group="snapshot" />
+
+`BenchmarkSnapshotPacket_EncodeDecode` 测量一个 64 KiB 或 256 KiB 块的编码、完整性校验和解码，包含独立输出缓冲分配，不包含重组、网络或 WAL。联合配置项只验证快照格式的成本，不测量成员变更。
+
+<BenchmarkResults group="chunks" />
+
+## 多数派判据
+
+`BenchmarkRaftQuorum` 每次计算一次选票结果和一次多数派复制位置，覆盖 3 与 256 个投票成员。联合项使用两组互不重叠的成员，每组分别计算多数派；成员与进度预先创建，不包含选举往返、日志访问、持久化、Actor 或网络。
+
+<BenchmarkResults group="quorum" />
+
+联合项只测量多数派判据，不能代表配置切换耗时或可部署的集群规模。[成员管理](/docs/cluster/coordination#查询与变更成员)说明当前支持范围。
+
+## 内存共识往返
+
+`BenchmarkRaftNode_Commit/Memory` 使用三个内存节点，逐条提交 64 字节普通条目，送达全部副本确认与提交通知。`BenchmarkRaftRead_Quorum` 使用三个内存节点，测量一轮完整读确认。两项均经过共识消息校验与处理，但不包含 Actor、网络、磁盘或业务状态机应用，不能代替真实集群的写入或读取延迟。
+
+<BenchmarkResults group="core" />
+
+## 协调状态机应用
+
+`BenchmarkRaftApply_Replay` 从空状态机顺序应用预先提交的 1 条或 256 条写入，每条值为 64 字节，并消费一条当选空操作。计时包含已提交日志副本、命令解码、CAS 和状态分配；不包含共识提交、磁盘、Actor 或网络，也不测量配置切换和快照恢复。
+
+<BenchmarkResults group="application" />
+
+`BenchmarkStore_CompareAndSwap` 与 `BenchmarkStore_Conflict` 直接应用预先创建的普通命令，分别测量成功 CAS 与旧版本冲突；键和值固定，不包含命令编解码或日志读取。
+
+<BenchmarkResults group="store" />
+
+## 成员登记状态机
+
+`BenchmarkMemberRegistration` 使用 3 项或 256 项完整编号与地址表。`prepare` 包含校验、排序副本和命令负载构造；`apply` 包含命令校验、CAS、已有登记保护与值副本保存，持续提交相同目标并推进版本。两项均不包含共识、刷盘、Actor 或网络，也不代表新节点加入耗时；当前尚未开放未知节点加入。
+
+<BenchmarkResults group="registration" />
+
+`BenchmarkRaftRegistrationRoutes` 测量 3 项或 256 项已提交登记表的解码、候选联络表构造及校验，只保留一个已有引用。引用使用测试实现，包含构造和副本分配，**不包含框架真实 Ref 解析、拨号、共识或 WAL**，不能作为节点加入时延。
+
+<BenchmarkResults group="registration-routes" />
+
+`BenchmarkRaftBootstrap_Prepare` 从已应用的 3 项或 256 项登记准备一个待接纳副本的内部引导身份，包含原组声明校验、登记解码和独立副本构造，不包含 WAL、网络、复制或正式成员接纳。当前尚未开放未知节点加入，此项不能代表完整加入耗时。
+
+`BenchmarkRaftBootstrap_Handoff` 使用 1 个初始投票节点、3 项或 256 项登记及一个已应用预留，测量固定引导身份与原组地址的导出，包含绑定校验和配置副本构造，不包含 Actor 调度、WAL、网络或完整加入流程。登记追加后仍使用首次预留的身份依据。
+
+<BenchmarkResults group="bootstrap" />
+
+`BenchmarkRaftBootstrapSnapshot_Admission` 使用 1 个或 255 个已接纳身份的配置元数据，测量落后节点对后接纳发送方的快照首块准入，包括配置解码、本地已提交配置及发送方角色核对。业务负载以占位字节代替，不恢复业务状态，不包含整份快照缓冲分配、Actor、网络或 WAL；不代表完整快照接收或加入耗时。
+
+<BenchmarkResults group="bootstrap-snapshot" />
+
+`BenchmarkRaftBootstrapReplication_Prepare` 校验 3 项或 256 项已应用登记，并准备其中非初始成员的复制目标编号；不包含发布复制进度、路由构造、WAL 或网络。该操作只在登记变化及恢复时执行，不代表完整追赶或加入耗时。
+
+<BenchmarkResults group="bootstrap-targets" />
+
+`BenchmarkLearnerReservation` 使用 3 项或 256 项已应用登记，分别测量待接纳身份预留的命令准备与首次状态机应用。准备包含身份校验及独立负载构造；应用包含独立目标 map 的创建、登记依据核对和首次预留，不包含共识、WAL、网络或成员角色切换。预留不表示副本已追平或取得 Learner 资格，也不代表完整加入耗时。
+
+<BenchmarkResults group="learner-reservation" />
+
+`BenchmarkSystem_CoordinationLearnerQuery` 测量公开 `CoordinationLearner` 的本地查询，包含 Ask/应答、Actor 调度、已应用登记与预留校验及独立凭据构造。使用 3 项或 256 项登记、一个已预留目标；不含登记写入、日志提交、网络、目标启动或完整加入。下列结果测于 2026-12-11，同机同工具链，每项 300ms、3 次采样；[原始数据与源码指纹](/benchmarks/learner-query.json) 单独记录。
+
+<BenchmarkResults group="learner-query" />
+
+`BenchmarkLearnerConfirmation_Codec` 测量单个 128 字节预留询问或响应的编解码及完整性校验，不包含运行时状态核对。`BenchmarkLearnerConfirmation_RoundTrip` 使用两个已登记编号和一个待接纳副本，每次重新发起询问，核对两端已应用状态并消费响应；使用内存节点和测试邮箱，写出完成由基准驱动，不包含 Actor 调度、Remoting 信封编解码、网络或 WAL。确认只记录目标已应用指定预留，不表示持续健康、日志追平或已取得 Learner 资格，以上结果均不代表完整加入耗时。
+
+<BenchmarkResults group="learner-confirmation" />
+
+`BenchmarkLearnerAdmission_Prepare` 使用一个已确认应用预留的待接纳副本，测量接纳记录的准备，不包含确认往返、持久化或网络。`BenchmarkLearnerAdmission_Checkpoint` 测量 1 个或 255 个已接纳身份的配置元数据解码，以及与业务预留记录的绑定核对；业务状态已在计时前构造，不包含业务快照恢复、文件读写或网络。它们不能代表完整接纳或加入延迟；当前公共新节点加入入口尚未开放。
+
+<BenchmarkResults group="learner-admission" />
+
+## 复制包编解码
+
+`BenchmarkRaftPacket_EncodeDecode` 每次编码并解码一个普通复制包，包含一个 64 字节的普通条目及完整性校验。消息预先创建，计时包含输出缓冲与解码条目分配，不包含 Remoting 信封、网络、持久化或状态机应用。
+
+<BenchmarkResults group="replication" />
+
+## Actor 写入与冷激活
+
+`BenchmarkSystem_RaftExecute` 包含单投票协调节点的 Ask、持久化与状态机结果。`BenchmarkVirtualPlacementTCP` 使用本机 TCP，包含首次路由、归属查询与认领、激活、业务准入和应答；自动与显式入口分别测量。它们不代表跨地域延迟，也不等于稳定路由命中后的调用成本。
+
+<BenchmarkResults group="actor" />
+
+`BenchmarkSystem_CoordinationStartStop` 包含本地监听、首次创建 WAL 与完整停止，不等待选主、多数派或初始化地址登记；不能代表集群就绪耗时。
+
+<BenchmarkResults group="startup" />
+
+## Actor 读取
+
+`BenchmarkSystem_RaftLocalGet` 与 `BenchmarkSystem_RaftConsistentGet` 均包含 Ask 与 64 字节值的返回副本。本地读取只检查已应用状态，一致性读取在单投票节点上检查当前任期的提交边界；本地读取不能替代一致性读取。此处没有测量真实跨节点多数派读确认。
+
+<BenchmarkResults group="reads" />
+
+`BenchmarkVirtualClusterTCPAsk` 包含命中路由后的公开 Ask、归属复核、本机 TCP 和业务应答；单投票协调、首次激活与连接预热在计时外。下列结果同时展示单投票 `BenchmarkSystem_RaftConsistentGet`，测于 2026-12-11，同机同工具链、每项 300ms、3 次采样；[完整数据与源码指纹](/benchmarks/control-routing.json) 单独记录。稳定调用不执行联络发现；这些结果不代表首次发现、新 Leader 切换耗时或跨机房多数派延迟。
+
+<BenchmarkResults group="control-routing" />
+
+## Tell 投递
+
+`BenchmarkContext_Tell` 测量异步投递，消息为空结构体，接收行为为空。计时结束不等于所有业务处理完成，不能据此计算业务请求吞吐。信封按组分配，显示为 `0 allocs/op` 时仍可能发生摊销分配与共享存活期。
+
+<BenchmarkResults group="tell" />
+
+## 复现与原始数据
+
+从仓库根目录执行。PowerShell 中含点号的参数应整体引用；保持消息、次数和计时范围一致，正式采样期间避免同时运行构建、回归测试或剖析。
+
+```powershell
+go test ./internal/clusterstore '-run=^$' '-bench=^(BenchmarkRaftIncoming|BenchmarkRaftMajorityCommit|BenchmarkRaftResponseTerm|BenchmarkRaftElection|BenchmarkRaftLearnerReplication)$' -benchmem '-benchtime=100x' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftCheckpoint$' -benchmem '-benchtime=30x' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftSnapshotExport$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkSnapshotPacket_EncodeDecode$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftQuorum$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkMemberRegistration$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftRegistrationRoutes$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftBootstrap_Prepare$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkStore_(CompareAndSwap|Conflict)$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftApply_Replay$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftNode_Commit$/^Memory$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftRead_Quorum$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftPacket_EncodeDecode$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/actor '-run=^$' '-bench=^(BenchmarkSystem_RaftExecute|BenchmarkVirtualPlacementTCP)$' -benchmem '-benchtime=300x' '-count=3'
+
+go test ./internal/actor '-run=^$' '-bench=^BenchmarkSystem_CoordinationStartStop$' -benchmem '-benchtime=30x' '-count=3'
+
+go test ./internal/actor '-run=^$' '-bench=^(BenchmarkContext_Tell|BenchmarkSystem_Raft(LocalGet|ConsistentGet))$' -benchmem '-benchtime=300ms' '-count=3'
+```
+
+原始数据包含当前实现的全部样本、命令参数与源码指纹；图表和数值表由同一份数据生成。
+
+<BenchmarkDataLink />
+
+## 持久化耗时诊断
+
+当本地 WAL 基准波动较大时，可使用相同入站负载的 `BenchmarkRaftIncomingIO`。它报告实际写入与 `Sync` 的次数、字节数和耗时，以及其余处理的墙钟耗时；额外计时会影响结果，因此不替代上方未插桩基准，也不能将剩余耗时解释为 CPU 时间。
+
+```powershell
+go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftIncomingIO$' -benchmem '-benchtime=300x' '-count=6'
+```
+
+`write-ns/op`、`sync-ns/op` 和 `non-io-ns/op` 分别对应写入、刷盘和其余处理；`writes/op`、`syncs/op` 和 `wal-B/op` 为每次操作的实际写入次数、刷盘次数和 WAL 写入字节数。文件创建、恢复与周期压缩不计入这些指标，结果仍包含运行时调度和系统等待的影响。

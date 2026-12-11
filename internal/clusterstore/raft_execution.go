@@ -15,7 +15,7 @@ var (
 )
 
 // RaftRuntimeExecute 等待当前 Leader 将命令提交并执行，不自动转发或重试。
-// Timeout 为 0 时等待 5 秒，负值无效；超时检查复用心跳，不能打断存储或消息处理。
+// Timeout 为 0 时等待 5 秒，负值无效；预算包含运行时内部排队，不能打断在途存储。
 // 消息及 Command.Value 在接纳前不可修改，外层 Ask 的超时不会撤销已接纳命令。
 type RaftRuntimeExecute struct {
 	Command Command
@@ -38,39 +38,55 @@ type raftExecutionWait struct {
 	control  bool
 }
 
-func (a *RaftActor) execute(ctx vivid.ActorContext, message RaftRuntimeExecute, now time.Time) {
+func (a *RaftActor) execute(ctx raftRuntimeContext, message RaftRuntimeExecute, now time.Time) {
 	a.executeRequest(ctx, message, now, false)
 }
 
-func (a *RaftActor) executeRequest(ctx vivid.ActorContext, message RaftRuntimeExecute, now time.Time, control bool) {
-	result := RaftRuntimeExecution{Err: a.available()}
-	if result.Err == nil && (message.Timeout < 0 || ctx.Sender() == nil) {
-		result.Err = ErrInvalidRaftExecution
+func (a *RaftActor) executeRequest(ctx raftRuntimeContext, message RaftRuntimeExecute, now time.Time, control bool) {
+	data, err := a.executionData(ctx, message, now)
+	if err != nil {
+		a.replyExecution(ctx, ctx.Sender(), RaftRuntimeExecution{Err: err}, control)
+		return
 	}
-	if result.Err == nil && a.node.role != RaftLeader {
-		result.Err = ErrRaftNotLeader
+	result := RaftRuntimeExecution{Term: a.node.hard.Term}
+	var out []RaftMessage
+	result.Index, out, result.Err = a.node.Propose(data)
+	a.proposedExecution(ctx, message.Timeout, now, control, result, out)
+}
+
+func (a *RaftActor) executionData(ctx raftRuntimeContext, message RaftRuntimeExecute, now time.Time) ([]byte, error) {
+	err := a.available()
+	if err == nil && (message.Timeout < 0 || ctx.Sender() == nil) {
+		err = ErrInvalidRaftExecution
 	}
-	if result.Err == nil && len(a.executions) >= a.opts.MaxPendingExecutions {
+	if err == nil && a.node.role != RaftLeader {
+		err = ErrRaftNotLeader
+	}
+	if err == nil && len(a.executions) >= a.opts.MaxPendingExecutions {
 		a.expireExecutions(ctx, now)
 		if len(a.executions) >= a.opts.MaxPendingExecutions {
-			result.Err = ErrRaftExecutionCapacity
+			err = ErrRaftExecutionCapacity
 		}
 	}
-	if result.Err != nil {
-		a.replyExecution(ctx, ctx.Sender(), result, control)
-		return
+	if err != nil {
+		return nil, err
+	}
+	if message.Command.Operation == RegisterMembers && len(a.registration) != 0 && validMemberRegistration(message.Command.Value) && !extendsMemberRegistration(a.registration, message.Command.Value) {
+		return nil, ErrMemberRegistrationConflict
+	}
+	if message.Command.Operation == ReserveLearner {
+		if err := checkLearnerReservationIdentity(a.node.config, message.Command.Value); err != nil {
+			return nil, err
+		}
 	}
 	data, err := EncodeCommand(message.Command)
 	if err == nil && len(data) == 0 {
 		err = ErrInvalidCommand
 	}
-	if err != nil {
-		a.replyExecution(ctx, ctx.Sender(), RaftRuntimeExecution{Err: err}, control)
-		return
-	}
-	result.Term = a.node.hard.Term
-	var out []RaftMessage
-	result.Index, out, result.Err = a.node.Propose(data)
+	return data, err
+}
+
+func (a *RaftActor) proposedExecution(ctx raftRuntimeContext, timeout time.Duration, now time.Time, control bool, result RaftRuntimeExecution, out []RaftMessage) {
 	if result.Err != nil {
 		// I/O 失败可能已落盘；广播失败也可能发生在本地保存或提交之后。
 		rejected := result.Index == 0 && (errors.Is(result.Err, ErrRaftCapacity) || errors.Is(result.Err, ErrJournalCapacity) || errors.Is(result.Err, ErrInvalidRaftUpdate) || errors.Is(result.Err, ErrRaftExhausted))
@@ -81,25 +97,26 @@ func (a *RaftActor) executeRequest(ctx vivid.ActorContext, message RaftRuntimeEx
 		a.checkFailure()
 		return
 	}
-	if message.Timeout == 0 {
-		message.Timeout = 5 * time.Second
+	if timeout == 0 {
+		timeout = 5 * time.Second
 	}
 	if a.executions == nil {
 		a.executions = make(map[uint64]raftExecutionWait)
 	}
-	a.executions[result.Index] = raftExecutionWait{sender: ctx.Sender(), term: result.Term, deadline: now.Add(message.Timeout), control: control}
+	a.executions[result.Index] = raftExecutionWait{sender: ctx.Sender(), term: result.Term, deadline: now.Add(timeout), control: control}
 	a.executionTerm = result.Term
 	a.messages(ctx, out)
 	a.checkFailure()
 }
 
-func (a *RaftActor) appliedExecution(ctx vivid.ActorContext, entry RaftEntry, result Result, now time.Time) {
+func (a *RaftActor) appliedExecution(ctx raftRuntimeContext, entry RaftEntry, result Result, now time.Time) {
 	wait, exists := a.executions[entry.Index]
 	if !exists {
 		return
 	}
 	response := RaftRuntimeExecution{Index: entry.Index, Term: wait.term, Result: result}
-	if wait.term != entry.Term {
+	// 配置和共识空操作只消费位置，不能替代所等待业务命令的执行结果。
+	if wait.term != entry.Term || entry.Type != RaftEntryNormal || len(entry.Data) == 0 {
 		response.Err = ErrRaftOutcomeUnknown
 	} else if !now.Before(wait.deadline) {
 		response.Err = errors.Join(ErrRaftOutcomeUnknown, ErrRaftExecutionTimeout)
@@ -111,7 +128,7 @@ func (a *RaftActor) appliedExecution(ctx vivid.ActorContext, entry RaftEntry, re
 	a.replyExecution(ctx, wait.sender, response, wait.control)
 }
 
-func (a *RaftActor) expireExecutions(ctx vivid.ActorContext, now time.Time) {
+func (a *RaftActor) expireExecutions(ctx raftRuntimeContext, now time.Time) {
 	for index, wait := range a.executions {
 		if !now.Before(wait.deadline) {
 			a.endExecution(ctx, index, wait, ErrRaftExecutionTimeout)
@@ -119,7 +136,7 @@ func (a *RaftActor) expireExecutions(ctx vivid.ActorContext, now time.Time) {
 	}
 }
 
-func (a *RaftActor) checkExecutions(ctx vivid.ActorContext) {
+func (a *RaftActor) checkExecutions(ctx raftRuntimeContext) {
 	if len(a.executions) == 0 {
 		return
 	}
@@ -135,7 +152,7 @@ func (a *RaftActor) checkExecutions(ctx vivid.ActorContext) {
 	}
 }
 
-func (a *RaftActor) endExecution(ctx vivid.ActorContext, index uint64, wait raftExecutionWait, err error) {
+func (a *RaftActor) endExecution(ctx raftRuntimeContext, index uint64, wait raftExecutionWait, err error) {
 	delete(a.executions, index)
 	a.replyExecution(ctx, wait.sender, RaftRuntimeExecution{Index: index, Term: wait.term, Err: errors.Join(ErrRaftOutcomeUnknown, err)}, wait.control)
 }

@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"unicode/utf8"
 )
 
 const (
-	maxRaftVoters     = 256
+	maxRaftMembers    = 256
 	maxRaftGroupBytes = 128
 	maxRaftEntryBytes = 2 << 20
 	maxRaftEntries    = 1 << 16
@@ -26,14 +24,20 @@ var (
 	ErrRaftCapacity      = errors.New("raft storage capacity exceeded")
 	ErrRaftEntryMissing  = errors.New("raft entry is unavailable")
 	ErrRaftCompacted     = errors.New("raft entry has been compacted")
+	ErrRaftStorageBusy   = errors.New("raft storage has a pending save")
 )
 
-// RaftConfig 固定投票成员与稳定身份，不保存通信地址，也不复用 Gossip 的启动实例 ID。
-// NodeID 和 Voters 中的编号必须非零，GroupID 必须明确指定；本轮不支持成员变更。
+// RaftConfig 分别保存稳定组名、节点身份、带版本的成员配置及可选初始地址锚点。
+// 成员编号必须非零且角色互斥，普通 NodeID 须属于成员，待接纳副本由 Bootstrap 单独绑定。
+// Version 为 0 时使用初始版本 1，不支持直接修改成员配置。
 type RaftConfig struct {
-	GroupID string
-	NodeID  uint64
-	Voters  []uint64
+	GroupID      string
+	NodeID       uint64
+	Version      uint64
+	Voters       []uint64
+	Learners     []uint64           // 不参与竞选或本地多数派；可保存对其他成员的选票，支持落后配置恢复
+	Registration []RegisteredMember // 可选的初始地址锚点；托管节点与客户端须使用相同声明
+	Bootstrap    *RaftBootstrap     // 内部待接纳接收副本，不能通过该字段自行加入投票配置
 }
 
 // RaftHardState 的 Vote 为当前 Term 已投给的成员，0 表示本任期尚未投票。
@@ -44,11 +48,12 @@ type RaftHardState struct {
 	Commit uint64
 }
 
-// RaftEntry 保存共识日志中的位置、任期与不透明负载，空负载仍是有效条目。
+// RaftEntry 保存位置、任期、用途与负载；用途独立于负载内容，不通过前缀猜测。
 type RaftEntry struct {
 	Index uint64
 	Term  uint64
 	Data  []byte
+	Type  RaftEntryType
 }
 
 // RaftUpdate 中的状态与条目共用一个持久化批次；HardState 必须提供完整值。
@@ -58,7 +63,7 @@ type RaftUpdate struct {
 	Entries   []RaftEntry
 }
 
-// RaftStorage 串行维护固定成员 Raft 的本地持久状态，不执行选举、复制或状态机应用。
+// RaftStorage 串行维护 Raft 的本地持久状态，不执行选举、复制或状态机应用。
 // 必须通过 CreateRaftStorage 或 OpenRaftStorage 构造，使用后不可复制。
 // 节点目录须独占，WAL 与锁文件不得被外部替换或通过路径别名并行打开。
 type RaftStorage struct {
@@ -69,22 +74,26 @@ type RaftStorage struct {
 	snapshot [32]byte
 	config   RaftConfig
 	state    raftPersistentState
+	pending  *raftStorageSave
 }
 
 type raftPersistentState struct {
-	baseIndex uint64
-	baseTerm  uint64
-	hard      RaftHardState
-	entries   []RaftEntry
-	bytes     int
+	baseIndex         uint64
+	baseTerm          uint64
+	hard              RaftHardState
+	entries           []RaftEntry
+	bytes             int
+	configuration     *raftConfigurationProgress
+	baseConfiguration *raftConfigurationProgress // 快照位置的配置，不能用含未提交后缀的进度代替
 }
 
 type raftChange struct {
-	hard     RaftHardState
-	prefix   int
-	bytes    int
-	entries  []RaftEntry
-	reserved []RaftEntry
+	hard          RaftHardState
+	prefix        int
+	bytes         int
+	entries       []RaftEntry
+	reserved      []RaftEntry
+	configuration *raftConfigurationProgress
 }
 
 // CreateRaftStorage 显式创建新节点，先持久化固定身份，不覆盖已有文件。
@@ -108,7 +117,7 @@ func CreateRaftStorage(path string, config RaftConfig) (*RaftStorage, error) {
 	return &RaftStorage{journal: journal, lock: lock, path: path, config: config}, nil
 }
 
-// OpenRaftStorage 恢复时核对预期身份和固定成员；成员顺序不影响匹配。
+// OpenRaftStorage 恢复时核对预期身份和初始登记成员；成员顺序不影响匹配。
 // 任何批次无效都拒绝整个恢复结果，不把本地日志存在视为共识提交。
 func OpenRaftStorage(path string, config RaftConfig) (*RaftStorage, error) {
 	config, err := normalizeRaftConfig(config)
@@ -175,10 +184,16 @@ func (storage *RaftStorage) openJournal() error {
 func (s *RaftStorage) Configuration() RaftConfig {
 	config := s.config
 	config.Voters = append([]uint64(nil), config.Voters...)
+	config.Learners = append([]uint64(nil), config.Learners...)
+	config.Registration = append([]RegisteredMember(nil), config.Registration...)
+	if config.Bootstrap != nil {
+		copy := *config.Bootstrap
+		config.Bootstrap = &copy
+	}
 	return config
 }
 
-// State 只返回已完成本地刷盘的状态，I/O 失败后必须关闭并重新恢复。
+// State 只返回已确认本地刷盘成功并发布的状态，I/O 失败后必须关闭并重新恢复。
 func (s *RaftStorage) State() (RaftHardState, error) {
 	if err := s.available(); err != nil {
 		return RaftHardState{}, err
@@ -245,24 +260,23 @@ func (s *RaftStorage) Entry(index uint64) (RaftEntry, error) {
 // Save 校验并预留内存后刷盘，成功后才发布状态；调用期间输入不得修改。
 // 写入错误的批次可能在恢复后存在，错误后不得依据旧状态继续参与投票或确认复制。
 func (s *RaftStorage) Save(update RaftUpdate) error {
-	if err := s.available(); err != nil {
+	write, err := s.prepareSave(update)
+	if err != nil || write == nil {
 		return err
 	}
-	change, err := s.prepare(update)
-	if err != nil {
-		return err
-	}
-	if len(change.entries) == 0 && change.prefix == len(s.state.entries) && change.hard == s.state.hard {
-		return nil
-	}
-	if _, err = s.journal.Append(encodeRaftUpdate(update)); err != nil {
-		return err
-	}
-	s.state.install(change)
-	return nil
+	write.persist()
+	return s.advanceSave(write)
 }
 
 func (s *RaftStorage) Close() error {
+	if write := s.pending; write != nil {
+		// 未开始的准备可撤销；已经开始的 I/O 必须真正结束后才能释放文件锁。
+		if !write.phase.CompareAndSwap(raftSavePrepared, raftSaveReleased) && !write.phase.CompareAndSwap(raftSaveCompleted, raftSaveReleased) {
+			return ErrRaftStorageBusy
+		}
+		s.pending = nil
+		write.release()
+	}
 	var err error
 	if s.journal != nil {
 		err = s.journal.Close()
@@ -285,8 +299,19 @@ func (s *RaftStorage) available() error {
 	if s.journal == nil || s.journal.file == nil {
 		return ErrJournalClosed
 	}
-	if s.journal.failed {
+	// 在途 I/O 独占 Journal；其失败状态须等完成交接后才读取。
+	if s.pending == nil && s.journal.failed {
 		return ErrJournalFailed
+	}
+	return nil
+}
+
+func (s *RaftStorage) writable() error {
+	if err := s.available(); err != nil {
+		return err
+	}
+	if s.pending != nil {
+		return ErrRaftStorageBusy
 	}
 	return nil
 }
@@ -307,36 +332,30 @@ func lockRaftStorage(path string) (string, *os.File, error) {
 	return path, lock, nil
 }
 
-func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
-	if config.GroupID == "" || len(config.GroupID) > maxRaftGroupBytes || !utf8.ValidString(config.GroupID) || config.NodeID == 0 || len(config.Voters) == 0 || len(config.Voters) > maxRaftVoters {
-		return RaftConfig{}, ErrInvalidRaftConfig
-	}
-	config.Voters = append([]uint64(nil), config.Voters...)
-	sort.Slice(config.Voters, func(i, j int) bool { return config.Voters[i] < config.Voters[j] })
-	found := false
-	for i, id := range config.Voters {
-		if id == 0 || i > 0 && config.Voters[i-1] == id {
-			return RaftConfig{}, ErrInvalidRaftConfig
-		}
-		found = found || id == config.NodeID
-	}
-	if !found {
-		return RaftConfig{}, ErrInvalidRaftConfig
-	}
-	return config, nil
+func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
+	return s.prepareWithSnapshot(update, nil)
 }
 
-func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
+// prepareWithSnapshot 允许内存模型提供相同快照内容；实盘路径始终加载选定的持久快照。
+func (s *RaftStorage) prepareWithSnapshot(update RaftUpdate, snapshot []byte) (raftChange, error) {
 	state, hard := &s.state, update.HardState
+	if bootstrapStorage(s.config, s.state.configuration) && hard.Vote != 0 {
+		return raftChange{}, ErrInvalidRaftUpdate
+	}
 	if len(update.Entries) > maxRaftEntries {
 		return raftChange{}, ErrRaftCapacity
 	}
 	if hard.Term < state.hard.Term || hard.Commit < state.hard.Commit || hard.Commit < state.baseIndex || hard.Term < state.baseTerm || hard.Term == 0 && hard.Vote != 0 || hard.Term == state.hard.Term && state.hard.Vote != 0 && hard.Vote != state.hard.Vote {
 		return raftChange{}, ErrInvalidRaftUpdate
 	}
-	if hard.Vote != 0 {
-		member := sort.Search(len(s.config.Voters), func(i int) bool { return s.config.Voters[i] >= hard.Vote })
-		if member == len(s.config.Voters) || s.config.Voters[member] != hard.Vote {
+	if hard.Vote != 0 && (hard.Term != state.hard.Term || hard.Vote != state.hard.Vote) {
+		// 自投票必须具有本地竞选资格，回应其他成员则不要求本地已经收到其晋升日志。
+		// 每任期唯一选票仍由前面的硬状态检查保证，存储接纳不代表该票可计入多数派。
+		if hard.Vote == s.config.NodeID {
+			if !configurationQuorum(s.config, state.configuration).voter(hard.Vote) {
+				return raftChange{}, ErrInvalidRaftUpdate
+			}
+		} else if !configurationMember(s.config, state.configuration, s.config.NodeID) || !configurationMember(s.config, state.configuration, hard.Vote) {
 			return raftChange{}, ErrInvalidRaftUpdate
 		}
 	}
@@ -344,8 +363,9 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 	encodedBytes := raftUpdateHeaderBytes
 	var previous uint64
 	diverged := false
+	configurationAdded := false
 	for i, entry := range update.Entries {
-		if entry.Index <= state.baseIndex || entry.Index-state.baseIndex > maxRaftEntries || entry.Term == 0 || entry.Term > hard.Term || len(entry.Data) > maxRaftEntryBytes {
+		if entry.Index <= state.baseIndex || entry.Index-state.baseIndex > maxRaftEntries || entry.Term == 0 || entry.Term > hard.Term || !validRaftEntry(entry) {
 			return raftChange{}, ErrInvalidRaftUpdate
 		}
 		if i == 0 {
@@ -368,7 +388,7 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 			return raftChange{}, ErrRaftCapacity
 		}
 		position := int(entry.Index - state.baseIndex - 1)
-		if position < len(state.entries) && entry.Term == state.entries[position].Term && !bytes.Equal(entry.Data, state.entries[position].Data) {
+		if position < len(state.entries) && entry.Term == state.entries[position].Term && (entry.Type != state.entries[position].Type || !bytes.Equal(entry.Data, state.entries[position].Data)) {
 			return raftChange{}, ErrInvalidRaftUpdate
 		}
 		if !diverged {
@@ -390,9 +410,22 @@ func (s *RaftStorage) prepare(update RaftUpdate) (raftChange, error) {
 			return raftChange{}, ErrRaftCapacity
 		}
 		change.entries = append(change.entries, entry)
+		configurationAdded = configurationAdded || entry.Type != RaftEntryNormal
 	}
 	if hard.Commit > state.baseIndex+uint64(change.prefix+len(change.entries)) {
 		return raftChange{}, ErrInvalidRaftUpdate
+	}
+	if configurationAdded || state.configuration != nil {
+		var err error
+		change.configuration, err = s.prepareConfiguration(&change)
+		if err != nil {
+			return raftChange{}, errors.Join(ErrInvalidRaftUpdate, err)
+		}
+	}
+	if configurationAdded {
+		if err := s.checkAdmissionEntries(&change, snapshot); err != nil {
+			return raftChange{}, errors.Join(ErrInvalidRaftUpdate, err)
+		}
 	}
 	for i := range change.entries {
 		change.entries[i].Data = bytes.Clone(change.entries[i].Data)
@@ -417,4 +450,5 @@ func (s *raftPersistentState) install(change raftChange) {
 	s.entries = append(change.reserved, change.entries...)
 	s.hard = change.hard
 	s.bytes = change.bytes
+	s.configuration = change.configuration
 }

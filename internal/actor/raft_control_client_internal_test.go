@@ -170,17 +170,27 @@ func TestRaftControl_RemoteVirtualFailsClosedAndRecovers(t *testing.T) {
 	require.NoError(t, system.Stop(2*time.Second))
 }
 
-func TestRaftControl_RejectsDifferentGroup(t *testing.T) {
+func TestRaftControl_RejectsDifferentConfiguration(t *testing.T) {
 	n := newRaftRuntimeNetwork(t, false, nil)
 	leader := n.leader(t, 1, 2, 3)
 	system := newRemoteControlSystem(t, n, nil)
-	client, err := newRaftControlClient(system, clusterstore.RaftConfig{GroupID: "another", NodeID: 1, Voters: []uint64{1, 2, 3}}, n.refs)
-	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, err = client.call(ctx, clusterstore.RaftControlExecute, clusterstore.Command{Operation: clusterstore.Put, Key: "wrong-group"}, "")
-	require.ErrorIs(t, err, clusterstore.ErrInvalidRaftControl)
-	require.False(t, n.get(t, leader, "wrong-group").Exists)
+	for _, config := range []clusterstore.RaftConfig{
+		{GroupID: "another", NodeID: 1, Voters: []uint64{1, 2, 3}},
+		{GroupID: "runtime", NodeID: 1, Version: 2, Voters: []uint64{1, 2, 3}},
+		{GroupID: "runtime", NodeID: 1, Voters: []uint64{1, 2}},
+	} {
+		routes := make(map[uint64]vivid.ActorRef, len(config.Voters))
+		for _, id := range config.Voters {
+			routes[id] = n.refs[id]
+		}
+		client, err := newRaftControlClient(system, config, routes)
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, err = client.call(ctx, clusterstore.RaftControlExecute, clusterstore.Command{Operation: clusterstore.Put, Key: "wrong-group"}, "")
+		cancel()
+		require.ErrorIs(t, err, clusterstore.ErrInvalidRaftControl)
+		require.False(t, n.get(t, leader, "wrong-group").Exists)
+	}
 }
 
 func TestRaftControl_StaleLeaderHintRedirectsOnlyBeforeProposal(t *testing.T) {

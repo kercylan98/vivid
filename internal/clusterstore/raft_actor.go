@@ -2,6 +2,7 @@ package clusterstore
 
 import (
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"sync/atomic"
 	"time"
@@ -13,7 +14,7 @@ import (
 
 var ErrRaftRuntimeClosed = errors.New("raft runtime is closed")
 
-// RaftActorOptions 的 Routes 绑定固定 NodeID 与通信引用，每个投票节点使用独立 ActorSystem。
+// RaftActorOptions 的 Routes 绑定全部初始登记成员的 NodeID 与通信引用，各成员使用独立 ActorSystem。
 // Create 只用于首次显式创建；同一实例重启时恢复已有 WAL，不自动重建缺失文件。
 type RaftActorOptions struct {
 	Path                 string
@@ -23,7 +24,7 @@ type RaftActorOptions struct {
 	HeartbeatInterval    time.Duration
 	ElectionMin          time.Duration
 	ElectionMax          time.Duration
-	MaxPendingBytes      uint64 // 本驱动持有的协议字节，不含 Codec、网络队列和恢复状态机分配
+	MaxPendingBytes      uint64 // 本驱动持有的协议字节，待接纳复制须留出一个最大包；不含 Codec、网络队列和恢复分配
 	MaxPendingExecutions int    // 本地等待提交及执行回执的请求数
 	MaxPendingReads      int    // 等待多数派确认及应用的读取请求数，0 使用 1024
 	SnapshotBudget       *SnapshotTransferBudget
@@ -47,11 +48,16 @@ type RaftRuntimeResult struct {
 
 type RaftRuntimeStatus struct {
 	RaftStatus
-	Applied           uint64
-	PendingBytes      uint64
-	PendingExecutions int
-	PendingReads      int
-	Err               error
+	Applied              uint64
+	PendingBytes         uint64
+	PendingExecutions    int
+	PendingReads         int
+	Busy                 bool   // 共识操作尚未交接，其他状态取自最近完成的操作
+	PendingConfiguration bool   // 本地仍有等待稳定结果的成员变更请求
+	RegistrationRevision uint64 // 本地已应用并发布联络表的登记位置，不提供通信或投票授权
+	QueuedOperations     int
+	QueuedBytes          uint64 // 包含在途请求负载，不含邮箱与出站协议
+	Err                  error
 }
 
 // RaftRuntimeRecord 的 Index 是读取时的应用位置；返回值与内部状态互不别名。
@@ -84,6 +90,7 @@ type raftWrite struct {
 	size      uint64
 	keepalive bool
 	read      bool
+	bootstrap bool
 	snapshot  SnapshotTransferID
 	offset    uint64
 }
@@ -92,28 +99,37 @@ type raftWriteDone struct {
 	write    *raftWrite
 }
 
-// RaftActor 用所属邮箱串行驱动固定成员共识，复用系统 Scheduler 和 Remoting。
+// RaftActor 在有界后台操作中串行驱动已登记成员共识，所属邮箱负责准入与状态查询。
 // 串行应用已提交协调命令，不将 Leader 状态当作多数派租约；错误通过状态查询暴露。
 type RaftActor struct {
-	opts              RaftActorOptions
-	storage           *RaftStorage
-	node              *RaftNode
-	store             *Store
-	applied           uint64
-	transfer          *RaftSnapshotTransfer
-	lifetime          *raftActorLifetime
-	timer             vivid.ScheduledTask
-	pending           map[uint64]*raftWrite
-	pendingBytes      uint64
-	readPending       map[uint64]*raftWrite // 与复制分别持有每成员一个写出，共用字节额度
-	reads             []raftReadWait
-	readRequest       uint64
-	executions        map[uint64]raftExecutionWait
-	executionTerm     uint64
-	electionDeadline  time.Time
-	heartbeatDeadline time.Time
-	status            RaftStatus
-	err               error
+	operations           *raftActorOperations // 仅由所属邮箱访问，与后台共识状态分开
+	opts                 RaftActorOptions
+	storage              *RaftStorage
+	node                 *RaftNode
+	store                *Store
+	applied              uint64
+	transfer             *RaftSnapshotTransfer
+	lifetime             *raftActorLifetime
+	timer                vivid.ScheduledTask
+	pending              map[uint64]*raftWrite
+	pendingBytes         uint64
+	bootstrapBytes       uint64                // 待接纳写出共享总额度，并至少为原组保留一个最大复制包
+	readPending          map[uint64]*raftWrite // 读取及预留确认与复制分开，每目标一个写出，共用字节额度
+	reads                []raftReadWait
+	readRequest          uint64
+	executions           map[uint64]raftExecutionWait
+	executionTerm        uint64
+	configurationWait    *raftConfigurationWait
+	learnerPreparation   *raftLearnerPreparation // 有界为一个等待者，恢复及继续只依赖已提交状态
+	electionDeadline     time.Time
+	heartbeatDeadline    time.Time
+	status               RaftStatus
+	err                  error
+	registration         []byte                         // 规范化初始登记，只在管理与恢复边界使用
+	registrationRevision uint64                         // 最近校验并发布的登记版本
+	initialRoutes        map[uint64]vivid.ActorRef      // 锚定路径的原始联络表，重建时不沿用旧运行期表
+	learnerConfirmations map[uint64]learnerConfirmation // 仅本任Leader的预留确认，不代替成员角色
+	learnerNext          int
 }
 
 func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
@@ -139,12 +155,16 @@ func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
 	if options.MaxPendingReads == 0 {
 		options.MaxPendingReads = 1024
 	}
-	if options.Path == "" || options.HeartbeatInterval <= 0 || options.ElectionMin <= 0 || options.HeartbeatInterval > options.ElectionMin/3 || options.ElectionMax <= options.ElectionMin || options.MaxPendingBytes < maxRaftPacketBytes || options.MaxPendingExecutions < 1 || options.MaxPendingReads < 1 || len(options.Routes) != len(config.Voters) {
+	members := raftMembers(config)
+	if config.bootstrapping() {
+		members = append(append([]uint64(nil), members...), config.NodeID)
+	}
+	if options.Path == "" || options.HeartbeatInterval <= 0 || options.ElectionMin <= 0 || options.HeartbeatInterval > options.ElectionMin/3 || options.ElectionMax <= options.ElectionMin || options.MaxPendingBytes < maxRaftPacketBytes || options.MaxPendingExecutions < 1 || options.MaxPendingReads < 1 || len(options.Routes) != len(members) {
 		return nil, ErrInvalidRaftConfig
 	}
 	routes := make(map[uint64]vivid.ActorRef, len(options.Routes))
 	addresses := make(map[string]bool, len(options.Routes))
-	for _, id := range config.Voters {
+	for _, id := range members {
 		ref := options.Routes[id]
 		if ref == nil || ref.IsVirtual() || ref.GetAddress() == "" || len(ref.String()) > maxRaftRouteBytes || addresses[ref.GetAddress()] {
 			return nil, ErrInvalidRaftConfig
@@ -159,38 +179,48 @@ func NewRaftActor(options RaftActorOptions) (*RaftActor, error) {
 		}
 	}
 	options.Config, options.Routes = config, routes
-	return &RaftActor{opts: options, status: RaftStatus{ID: config.NodeID}}, nil
+	for _, member := range config.Registration {
+		if routes[member.ID] == nil || routes[member.ID].GetAddress() != member.Address {
+			return nil, ErrInvalidRaftConfig
+		}
+	}
+	if config.Bootstrap != nil && routes[config.NodeID].GetAddress() != config.Bootstrap.Address {
+		return nil, ErrInvalidRaftBootstrap
+	}
+	actor := &RaftActor{opts: options, status: RaftStatus{ID: config.NodeID}}
+	if len(config.Registration) != 0 {
+		actor.initialRoutes = maps.Clone(routes)
+		path := routes[config.NodeID].GetPath()
+		for _, ref := range routes {
+			if path == "" || ref.GetPath() != path {
+				return nil, ErrInvalidRaftConfig
+			}
+		}
+	}
+	return actor, nil
 }
 
-func (a *RaftActor) OnReceive(ctx vivid.ActorContext) {
+func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitted time.Time) {
 	defer func() {
 		a.apply(ctx)
 		a.checkExecutions(ctx)
 		a.checkReads(ctx)
+		a.checkConfigurationWait(ctx)
 	}()
-	switch message := ctx.Message().(type) {
-	case *vivid.OnLaunch:
-		a.start(ctx)
-	case *vivid.OnKill:
-		a.close()
-	case *vivid.OnKilled:
-		if message.Ref.Equals(ctx.Ref()) {
-			a.close()
-		}
-	case RaftRuntimeStatusRequest:
-		ctx.Reply(a.runtimeStatus())
-	case CoordinationStatusRequest:
-		status := a.runtimeStatus()
-		if status.Err != nil {
-			ctx.Reply(vivid.ErrorCoordinationUnavailable.With(status.Err))
-		} else {
-			ctx.Reply(vivid.CoordinationStatus{GroupID: a.opts.Config.GroupID, NodeID: status.ID, Role: vivid.CoordinationRole(status.Role), Term: status.Term, Leader: status.Leader, Commit: status.Commit, Applied: status.Applied})
-		}
+	switch message := value.(type) {
+	case RaftRuntimeLearnerPreparationRequest:
+		a.replyLearnerPreparation(ctx, ctx.Sender(), a.learnerPreparationStatus(message.ID), message.public)
+	case RaftRuntimeBootstrapRequest:
+		a.bootstrap(ctx, message.ID)
+	case RaftRuntimeConfigurationRequest:
+		a.configuration(ctx, false)
+	case CoordinationConfigurationRequest:
+		a.configuration(ctx, true)
 	case RaftRuntimeExecute:
-		a.execute(ctx, message, time.Now())
+		a.execute(ctx, message, admitted)
 	case *RaftControlRequest:
 		if message != nil {
-			a.control(ctx, message, time.Now())
+			a.control(ctx, message, admitted)
 		}
 	case RaftRuntimeCompact:
 		err := a.available()
@@ -205,19 +235,13 @@ func (a *RaftActor) OnReceive(ctx vivid.ActorContext) {
 	case RaftRuntimeLocalLog:
 		a.read(ctx, message.After)
 	case RaftRuntimeGet:
-		a.get(ctx, message, time.Now())
+		a.get(ctx, message, admitted)
 	case RaftRuntimeLocalGet:
-		result := RaftRuntimeRecord{Index: a.applied, Err: a.available()}
-		if result.Err == nil {
-			if !validKey(message.Key) {
-				result.Err = ErrInvalidCommand
-			} else {
-				result.Record, result.Exists = a.store.Get(message.Key)
-			}
-		}
-		ctx.Reply(result)
+		a.localGet(ctx, message)
 	case RaftRuntimeRoute:
 		ctx.Reply(RaftRuntimeResult{Err: a.route(message)})
+	case RaftRuntimeLearnerConfirmationRequest:
+		a.learnerConfirmation(ctx, message.ID)
 	case raftActorTick:
 		if message.lifetime == a.lifetime && a.available() == nil {
 			now := time.Now()
@@ -243,15 +267,28 @@ func (a *RaftActor) runtimeStatus() RaftRuntimeStatus {
 			a.status = status
 		}
 	}
-	return RaftRuntimeStatus{RaftStatus: a.status, Applied: a.applied, PendingBytes: a.pendingBytes, PendingExecutions: len(a.executions), PendingReads: len(a.reads), Err: a.err}
+	return RaftRuntimeStatus{RaftStatus: a.status, Applied: a.applied, PendingBytes: a.pendingBytes, PendingExecutions: len(a.executions), PendingReads: len(a.reads), PendingConfiguration: a.configurationWait != nil, RegistrationRevision: a.registrationRevision, Err: a.err}
 }
 
-func (a *RaftActor) start(ctx vivid.ActorContext) {
+func (a *RaftActor) start(ctx raftRuntimeContext) {
 	if a.lifetime != nil && !a.lifetime.closed.Load() {
 		return
 	}
 	a.lifetime, a.err = &raftActorLifetime{}, nil
-	a.pending, a.pendingBytes = make(map[uint64]*raftWrite), 0
+	if a.initialRoutes != nil {
+		a.opts.Routes = maps.Clone(a.initialRoutes)
+	}
+	a.registration, a.registrationRevision = nil, 0
+	a.learnerConfirmations, a.learnerNext = nil, 0
+	if len(a.opts.Config.Registration) != 0 {
+		command, err := RegisterMembersCommand(0, a.opts.Config.Registration)
+		if err != nil {
+			a.fail(err)
+			return
+		}
+		a.registration = command.Value
+	}
+	a.pending, a.pendingBytes, a.bootstrapBytes = make(map[uint64]*raftWrite), 0, 0
 	a.readPending = make(map[uint64]*raftWrite)
 	if _, ok := ctx.System().(raftTransportSystem); !ok {
 		a.fail(ErrInvalidRaftConfig)
@@ -272,7 +309,11 @@ func (a *RaftActor) start(ctx vivid.ActorContext) {
 		return
 	}
 	a.opts.Create = false
-	a.node, err = NewRaftNode(a.storage)
+	var storage raftNodeStorage = a.storage
+	if provider, ok := ctx.System().(vivid.MetricsProvider); ok && provider.IsMetricsEnabled() {
+		storage = newRaftStorageMetrics(storage, provider.Metrics())
+	}
+	a.node, err = newRaftNode(storage)
 	if err == nil {
 		a.transfer, err = NewRaftSnapshotTransfer(a.node, a.opts.SnapshotBudget)
 	}
@@ -293,7 +334,7 @@ func (a *RaftActor) resetElection(now time.Time) {
 	a.electionDeadline = now.Add(a.opts.ElectionMin + time.Duration(rand.Int64N(int64(a.opts.ElectionMax-a.opts.ElectionMin))))
 }
 
-func (a *RaftActor) schedule(ctx vivid.ActorContext) {
+func (a *RaftActor) schedule(ctx raftRuntimeContext) {
 	if a.available() != nil {
 		return
 	}
@@ -305,13 +346,13 @@ func (a *RaftActor) schedule(ctx vivid.ActorContext) {
 	a.timer = timer
 }
 
-func (a *RaftActor) tick(ctx vivid.ActorContext, now time.Time) {
+func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 	if err := a.transfer.Expire(now); err != nil {
 		a.fail(err)
 		return
 	}
 	if a.node.role != RaftLeader {
-		if !now.Before(a.electionDeadline) {
+		if a.node.quorum().voter(a.node.config.NodeID) && !now.Before(a.electionDeadline) {
 			out, err := a.node.Campaign()
 			if err != nil {
 				a.fail(err)
@@ -326,6 +367,10 @@ func (a *RaftActor) tick(ctx vivid.ActorContext, now time.Time) {
 		return
 	}
 	a.heartbeatDeadline = now.Add(a.opts.HeartbeatInterval)
+	if err := a.prepareBootstrapSnapshot(); err != nil {
+		a.fail(err)
+		return
+	}
 	a.messages(ctx, a.node.retryRead())
 	out, err := a.node.Heartbeat()
 	if err != nil {
@@ -336,7 +381,11 @@ func (a *RaftActor) tick(ctx vivid.ActorContext, now time.Time) {
 	if a.available() != nil {
 		return
 	}
-	for _, id := range a.opts.Config.Voters {
+	a.confirmLearner(ctx)
+	if a.available() != nil {
+		return
+	}
+	for _, id := range a.node.targets {
 		peer := a.node.peers[id]
 		if peer == nil || !peer.snapshot || a.pending[id] != nil {
 			continue
@@ -352,10 +401,13 @@ func (a *RaftActor) tick(ctx vivid.ActorContext, now time.Time) {
 	}
 }
 
-func (a *RaftActor) receive(ctx vivid.ActorContext, data []byte, now time.Time) {
+func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) {
 	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
 	activity := false
-	if len(data) >= 8 && string(data[:8]) == snapshotPacketMagic {
+	if len(data) >= 8 && string(data[:8]) == learnerConfirmationMagic {
+		a.receiveLearnerConfirmation(ctx, data)
+		return
+	} else if len(data) >= 8 && string(data[:8]) == snapshotPacketMagic {
 		packet, err := DecodeSnapshotPacket(data)
 		if err != nil {
 			return
@@ -364,12 +416,18 @@ func (a *RaftActor) receive(ctx vivid.ActorContext, data []byte, now time.Time) 
 		if packet.Type == SnapshotChunkAck {
 			from = packet.ID.To
 		}
+		route := a.opts.Routes[from]
 		if !a.sender(ctx, from) {
-			return
+			address := a.transfer.bootstrapSource(packet)
+			local, sender := a.opts.Routes[a.opts.Config.NodeID], ctx.Sender()
+			if address == "" || local == nil || sender == nil || sender.IsVirtual() || sender.GetAddress() != address || sender.GetPath() != local.GetPath() || len(sender.String()) > maxRaftRouteBytes {
+				return
+			}
+			route = sender
 		}
 		frame, out, err := a.transfer.Step(packet, now)
 		if frame != nil {
-			a.frame(ctx, from, frame)
+			a.frameTo(ctx, from, frame, route)
 		}
 		activity = packet.Type == SnapshotChunk && packet.ID.Term == a.node.hard.Term && a.node.leader == from
 		if err == nil {
@@ -386,6 +444,10 @@ func (a *RaftActor) receive(ctx vivid.ActorContext, data []byte, now time.Time) 
 			a.messages(ctx, out)
 		}
 	}
+	a.finishReceive(ctx, beforeTerm, beforeRole, activity, now)
+}
+
+func (a *RaftActor) finishReceive(ctx raftRuntimeContext, beforeTerm uint64, beforeRole RaftRole, activity bool, now time.Time) {
 	a.checkFailure()
 	if a.available() != nil {
 		return
@@ -401,18 +463,18 @@ func (a *RaftActor) receive(ctx vivid.ActorContext, data []byte, now time.Time) 
 	}
 }
 
-func (a *RaftActor) sender(ctx vivid.ActorContext, id uint64) bool {
+func (a *RaftActor) sender(ctx raftRuntimeContext, id uint64) bool {
 	ref := a.opts.Routes[id]
 	return id != a.opts.Config.NodeID && ref != nil && ctx.Sender() != nil && ref.Equals(ctx.Sender())
 }
 
-func (a *RaftActor) messages(ctx vivid.ActorContext, messages []RaftMessage) {
+func (a *RaftActor) messages(ctx raftRuntimeContext, messages []RaftMessage) {
 	for _, message := range messages {
 		a.message(ctx, message, false)
 	}
 }
 
-func (a *RaftActor) message(ctx vivid.ActorContext, message RaftMessage, keepalive bool) {
+func (a *RaftActor) message(ctx raftRuntimeContext, message RaftMessage, keepalive bool) {
 	read := message.Type == RaftReadRequest || message.Type == RaftReadResponse
 	pending := a.pending
 	if read {
@@ -426,7 +488,7 @@ func (a *RaftActor) message(ctx vivid.ActorContext, message RaftMessage, keepali
 		a.fail(err)
 		return
 	}
-	if uint64(size) > a.opts.MaxPendingBytes-a.pendingBytes {
+	if !a.admitWrite(message.To, uint64(size)) {
 		return
 	}
 	data, err := EncodeRaftPacket(message)
@@ -437,8 +499,12 @@ func (a *RaftActor) message(ctx vivid.ActorContext, message RaftMessage, keepali
 	a.send(ctx, &raftWrite{peer: message.To, size: uint64(size), keepalive: keepalive, read: read}, data, nil)
 }
 
-func (a *RaftActor) frame(ctx vivid.ActorContext, peer uint64, frame *SnapshotFrame) {
-	if a.available() != nil || a.pending[peer] != nil || uint64(len(frame.Bytes)) > a.opts.MaxPendingBytes-a.pendingBytes {
+func (a *RaftActor) frame(ctx raftRuntimeContext, peer uint64, frame *SnapshotFrame) {
+	a.frameTo(ctx, peer, frame, a.opts.Routes[peer])
+}
+
+func (a *RaftActor) frameTo(ctx raftRuntimeContext, peer uint64, frame *SnapshotFrame, route vivid.ActorRef) {
+	if a.available() != nil || a.pending[peer] != nil || !a.admitWrite(peer, uint64(len(frame.Bytes))) {
 		frame.Release()
 		return
 	}
@@ -448,19 +514,27 @@ func (a *RaftActor) frame(ctx vivid.ActorContext, peer uint64, frame *SnapshotFr
 		a.fail(err)
 		return
 	}
-	a.send(ctx, &raftWrite{peer: peer, size: uint64(len(frame.Bytes)), snapshot: packet.ID, offset: packet.Offset}, frame.Bytes, frame)
+	a.sendTo(ctx, &raftWrite{peer: peer, size: uint64(len(frame.Bytes)), snapshot: packet.ID, offset: packet.Offset}, frame.Bytes, frame, route)
 }
 
-func (a *RaftActor) send(ctx vivid.ActorContext, write *raftWrite, data []byte, frame *SnapshotFrame) {
+func (a *RaftActor) send(ctx raftRuntimeContext, write *raftWrite, data []byte, frame *SnapshotFrame) {
+	a.sendTo(ctx, write, data, frame, a.opts.Routes[write.peer])
+}
+
+func (a *RaftActor) sendTo(ctx raftRuntimeContext, write *raftWrite, data []byte, frame *SnapshotFrame, route vivid.ActorRef) {
 	if write.read {
 		a.readPending[write.peer] = write
 	} else {
 		a.pending[write.peer] = write
 	}
 	a.pendingBytes += write.size
+	write.bootstrap = a.node.bootstrapReplica(write.peer)
+	if write.bootstrap {
+		a.bootstrapBytes += write.size
+	}
 	system, self, lifetime := ctx.System().(raftTransportSystem), ctx.Ref(), a.lifetime
-	envelop := mailbox.NewEnvelop(false, self, a.opts.Routes[write.peer], &RaftWire{Data: data})
-	system.ResolveMailbox(a.opts.Routes[write.peer]).Enqueue(remoting.NewOwnedEnvelop(envelop, func(bool) {
+	envelop := mailbox.NewEnvelop(false, self, route, &RaftWire{Data: data})
+	system.ResolveMailbox(route).Enqueue(remoting.NewOwnedEnvelop(envelop, func(bool) {
 		frame.Release()
 		if !lifetime.closed.Load() {
 			system.Tell(self, raftWriteDone{lifetime: lifetime, write: write})
@@ -468,7 +542,7 @@ func (a *RaftActor) send(ctx vivid.ActorContext, write *raftWrite, data []byte, 
 	}))
 }
 
-func (a *RaftActor) written(ctx vivid.ActorContext, message raftWriteDone) {
+func (a *RaftActor) written(ctx raftRuntimeContext, message raftWriteDone) {
 	pending := a.pending
 	if message.write.read {
 		pending = a.readPending
@@ -478,6 +552,9 @@ func (a *RaftActor) written(ctx vivid.ActorContext, message raftWriteDone) {
 	}
 	delete(pending, message.write.peer)
 	a.pendingBytes -= message.write.size
+	if message.write.bootstrap {
+		a.bootstrapBytes -= message.write.size
+	}
 	if message.write.read {
 		return
 	}
@@ -495,7 +572,7 @@ func (a *RaftActor) written(ctx vivid.ActorContext, message raftWriteDone) {
 	}
 }
 
-func (a *RaftActor) read(ctx vivid.ActorContext, after uint64) {
+func (a *RaftActor) read(ctx raftRuntimeContext, after uint64) {
 	result := RaftRuntimeLog{Err: a.available()}
 	if result.Err == nil {
 		base, _, err := a.storage.LogBase()
@@ -527,6 +604,10 @@ func (a *RaftActor) route(message RaftRuntimeRoute) error {
 	if a.opts.Routes[message.ID].Equals(message.Ref) {
 		return nil
 	}
+	if len(a.registration) != 0 {
+		// 登记中的地址不可变，不能用本地维护消息绕过已持久化的地址锚点。
+		return ErrMemberRegistrationConflict
+	}
 	a.opts.Routes[message.ID] = message.Ref.Clone()
 	a.transfer.Cancel(message.ID)
 	return nil
@@ -548,21 +629,24 @@ func (a *RaftActor) checkFailure() {
 	}
 }
 
-func (a *RaftActor) apply(ctx vivid.ActorContext) {
+func (a *RaftActor) apply(ctx raftRuntimeContext) {
 	if a.available() != nil || a.applied == a.node.hard.Commit {
 		return
 	}
 	var applied func(RaftEntry, Result)
-	if len(a.executions) != 0 {
+	if len(a.executions) != 0 || a.learnerPreparation != nil {
 		applied = func(entry RaftEntry, result Result) {
 			a.appliedExecution(ctx, entry, result, time.Now())
+			a.appliedLearnerPreparation(entry, result)
 		}
 	}
 	store, err := replayRaftStore(a.node, a.store, applied)
 	a.store, a.applied = store, store.Index()
 	if err != nil {
 		a.fail(err)
+		return
 	}
+	a.publishRegistration(ctx)
 }
 
 func (a *RaftActor) fail(err error) {
@@ -590,7 +674,8 @@ func (a *RaftActor) close() {
 	if a.storage != nil {
 		a.err = errors.Join(a.err, a.storage.Close())
 	}
-	a.node, a.storage, a.transfer, a.pending, a.pendingBytes = nil, nil, nil, nil, 0
+	a.node, a.storage, a.transfer, a.pending, a.pendingBytes, a.bootstrapBytes = nil, nil, nil, nil, 0, 0
 	a.readPending = nil
 	a.store = nil
+	a.learnerConfirmations, a.learnerNext = nil, 0
 }
