@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// BenchmarkOwnedVirtualActivate 包含单节点 WAL 刷盘、两次一致性复核和首次业务应答，不含跨节点网络。
+// BenchmarkOwnedVirtualActivate 包含单节点 WAL 刷盘、初始化与执行前一致性复核和首次业务应答，不含跨节点网络。
 func BenchmarkOwnedVirtualActivate(b *testing.B) {
 	benchmarkOwnedVirtualActivate(b, false)
 }

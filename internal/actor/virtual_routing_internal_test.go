@@ -227,6 +227,8 @@ func TestVirtualRoute_BatchBudgetAndStop(t *testing.T) {
 		}
 	})
 	require.NoError(t, s.Ask(s.VirtualRef("worker", "one"), 1).Wait())
+	// 此处只观察入队复核批次，业务执行前的独立复核在恢复邮箱后进行。
+	waitVirtualMailbox(t, s, "one").Pause()
 	enabled.Store(true)
 	first := routeAsk(s, b, "one")
 	receiveRetryResult(t, started)
@@ -278,7 +280,8 @@ func TestVirtualRoute_TCPMinorityFailsClosedAndRecovers(t *testing.T) {
 	owner, _ := newRoutedOwner(t, n, 4, seen)
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
-	require.NoError(t, owner.Ask(owner.VirtualRef("worker", "one"), 1).Wait())
+	physical, err := owner.Ask(owner.VirtualRef("worker", "one"), 1).Result()
+	require.NoError(t, err)
 	first, exists, err := client.lookup(context.Background(), virtualKey{"worker", "one"})
 	require.NoError(t, err)
 	require.True(t, exists)
@@ -292,6 +295,7 @@ func TestVirtualRoute_TCPMinorityFailsClosedAndRecovers(t *testing.T) {
 	status, err := client.deliver(context.Background(), first, caller.Ref(), caller.Ref())
 	require.NoError(t, err)
 	require.Equal(t, virtual.DeliveryUnavailable, status, "仍能联系旧 Leader 不能代替多数派")
+	require.ErrorIs(t, owner.Ask(physical.(vivid.ActorRef), caller.Ref()).Wait(), vivid.ErrorVirtualRouteUnavailable, "物理引用也不能绕过多数派")
 	select {
 	case <-seen:
 		t.Fatal("协调不可用时不得接纳")
@@ -306,6 +310,41 @@ func TestVirtualRoute_TCPMinorityFailsClosedAndRecovers(t *testing.T) {
 		return status == virtual.DeliveryAccepted
 	}, 3*time.Second, 20*time.Millisecond, "恢复期间明确拒绝后，显式新请求可重新复核")
 	receiveRetryResult(t, seen)
+}
+
+func TestVirtualRoute_TCPQueuedDeliveryLosesOwnershipBeforeExecution(t *testing.T) {
+	n := newRaftRuntimeNetwork(t, false, nil)
+	leader := n.leader(t, 1, 2, 3)
+	seen := make(chan routedObservation, 4)
+	owner, _ := newRoutedOwner(t, n, 4, seen)
+	caller := newRemoteControlSystemAt(t, n, 5, nil)
+	client := remoteOwnershipClient(t, caller, n)
+	require.NoError(t, owner.Ask(owner.VirtualRef("worker", "one"), 1).Wait())
+	first, exists, err := client.lookup(context.Background(), virtualKey{"worker", "one"})
+	require.NoError(t, err)
+	require.True(t, exists)
+	m := waitVirtualMailbox(t, owner, "one")
+	m.Pause()
+	status, err := client.deliver(context.Background(), first, caller.Ref(), caller.Ref())
+	require.NoError(t, err)
+	require.Equal(t, virtual.DeliveryAccepted, status, "先确认真实 TCP 业务已入队")
+	replacementOwner, err := clusterstore.NewVirtualOwner("replacement.example:9000")
+	require.NoError(t, err)
+	change, err := clusterstore.ClaimVirtualOwnership("worker", "one", replacementOwner, first.Generation)
+	require.NoError(t, err)
+	next, _, err := n.changeOwnership(t, leader, change)
+	require.NoError(t, err)
+	m.Resume()
+	require.Eventually(t, func() bool {
+		v := owner.virtualCoordinator
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.entries[m.entry.key] == nil && m.pending == 0
+	}, 2*time.Second, time.Millisecond)
+	require.Empty(t, seen, "入队后失权的消息不能执行，也不能自动重投")
+	current, exists := n.ownership(t, leader, "worker", "one")
+	require.True(t, exists)
+	require.Equal(t, next, current, "旧实例最终清理不能删除新归属")
 }
 
 func TestVirtualRoute_SharesActivationBudgetAndReservesIngress(t *testing.T) {

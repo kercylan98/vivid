@@ -372,6 +372,7 @@ type virtualMailbox struct {
 	lastActivity time.Time
 	closing      bool
 	released     bool
+	fenced       bool // 确认失权后永久拒绝业务，与正常排空的 closing 分开
 	timer        *scheduler.Timer
 	check        *virtualIdleCheck
 }
@@ -427,7 +428,9 @@ func (m *virtualMailbox) HandleEnvelop(envelope vivid.Envelop) {
 		m.closing = true
 		m.coordinator.mu.Unlock()
 	}
-	m.ctx.HandleEnvelop(envelope)
+	if m.generation == 0 || m.allowExecution(envelope) {
+		m.ctx.HandleEnvelop(envelope)
+	}
 	v := m.coordinator
 	v.mu.Lock()
 	if !envelope.System() {

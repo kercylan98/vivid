@@ -86,15 +86,16 @@ func (c *virtualOwnershipClient) release(ctx context.Context, ownership clusters
 }
 
 type virtualOwnershipGate struct {
-	backend  virtualOwnershipBackend
-	timeout  time.Duration
-	ctx      context.Context
-	cancel   context.CancelFunc
-	deadline time.Time // 停止时所有释放任务共用此预算，不逐任务延长
-	done     chan struct{}
-	finished bool
-	group    [32]byte
-	owner    clusterstore.VirtualOwner
+	backend   virtualOwnershipBackend
+	timeout   time.Duration
+	ctx       context.Context
+	cancel    context.CancelFunc
+	deadline  time.Time // 停止时所有释放任务共用此预算，不逐任务延长
+	done      chan struct{}
+	finished  bool
+	group     [32]byte
+	owner     clusterstore.VirtualOwner
+	executing chan struct{} // 执行前复核单独限流，不占用激活与最终归属释放的名额
 }
 
 type virtualOwnershipState struct {
@@ -117,14 +118,15 @@ func (v *virtualCoordinator) configureOwnership(backend virtualOwnershipBackend,
 	defer v.mu.Unlock()
 	v.system.statusLock.Lock()
 	defer v.system.statusLock.Unlock()
-	if backend == nil || timeout < 0 || v.system.status != ready || v.gate != nil {
+	if backend == nil || timeout < 0 || v.options.ActivationConcurrency <= 0 || v.system.status != ready || v.gate != nil {
 		return vivid.ErrorIllegalArgument
 	}
 	if timeout == 0 {
 		timeout = 5 * time.Second
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	v.gate = &virtualOwnershipGate{backend: backend, timeout: timeout, ctx: ctx, cancel: cancel, done: make(chan struct{}), group: group, owner: owner}
+	v.gate = &virtualOwnershipGate{backend: backend, timeout: timeout, ctx: ctx, cancel: cancel, done: make(chan struct{}), group: group, owner: owner,
+		executing: make(chan struct{}, v.options.ActivationConcurrency)}
 	return nil
 }
 

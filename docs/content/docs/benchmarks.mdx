@@ -123,7 +123,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 ## Actor 写入与冷激活
 
-`BenchmarkSystem_RaftExecute` 包含单投票协调节点的 Ask、持久化与状态机结果。`BenchmarkVirtualPlacementTCP` 使用本机 TCP，包含首次路由、归属查询与认领、激活、业务准入和应答；自动与显式入口分别测量。它们不代表跨地域延迟，也不等于稳定路由命中后的调用成本。
+`BenchmarkSystem_RaftExecute` 包含单投票协调节点的 Ask、持久化与状态机结果。`BenchmarkVirtualPlacementTCP` 使用本机 TCP，包含首次路由、归属查询与认领、激活、入队及执行前归属复核和应答；自动与显式入口分别测量。测于 2026-12-11，同机同工具链、每项 300 次操作、3 次采样；[完整数据与源码指纹](/benchmarks/control-routing.json) 单独记录。它们不代表跨地域延迟，也不等于稳定路由命中后的调用成本。
 
 <BenchmarkResults group="actor" />
 
@@ -137,7 +137,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="reads" />
 
-`BenchmarkVirtualClusterTCPAsk` 包含命中路由后的公开 Ask、归属复核、本机 TCP 和业务应答；单投票协调、首次激活与连接预热在计时外。下列结果同时展示单投票 `BenchmarkSystem_RaftConsistentGet`，测于 2026-12-11，同机同工具链、每项 300ms、3 次采样；[完整数据与源码指纹](/benchmarks/control-routing.json) 单独记录。稳定调用不执行联络发现；这些结果不代表首次发现、新 Leader 切换耗时或跨机房多数派延迟。
+`BenchmarkVirtualClusterTCPAsk` 包含命中路由后的公开 Ask、入队及执行前归属复核、本机 TCP 和业务应答；单投票协调、首次激活与连接预热在计时外。下列结果同时展示单投票 `BenchmarkSystem_RaftConsistentGet`，测于 2026-12-11，同机同工具链、每项 300ms、3 次采样；[完整数据与源码指纹](/benchmarks/control-routing.json) 单独记录。稳定调用不执行联络发现；这些结果不代表首次发现、新 Leader 切换耗时或跨机房多数派延迟。
 
 <BenchmarkResults group="control-routing" />
 

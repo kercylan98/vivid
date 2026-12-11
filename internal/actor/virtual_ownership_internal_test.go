@@ -461,6 +461,14 @@ func TestOwnedVirtual_RestartValidatesOwnership(t *testing.T) {
 				current, exists := n.ownership(t, leader, "worker", "one")
 				require.True(t, exists)
 				require.Equal(t, first, current, "原地重启保留同一归属代次")
+			} else if stage == "provider" {
+				require.Eventually(t, func() bool {
+					v := system.virtualCoordinator
+					v.mu.Lock()
+					defer v.mu.Unlock()
+					return v.entries[virtualKey{"worker", "one"}] == nil
+				}, time.Second, time.Millisecond, "执行前已失权，直接终止旧实例而不进入重启")
+				require.Empty(t, launched)
 			} else {
 				// 框架 Ping 在同一邮箱中越过重启收尾，业务不得恢复。
 				require.NoError(t, system.Ask(physical.(vivid.ActorRef), new(messages.PingMessage), time.Second).Wait())
