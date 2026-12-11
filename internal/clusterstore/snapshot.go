@@ -85,6 +85,12 @@ func Restore(data []byte) (*Store, error) {
 		if key == memberRegistrationKey && !validMemberRegistration(payload[keyBytes:keyBytes+valueBytes]) {
 			return nil, ErrInvalidSnapshot
 		}
+		if strings.HasPrefix(key, virtualSessionPrefix) {
+			session, err := decodeVirtualSession(payload[keyBytes : keyBytes+valueBytes])
+			if err != nil || key != VirtualSessionKey(session.Owner.InstanceID) {
+				return nil, ErrInvalidSnapshot
+			}
+		}
 		if _, exists := store.records[key]; exists {
 			return nil, ErrInvalidSnapshot
 		}

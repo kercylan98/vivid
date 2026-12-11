@@ -53,6 +53,8 @@ func (s *System) initializeVirtualCluster() error {
 	if err != nil {
 		return err
 	}
+	client.session.interval, client.session.failureTimeout, client.session.timeout = o.HeartbeatInterval, o.FailureTimeout, o.Timeout
+	client.observations.limit = o.CacheCapacity
 	router, err := newVirtualRouter(client, o.CacheCapacity, o.RoutingConcurrency, o.FirstCandidates)
 	if err != nil {
 		return vivid.ErrorIllegalArgument.With(err)

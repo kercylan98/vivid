@@ -61,7 +61,7 @@ func TestVirtualActivation_TCPConcurrentColdRouteAndPassivation(t *testing.T) {
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
-	placements := map[string]string{"worker": ownerClient.owner.Address}
+	placements := map[string]string{"worker": ownerClient.currentOwner().Address}
 	router, err := newVirtualRouter(client, 16, 32, placements)
 	require.NoError(t, err)
 	delete(placements, "worker") // 外部修改配置不能改变已安装的候选。
@@ -127,7 +127,7 @@ func TestVirtualActivation_ClaimIsNotReadyAndStopEndsWaiting(t *testing.T) {
 			client := remoteOwnershipClient(t, caller, n)
 			key := virtualKey{"worker", "blocked"}
 			result := make(chan error, 1)
-			go func() { _, err := client.activate(context.Background(), key, oc.owner, 0); result <- err }()
+			go func() { _, err := client.activate(context.Background(), key, oc.currentOwner(), 0); result <- err }()
 			receiveRetryResult(t, entered)
 			record, exists, err := client.lookup(context.Background(), key)
 			require.NoError(t, err)
@@ -182,7 +182,7 @@ func TestVirtualActivation_LostReadyDoesNotSendBusiness(t *testing.T) {
 		return false
 	})
 	client := remoteOwnershipClient(t, caller, n)
-	router, err := newVirtualRouter(client, 16, 16, map[string]string{"worker": oc.owner.Address})
+	router, err := newVirtualRouter(client, 16, 16, map[string]string{"worker": oc.currentOwner().Address})
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	_, err = router.route(ctx, virtualKey{"worker", "lost"}, caller.Ref(), caller.Ref())
@@ -214,24 +214,24 @@ func TestVirtualActivation_RejectsWrongIdentityAndNeverAdoptsExistingRecord(t *t
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
 	key := virtualKey{"worker", "reserved"}
-	wrong := oc.owner
+	wrong := oc.currentOwner()
 	wrong.InstanceID[0] ^= 1
 	_, err := client.activate(context.Background(), key, wrong, 0)
 	require.ErrorIs(t, err, clusterstore.ErrVirtualOwnershipConflict)
 	other := remoteOwnershipClient(t, caller, n)
 	other.control.group[0] ^= 1
-	_, err = other.activate(context.Background(), key, oc.owner, 0)
+	_, err = other.activate(context.Background(), key, oc.currentOwner(), 0)
 	require.ErrorIs(t, err, virtual.ErrInvalidActivation)
-	_, err = client.activate(context.Background(), key, oc.owner, 1)
+	_, err = client.activate(context.Background(), key, oc.currentOwner(), 1)
 	require.ErrorIs(t, err, errVirtualActivationNotReady)
 	require.Zero(t, providers.Load())
-	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, oc.owner, 0)
+	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, oc.currentOwner(), 0)
 	require.NoError(t, err)
 	reserved, _, err := n.changeOwnership(t, leader, change)
 	require.NoError(t, err)
-	_, err = client.activate(context.Background(), key, oc.owner, reserved.Generation)
+	_, err = client.activate(context.Background(), key, oc.currentOwner(), reserved.Generation)
 	require.ErrorIs(t, err, errVirtualActivationNotReady, "已有记录不授权恢复没有本地激活条目的实例")
-	_, err = client.activate(context.Background(), key, oc.owner, 0)
+	_, err = client.activate(context.Background(), key, oc.currentOwner(), 0)
 	require.ErrorIs(t, err, clusterstore.ErrVirtualOwnershipConflict, "零代次仅可 CAS 不存在的记录")
 	require.Zero(t, providers.Load())
 	require.NoError(t, oc.release(context.Background(), reserved))
@@ -253,7 +253,7 @@ func TestVirtualActivation_FailedPrelaunchReleasesBeforeNewAttempt(t *testing.T)
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
 	key := virtualKey{"worker", "failed"}
-	_, err := client.activate(context.Background(), key, oc.owner, 0)
+	_, err := client.activate(context.Background(), key, oc.currentOwner(), 0)
 	require.ErrorIs(t, err, vivid.ErrorActorSpawnFailed)
 	require.Eventually(t, func() bool {
 		v := owner.virtualCoordinator
@@ -261,7 +261,7 @@ func TestVirtualActivation_FailedPrelaunchReleasesBeforeNewAttempt(t *testing.T)
 		defer v.mu.Unlock()
 		return v.entries[key] == nil
 	}, 2*time.Second, time.Millisecond)
-	record, err := client.activate(context.Background(), key, oc.owner, 0)
+	record, err := client.activate(context.Background(), key, oc.currentOwner(), 0)
 	require.NoError(t, err)
 	require.NotZero(t, record.Generation)
 	require.EqualValues(t, 2, providers.Load())
@@ -284,7 +284,7 @@ func TestVirtualActivation_MinorityClaimIsUnknownWithoutProvider(t *testing.T) {
 	}
 	oc.control.leader.Store(leader) // 直接联系仍可达的旧 Leader，确保实际发送认领后才等待多数派。
 	n.partition(isolated...)
-	_, err := client.activate(context.Background(), virtualKey{"worker", "minority"}, oc.owner, 0)
+	_, err := client.activate(context.Background(), virtualKey{"worker", "minority"}, oc.currentOwner(), 0)
 	require.ErrorIs(t, err, errVirtualActivationUnknown)
 	require.Zero(t, providers.Load(), "联系旧 Leader 不授权创建业务实例")
 	n.partition()
@@ -352,7 +352,7 @@ func TestVirtualActivation_PrelaunchLossCannotReportReady(t *testing.T) {
 	client := remoteOwnershipClient(t, caller, n)
 	key := virtualKey{"worker", "lost-during-init"}
 	result := make(chan error, 1)
-	go func() { _, err := client.activate(context.Background(), key, oc.owner, 0); result <- err }()
+	go func() { _, err := client.activate(context.Background(), key, oc.currentOwner(), 0); result <- err }()
 	receiveRetryResult(t, entered)
 	first, exists, err := client.lookup(context.Background(), key)
 	require.NoError(t, err)

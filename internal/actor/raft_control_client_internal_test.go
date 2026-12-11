@@ -106,8 +106,9 @@ func TestRaftControl_RemoteLostWriteReplyIsNotRetried(t *testing.T) {
 	leader := n.leader(t, 1, 2, 3)
 	replies := make(chan probeRequest, 2)
 	var writes atomic.Int32
+	var enabled atomic.Bool
 	system := newRemoteControlSystem(t, n, func(request probeRequest) bool {
-		if response, ok := request.message.(*clusterstore.RaftControlResponse); ok && response.Operation == clusterstore.RaftControlExecute {
+		if response, ok := request.message.(*clusterstore.RaftControlResponse); ok && response.Operation == clusterstore.RaftControlExecute && enabled.Load() {
 			writes.Add(1)
 			replies <- request
 			return true
@@ -115,6 +116,8 @@ func TestRaftControl_RemoteLostWriteReplyIsNotRetried(t *testing.T) {
 		return false
 	})
 	client := remoteOwnershipClient(t, system, n)
+	require.NoError(t, client.session.ensure(context.Background()))
+	enabled.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	result := make(chan error, 1)

@@ -26,8 +26,9 @@ const (
 	Noop Operation = iota // 共识日志中的空操作及配置记录仍推进应用位置
 	Put
 	Delete
-	RegisterMembers // 追加稳定成员登记，不授予投票或通信资格
-	ReserveLearner  // 不可替换的待接纳身份预留，不切换运行时角色
+	RegisterMembers      // 追加稳定成员登记，不授予投票或通信资格
+	ReserveLearner       // 不可替换的待接纳身份预留，不切换运行时角色
+	UpdateVirtualSession // 所有者会话续约或永久封禁，封禁后不可恢复
 )
 
 // Command 的比较与写入属于同一次状态转换；普通写入比较目标键版本，0要求不存在。
@@ -92,6 +93,9 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 	if current.Revision != command.ExpectedRevision {
 		return result, nil
 	}
+	if command.Operation == UpdateVirtualSession && !validVirtualSessionTransition(current, exists, command.Value) {
+		return result, nil
+	}
 	if command.Operation == RegisterMembers && exists {
 		if !extendsMemberRegistration(current.Value, command.Value) {
 			result.Err = ErrMemberRegistrationConflict
@@ -138,6 +142,11 @@ func validateCommand(command Command) error {
 	case ReserveLearner:
 		reservation, err := decodeLearnerReservation(command.Value)
 		if err != nil || command.Key != learnerReservationKey(reservation.ID) || command.ExpectedRevision != reservation.RegistrationRevision {
+			return ErrInvalidCommand
+		}
+	case UpdateVirtualSession:
+		session, err := decodeVirtualSession(command.Value)
+		if err != nil || command.Key != VirtualSessionKey(session.Owner.InstanceID) || session.Fenced && command.ExpectedRevision == 0 {
 			return ErrInvalidCommand
 		}
 	default:

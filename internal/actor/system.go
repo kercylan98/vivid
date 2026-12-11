@@ -446,6 +446,11 @@ func (s *System) finishStop() {
 		s.remotingAdmission.Stop()
 	}
 	s.cancel()
+	if s.virtualCoordinator != nil && s.virtualCoordinator.gate != nil {
+		if client, ok := s.virtualCoordinator.gate.backend.(*virtualOwnershipClient); ok && client.control.system == s && client.session.started.Load() {
+			<-client.session.done
+		}
+	}
 	s.timers.Close()
 
 	s.statusLock.Lock()

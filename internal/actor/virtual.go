@@ -115,6 +115,9 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 	if v.drain != nil {
 		return vivid.ErrorVirtualActorsDraining
 	}
+	if v.gate != nil && v.ownerSessionFenced() {
+		return vivid.ErrorVirtualOwnershipConflict
+	}
 	if delivery.request != nil && delivery.request.IsCompleted() {
 		return nil
 	}

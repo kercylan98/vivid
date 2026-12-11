@@ -22,7 +22,7 @@ type virtualRoutingIdentity interface {
 }
 
 func (c *virtualOwnershipClient) routingIdentity() ([32]byte, clusterstore.VirtualOwner) {
-	return c.control.group, c.owner
+	return c.control.group, c.currentOwner()
 }
 
 func (c *virtualOwnershipClient) lookup(ctx context.Context, key virtualKey) (clusterstore.VirtualOwnership, bool, error) {

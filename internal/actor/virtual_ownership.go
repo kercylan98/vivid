@@ -17,8 +17,9 @@ type virtualOwnershipBackend interface {
 
 // virtualOwnershipClient 通过已登记成员联络共识入口，不将 Leader 线索当作归属授权。
 type virtualOwnershipClient struct {
-	control *raftControlClient
-	owner   clusterstore.VirtualOwner
+	control      *raftControlClient
+	session      *virtualSessionKeeper
+	observations virtualSessionObservations
 }
 
 func newVirtualOwnershipClient(system *System, config clusterstore.RaftConfig, routes map[uint64]vivid.ActorRef, owner clusterstore.VirtualOwner) (*virtualOwnershipClient, error) {
@@ -29,7 +30,10 @@ func newVirtualOwnershipClient(system *System, config clusterstore.RaftConfig, r
 	if err != nil {
 		return nil, err
 	}
-	return &virtualOwnershipClient{control: control, owner: owner}, nil
+	client := &virtualOwnershipClient{control: control}
+	client.session = newVirtualSessionKeeper(client, owner)
+	client.observations.limit = 4096
+	return client, nil
 }
 
 func ownershipTimeout(ctx context.Context) time.Duration {
@@ -45,7 +49,10 @@ func ownershipTimeout(ctx context.Context) time.Duration {
 }
 
 func (c *virtualOwnershipClient) claim(ctx context.Context, key virtualKey) (clusterstore.VirtualOwnership, error) {
-	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, c.owner, 0)
+	if err := c.session.ensure(ctx); err != nil {
+		return clusterstore.VirtualOwnership{}, err
+	}
+	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, c.currentOwner(), 0)
 	if err != nil {
 		return clusterstore.VirtualOwnership{}, err
 	}
@@ -57,6 +64,13 @@ func (c *virtualOwnershipClient) claim(ctx context.Context, key virtualKey) (clu
 }
 
 func (c *virtualOwnershipClient) validate(ctx context.Context, ownership clusterstore.VirtualOwnership) error {
+	session, exists, err := c.readSession(ctx, ownership.Owner)
+	if err != nil {
+		return err
+	}
+	if !exists || session.Fenced {
+		return clusterstore.ErrVirtualOwnershipConflict
+	}
 	key, err := clusterstore.VirtualOwnershipKey(ownership.Kind, ownership.Name)
 	if err != nil {
 		return err
@@ -123,6 +137,9 @@ func (v *virtualCoordinator) configureOwnership(backend virtualOwnershipBackend,
 	}
 	if timeout == 0 {
 		timeout = 5 * time.Second
+	}
+	if client, ok := backend.(*virtualOwnershipClient); ok {
+		client.session.timeout = timeout
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	v.gate = &virtualOwnershipGate{backend: backend, timeout: timeout, ctx: ctx, cancel: cancel, done: make(chan struct{}), group: group, owner: owner,

@@ -17,7 +17,7 @@ type VirtualActorOwnership struct {
 	VirtualActorActivation
 	Exists          bool
 	OwnerAddress    string
-	OwnerInstanceID [16]byte // 区分同地址的不同启动实例，不用于判断新旧
+	OwnerInstanceID [16]byte // 区分同地址的不同托管会话，不用于判断新旧
 }
 
 // VirtualActorProvider 按逻辑身份创建虚拟 Actor；首次激活、钝化后激活及重启均调用此接口。

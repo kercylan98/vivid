@@ -32,8 +32,12 @@ func TestVirtualRecovery_CrashProcess(t *testing.T) {
 		return
 	}
 	address, control := os.Getenv("VIVID_RECOVERY_ADDRESS"), os.Getenv("VIVID_RECOVERY_CONTROL")
+	options := virtualClusterTestOptions{GroupID: "managed", Members: map[uint64]string{1: control}}
+	if os.Getenv("VIVID_RECOVERY_FAST") == "1" {
+		options.HeartbeatInterval, options.FailureTimeout = 50*time.Millisecond, 600*time.Millisecond
+	}
 	s := NewSystem(vivid.WithActorSystemLogger(&loggerProbe{}), vivid.WithActorSystemRemoting(address),
-		testVirtualRoutingOption(virtualClusterTestOptions{GroupID: "managed", Members: map[uint64]string{1: control}}), recoveryProvider())
+		testVirtualRoutingOption(options), recoveryProvider())
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}

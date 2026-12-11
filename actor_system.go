@@ -68,7 +68,7 @@ type ActorSystem interface {
 
 	// VirtualRef 创建以 (kind, name) 标识的逻辑引用，首次投递时按需激活。
 	// 默认仅本地；通过 WithActorSystemClusterVirtualActors 启用后 Tell/Ask 按集群归属路由。
-	// 引用不绑定位置，不提供自动故障接管、业务状态恢复或持续唯一执行。
+	// 引用不绑定位置，失效托管会话可按需接管；业务状态恢复与外部写入隔离由业务实现。
 	VirtualRef(kind string, name string) ActorRef
 
 	// DrainVirtualActors 永久关闭本节点的虚拟激活与业务准入，按普通邮箱顺序终止已有实例并等待归属释放。

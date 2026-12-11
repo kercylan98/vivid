@@ -80,7 +80,7 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 	first, exists, err := client.lookup(context.Background(), key)
 	require.NoError(t, err)
 	require.True(t, exists)
-	require.Equal(t, ac.owner, first.Owner)
+	require.Equal(t, ac.currentOwner(), first.Owner)
 	m := waitVirtualMailbox(t, a, "one")
 	m.Pause()
 	status, err := client.deliver(context.Background(), first, sender, caller.Ref())
@@ -105,10 +105,8 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEqual(t, virtual.DeliveryAccepted, status)
 	}
-	wrong := *client
-	other := remoteOwnershipClient(t, caller, n)
-	other.control.group[0] ^= 1
-	wrong.control = other.control
+	wrong := remoteOwnershipClient(t, caller, n)
+	wrong.control.group[0] ^= 1
 	status, err = wrong.deliver(context.Background(), first, sender, caller.Ref())
 	require.NoError(t, err)
 	require.Equal(t, virtual.DeliveryInvalid, status)
@@ -134,7 +132,7 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 	next, exists, err := client.lookup(context.Background(), key)
 	require.NoError(t, err)
 	require.True(t, exists)
-	require.Equal(t, bc.owner, next.Owner)
+	require.Equal(t, bc.currentOwner(), next.Owner)
 	require.Greater(t, next.Generation, first.Generation)
 	status, err = client.deliver(context.Background(), first, sender, caller.Ref())
 	require.NoError(t, err)
@@ -145,7 +143,7 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 	receiveRetryResult(t, seen)
 	receiveRetryResult(t, replies)
 	// 活跃旧实例不能只比较本地缓存：多数派上已改派给另一个启动身份。
-	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, ac.owner, next.Generation)
+	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, ac.currentOwner(), next.Generation)
 	require.NoError(t, err)
 	transferred, _, err := n.changeOwnership(t, leader, change)
 	require.NoError(t, err)

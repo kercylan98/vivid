@@ -13,12 +13,12 @@
     "allocs/op"
   ],
   "source": {
-    "goFilesSHA256": "52df526829155558e323aa46e76ee147c64435213ab4cb1582fb11d7113c317a",
+    "goFilesSHA256": "a69c50a595aadd0e95dded676ea4f5e0a8f96792d39574dfaa9af1679624ccd2",
     "files": {
       "actor.go": "b9aeba7321b51fa623a929ec0935bac4a3ed48fffccb45ae5154057f8914673d",
       "actor_context.go": "337488b0007b05a067e6791d98a38f28604d92ca2f898c3090cce20902d73595",
       "actor_ref.go": "6276ce9ba58fd0ce70c0235c4359fd3896b3c0625205cc053b55504744b07e14",
-      "actor_system.go": "df4f368e7291d589833cf08dd10f13eb0c20c1a46672833d815047d5f2d9ccb5",
+      "actor_system.go": "77b4449ed3f59c5d5e9ed1dfd0656d507e40f5420fa1fb664aa5a60c24b4b9d4",
       "behavior.go": "0b372a9bf4cd58bb660308cf37cc389019883198b7af7c7e8d72ef7baf52ee94",
       "cluster.go": "4888703ad2bbad83c372c1aa515cb3fe6932b1e5c173f11ecacf2ddc878e6464",
       "cluster_ready.go": "e4081eccb58f1797a223f92d3b9fa819241e125670410825bc847e09950220b4",
@@ -65,7 +65,7 @@
       "internal/actor/raft_bootstrap_internal_test.go": "e1f46d6451de2e2a64557e637b1f3a6d9be254c9a0002f88e9cf0d781836233d",
       "internal/actor/raft_bootstrap_successor_internal_test.go": "5edc8ec87ec6a351cfb6793bd01e09a1b4bd5ec472c09386a42dc0ce263006d8",
       "internal/actor/raft_control_client.go": "af24580e081deb668ae19801f8648a338e2a9a1ace41121934e0129609e5d1ea",
-      "internal/actor/raft_control_client_internal_test.go": "f8c888d37c98f70e62e28e4b3fca593ae48eac9233c23d9edcea25654e31f9af",
+      "internal/actor/raft_control_client_internal_test.go": "7bc323a017f4eabd123ecb85d79431898d605ad592d95e402b8fcf89fb3e7335",
       "internal/actor/raft_control_discovery_internal_test.go": "911c2ac315463526d020aa2a2c54f0c3b69915cd2f0e71ed79e6435dcf07da91",
       "internal/actor/raft_member_registration_internal_test.go": "4869556cf1e0e2b3f686cc41e892b23cf4dab7b46d6beee1d3e9ec742238d8f4",
       "internal/actor/ref.go": "050b0ae53b72c907462f98ae1ffe25344c635139908055aacbccbf2ab1a16e3b",
@@ -84,7 +84,7 @@
       "internal/actor/scheduler_task_internal_test.go": "5b0dd5a0777eb57d6441fcb8234549ba13c4302b252337c0f0573952ff4c607c",
       "internal/actor/scheduler_test.go": "ac8e224ecafc8121a32296e81f738a2b73ffffb5c27c62a0b162b68bbc54751a",
       "internal/actor/supervision_context.go": "60fdd2822b38b14341226def81f7a8e3d5ce516151a4b0a8dffd0995a0123a94",
-      "internal/actor/system.go": "e659a2a8c2c671a1be545f1143d928e51e39b7e59a028923eaa26a05b94b2ea7",
+      "internal/actor/system.go": "778bb911e04f6292caa415e6b9ca8e15c14ee9c07db8b67b14921950142c9862",
       "internal/actor/system_chains.go": "881068ce98d4c96969885aacf125556928d22c0ab3a0bd00efa6605b48878632",
       "internal/actor/system_children_internal_test.go": "559e7bf2d65ecd8e6d51909a077687f47514a34d931607591a7972558d694c61",
       "internal/actor/system_cluster.go": "4326a096f6ca4c1adab0ec1c61c0c02d0af5110e0fd30c5aeccd0cfd9f2a9948",
@@ -142,23 +142,25 @@
       "internal/actor/system_virtual_ownership_internal_test.go": "206ba6f0d8d5f64600a9d9735bc4d1c22a125656182a252bba5cd2d7f057a671",
       "internal/actor/tell_internal_test.go": "15fad7f8327fea87c0b01bed28ad802c2d4bb3fd2e76f01e215620ddbea41ccd",
       "internal/actor/tell_message_test.go": "2cf202d032aab3fea6426be4fd929fa8a8bf5d86be9dc4d6eb2c10feeb39ddfd",
-      "internal/actor/virtual.go": "055eb0a1121bdd189d7d7bd401bd20f686dfca007ac988d3fb98d93c9ffd11e5",
-      "internal/actor/virtual_activation.go": "4c59561ac3aca3ee35e9792f825b390e013d3da0c40a726a163898484032d7ef",
+      "internal/actor/virtual.go": "af778950b303020858c7cbf1a5a7af5ebe76b57d2965b56647282b71adc4a497",
+      "internal/actor/virtual_activation.go": "32612919919b3328a30c8ea04c1a6002402516ace791a2d2a7f3d45d76c1d18a",
       "internal/actor/virtual_activation_context_internal_test.go": "ed8d721882a002137edd684b38ca0232ed1b8388a965181f211678790a995538",
-      "internal/actor/virtual_activation_internal_test.go": "7b5c3f1dc74e4e14f6fca3e16b412e84dcec77ca99bbe17e0dde24a6cb0401d7",
+      "internal/actor/virtual_activation_internal_test.go": "d85ca97ad7ac18ec18de8906473320166236b69d139882c27ac02a435ff28eec",
       "internal/actor/virtual_benchmark_test.go": "10b9cbe92ccf06f84a83f4c203a79bffdfac8578e85a35df4db0c02120b8c8d8",
-      "internal/actor/virtual_cluster.go": "77f23971a06653b6a251d8ca7567113719df09db11ae187959db2cbde514434d",
+      "internal/actor/virtual_cluster.go": "e6d9cbaad5fbdbefe9e5817f737c0c7a8a7c23bcf987b01947efedbd80edf9c6",
       "internal/actor/virtual_cluster_benchmark_test.go": "62cdc4c35953e04191456dc3af7c6dfa4e91f393f7a57f1b61d0d4e93ab4e21e",
-      "internal/actor/virtual_cluster_internal_test.go": "2a922d8545acdd7a967d0489961d9914384696b236c5487542a6466bc9c348ec",
-      "internal/actor/virtual_discovery.go": "e4233a755894e5718c1015d6dd037f0d5163a6f2cdd7cfa5dec567a839620a97",
-      "internal/actor/virtual_discovery_internal_test.go": "ea9726916c57db2d661cc5a4a3260040a1debfe7c2a5d22a7ed26888196693e8",
+      "internal/actor/virtual_cluster_internal_test.go": "a9c5a8ae1cc0bb3caaae0adcbf1473b9097c4931646b4442fb865d78c09eb1af",
+      "internal/actor/virtual_discovery.go": "7e56c9c4ff98f5986a3cae7902eaf7c9bcbae1e7b2a7fa88d494c7dba21008c0",
+      "internal/actor/virtual_discovery_internal_test.go": "475a96d1c9b93e55a5d9827370bf03b3eeddb08535e2d042617fc8431f1f4584",
       "internal/actor/virtual_drain.go": "84e696bf3d3e8e471923ac3c21040537b124ab4714cb7af5108320cc1868a366",
       "internal/actor/virtual_drain_benchmark_test.go": "f0d8ab7c7fe6ff2957d2ab30066a07627d0342bbf18c4e83fea5bad9b88f95fe",
-      "internal/actor/virtual_drain_internal_test.go": "df46604808c57897d84e5c642e076df736631d77c7c340c4a2750c9c4997ce9a",
+      "internal/actor/virtual_drain_internal_test.go": "560d3e369eec2891e19e7a11f8946cf2fd4885ddd01ca1b8318d57b1c4e15cb1",
       "internal/actor/virtual_execution.go": "e818d609994e0786f53c67e5fd46ca97b6c66b40520c0bc38107ca632afc625a",
       "internal/actor/virtual_execution_internal_test.go": "06a45669b88055d8934775ed084ce73ae42c83ad6bbfe2ec7fa8da72651d03df",
+      "internal/actor/virtual_failover.go": "610d5503c3cceac92c25cf549595ccdf2d80da21df55de5c2eecf6161e2ead78",
+      "internal/actor/virtual_failover_internal_test.go": "f725fa45b58191614b5954131cd39770b700cf3f7c868628d5b82e2ae6648780",
       "internal/actor/virtual_internal_test.go": "b80488a9ba4642055f0a4917be979f8728ae03ea0eb6ad80beef286a7958b7cc",
-      "internal/actor/virtual_ownership.go": "6da755550c7a8bb7016bd2757704a8bae49e74593c07de72b6a7e96376d3dc13",
+      "internal/actor/virtual_ownership.go": "d2df9a8b78b7d4ca8224adcc8d6c45b5576fc0f519ee014ec42b4333cdb45bef",
       "internal/actor/virtual_ownership_benchmark_test.go": "8518262ddf3faecacd3a3a94ffd6cb6caf94cf21eedd27bd6cc369971a0bb658",
       "internal/actor/virtual_ownership_internal_test.go": "8ec55011382925f275bf30ffb792c861eb6d33d89e83eb342844fc67da4957b6",
       "internal/actor/virtual_placement.go": "d083a94325bc287dc0a431beee1de72d71d1cdf600387311297665eed1b50f42",
@@ -166,12 +168,14 @@
       "internal/actor/virtual_placement_internal_test.go": "38978380dd846948839598974b254ab18fbdbbb1d5656edea323986443d66afb",
       "internal/actor/virtual_recovery.go": "0a9a2ec9479e38aa2b21a9c3dd33f2ffb627d94f8094781b63ddc1daacd7c357",
       "internal/actor/virtual_recovery_benchmark_test.go": "b0a75420282b96607e06c96c27f1871970ec28b591a7f33fe16d9cfeab63fc14",
-      "internal/actor/virtual_recovery_internal_test.go": "f3591de6c9dabe6a3e97840188b176ba90755e707dc89ced667b983531e4c6a6",
-      "internal/actor/virtual_router.go": "1d14636311e6d1c6e435b68ef106c616af6f36b250bbd45bbe9272c7ab0e536f",
+      "internal/actor/virtual_recovery_internal_test.go": "1e3f44cbe7b1a096974f7d6400f2c91477e23b23e6a44c32f264158c5900a0a7",
+      "internal/actor/virtual_router.go": "994eba0d4cfbc4244a3857c67718e0f031a56a9d36c8c464149935fc01a7bf39",
       "internal/actor/virtual_router_internal_test.go": "fb93cbbab0bbc82cadc0b9dc6f6f622e282a093bd2a1c263f306793a18e6217c",
-      "internal/actor/virtual_routing.go": "b42d39737d521aae5c68310fa411c2a0c360ce53d5dd1b7580f1a391df7d9895",
+      "internal/actor/virtual_routing.go": "94f9a166397eb6dc09e5d6c4be7c252c3b11bbdc5b6c02422a719d85aca7c47e",
       "internal/actor/virtual_routing_benchmark_test.go": "e3c02e241c748d84007220a326be29ec99de704060af2baf3a013ecee5a83149",
-      "internal/actor/virtual_routing_internal_test.go": "5d2990b6ab76ffef4d2859e3f3e069d6c9f739f57ade9b79f375e7c7f1ec9b3b",
+      "internal/actor/virtual_routing_internal_test.go": "fb837cf8e5db8d25e686e7ae9e3a2a31e515a67775f1b56d6d18320da30a4404",
+      "internal/actor/virtual_session.go": "c61306a0a72adc6b11e9c8dd604a382ef02dd8ad162a918445108a7b297bbfbb",
+      "internal/actor/virtual_session_benchmark_test.go": "504af00ac913ce8f465f7d5dae10f9348addabc4368734dd2e38f2b92a8a862f",
       "internal/bridge/tell_with_sender.go": "a3fe61f290cc3fef4a6a9d39373f8c8fdc8889e4524e99a2029aadf7576af00c",
       "internal/chain/chain.go": "bf9fbe8f18e46e8c899c284e9498c515e535b01e9b7c727550d07aba01bf4af2",
       "internal/chain/chain_void.go": "f07a466a1d2a9440cd2b832c8621c53e17babd0dd62f081df553047ec2ef2222",
@@ -196,7 +200,7 @@
       "internal/clusterstore/learner_confirmation_test.go": "183c382a2dc9622cfa72960c130f1585958ce22053cd5d0631d98c7aed41c271",
       "internal/clusterstore/learner_preparation.go": "fe3f211bb9adda637232e90fd3ceb34e4ad665cc3e557b52dfb495c7267d18e9",
       "internal/clusterstore/learner_preparation_test.go": "70be8e5e5ba93cb49560e5d2d4dccbfc66da347f67c314187271aa4baeeae155",
-      "internal/clusterstore/learner_reservation.go": "0a5de82564c45c5ea4930e49ea8658e23a05a59d6db85e53b077bbb2f4f09a2f",
+      "internal/clusterstore/learner_reservation.go": "bc7a77750ab90f63da68c044b9e591d77c96112a4e97c7ae22f9d919a916ec7f",
       "internal/clusterstore/learner_reservation_test.go": "bef3b81eb988456a05c01d901c28837403ca69fc3b9f9a326b25ab661ce66401",
       "internal/clusterstore/member_registration.go": "b6770b65c8fd45634aa9ad0f1524b5c6e1e7e26c208993a8f13bd7740ed044e3",
       "internal/clusterstore/member_registration_test.go": "d61017f7b515e6774840e19c33b48b22a2ae7e4a904159c59866896a9a953c6a",
@@ -318,13 +322,15 @@
       "internal/clusterstore/raft_term_benchmark_test.go": "affcb95ff43423d3377179d248da793db0884bbfa7a7099707bb94cd311c0494",
       "internal/clusterstore/raft_term_operation_test.go": "8029924e4004e1579c29b4eb191981fef8b952a4a513d827c97a9f79adb30aec",
       "internal/clusterstore/raft_term_test.go": "7b0cc8daa52465aef62a0554118e09edecb09b35cfca27ad3cb77bd3555da804",
-      "internal/clusterstore/snapshot.go": "b2cd297ca186e838cc10251df2710db7153c24ae4d41c082399f86584db086b0",
+      "internal/clusterstore/snapshot.go": "d3f79646527a6ca2af671019dcd7cc1c2d67d6fcfda84200b9e658584ba1508b",
       "internal/clusterstore/snapshot_test.go": "e547dc4b1539fa0726855cf708ccfa3af8591138c097efad98fc393d2b7838a8",
-      "internal/clusterstore/store.go": "8c1f6cb27da38b9e095c727478912517ae17ebe2095f5cc38f7fbfe16d5b006e",
+      "internal/clusterstore/store.go": "d56282013037be8cbaca57a2ea451c226f2a1d8d54f758edaeebae21ccd0f310",
       "internal/clusterstore/store_test.go": "d48cfd244d30f8ace0e79c9eb63bc3e19d1f9d9bfddc7642673afecf5a15a0f4",
-      "internal/clusterstore/virtual_ownership.go": "e526c1689955da5129e1b096eb2a526f6466c2b362f2e55d12f1f6b2b0f68a14",
+      "internal/clusterstore/virtual_ownership.go": "471650132ed9f93246d7c555b2ea632d08af08611ca4fb7898ce8e74e32e49b7",
       "internal/clusterstore/virtual_ownership_benchmark_test.go": "28027145672db645a4472e824979b92534230042607c3ab12f8212c6f94be2c5",
       "internal/clusterstore/virtual_ownership_test.go": "c8eb4ed839dd2b41093291808ba5f33059cd6594085c370b284826e1ee3b2228",
+      "internal/clusterstore/virtual_session.go": "044dd6da5be93b35dc437478cfb321b0a2c12ab49e79bce88c083460d9c75501",
+      "internal/clusterstore/virtual_session_test.go": "0462958afbb2e64103ee117d84c184fb73df2d3ad268ddb0cdd7567cc000779d",
       "internal/future/future.go": "0e2958148ccb3de4eb851e707818337abe30e0d3c1f3a1d21fa2239167711dac",
       "internal/future/future_test.go": "3d3a90c0addf3fc425a52b95b1d87ccde84763dbabc7f81f76a44d547e14bf9d",
       "internal/gossip/actor.go": "0ce91332b5e0ee35c53748af62e6bacbfb245da5d554c4bd4c4f7e12b9d68839",
@@ -524,16 +530,19 @@
       "scheduler_test.go": "680530bfccf09b1e957ba09761fcd0cd019fb4d21a28478388c269e91dffee67",
       "supervision_strategy.go": "80c6e1d1b40cdd52e0aeb99398de41b5ac4afae2a2c5fc94672f82e54e2d8666",
       "version.go": "715353f3cef8d6465df4980f09c9439e3600225ebb7f34dc147ff6d362b665cc",
-      "virtual.go": "0945bd25b4d25c8ee53e16ea5a942095b64c684710cd464e8be21377ccfef475",
-      "virtual_cluster.go": "3a54c773134c00f2548910b15f8fd370ff833773a7f86853e76d67742c841bd1",
-      "virtual_cluster_test.go": "7b4cfd4463f2a6453b6fee9f073563a468085c149baca2af3b1bd0fbeabf83ac",
+      "virtual.go": "0554c68f1ba0614dd177c42b54adaf31ca96530b2f46b9e9c53c0654a7cbb559",
+      "virtual_cluster.go": "4233084927c623dd0ccfd238ee28b5c1a245a4778ba488c63b532d5d58b3a21d",
+      "virtual_cluster_test.go": "03fa18e7bd959e31701b9d326ebda13499111bcd22f12cad0d26a8f0ae8c009d",
       "vivid.go": "dbb8609ba2c77553164abeee70c58925b71ca59ae1402ea554ab91102ea857c8"
     },
-    "algorithm": "SHA256 of sorted path + NUL + LF-normalized Go file SHA256 + LF; excludes experimental"
+    "algorithm": "SHA256 of sorted path + NUL + LF-normalized Go file SHA256 + LF; excludes experimental",
+    "testBinarySHA256": "5087b3e2671701762767d4bee220c2f122c862f593c6d328ba7e14860119b483"
   },
   "commands": [
     "go test ./internal/actor '-run=^$' '-bench=^(BenchmarkVirtualClusterTCPAsk|BenchmarkSystem_RaftConsistentGet|BenchmarkContext_Tell|BenchmarkVirtualTell|BenchmarkVirtualAsk)$' -benchmem '-benchtime=300ms' '-count=3'",
-    "go test ./internal/actor '-run=^$' '-bench=^(BenchmarkVirtualPlacementTCP|BenchmarkSystem_RaftExecute)$' -benchmem '-benchtime=300x' '-count=3'"
+    "go test ./internal/actor '-run=^$' '-bench=^(BenchmarkVirtualPlacementTCP|BenchmarkSystem_RaftExecute)$' -benchmem '-benchtime=300x' '-count=3'",
+    "go test ./internal/actor '-run=^$' '-bench=^BenchmarkVirtualSessionRenewTCP$' -benchmem '-benchtime=300ms' '-count=3'",
+    "go test ./internal/actor '-run=^$' '-bench=^BenchmarkSystem_RaftLocalGet$' -benchmem '-benchtime=300ms' '-count=3'"
   ],
   "execution": "Three independent samples per case using a precompiled test binary with equivalent -test.* flags; no concurrent builds, tests or profiling. Full current invocations preserve all measured results. These local measurements include runtime scheduling and background allocations; do not infer tail latency or deployment capacity.",
   "groups": {
@@ -548,18 +557,18 @@
           "benchtime": "300ms",
           "samples": [
             [
-              9978.0,
-              1750,
+              9708.0,
+              1741,
               26
             ],
             [
-              9794.0,
-              1743,
+              9752.0,
+              1757,
               26
             ],
             [
-              9834.0,
-              1768,
+              9853.0,
+              1744,
               26
             ]
           ]
@@ -570,19 +579,19 @@
           "benchtime": "300ms",
           "samples": [
             [
-              240487.0,
-              24772,
-              361
+              276158.0,
+              33153,
+              481
             ],
             [
-              213843.0,
-              24624,
-              359
+              284077.0,
+              33150,
+              481
             ],
             [
-              208593.0,
-              24581,
-              359
+              275793.0,
+              33143,
+              481
             ]
           ]
         }
@@ -599,18 +608,18 @@
           "benchtime": "300x",
           "samples": [
             [
-              2538559.0,
-              4074,
+              2577208.0,
+              4049,
               54
             ],
             [
-              2489314.0,
-              4050,
+              2418297.0,
+              4069,
               54
             ],
             [
-              2955121.0,
-              4072,
+              2633534.0,
+              4052,
               54
             ]
           ]
@@ -621,19 +630,19 @@
           "benchtime": "300x",
           "samples": [
             [
-              5118667.0,
-              256955,
-              3447
+              6701852.0,
+              379756,
+              5115
             ],
             [
-              5279851.0,
-              258884,
-              3478
+              6524829.0,
+              376358,
+              5070
             ],
             [
-              6183576.0,
-              270696,
-              3646
+              6418087.0,
+              375210,
+              5052
             ]
           ]
         },
@@ -643,19 +652,179 @@
           "benchtime": "300x",
           "samples": [
             [
-              5310677.0,
-              252907,
-              3386
+              6356447.0,
+              367024,
+              4939
             ],
             [
-              4904572.0,
-              246860,
-              3308
+              6305441.0,
+              366348,
+              4930
             ],
             [
-              4835298.0,
-              245998,
-              3295
+              6594795.0,
+              371027,
+              4991
+            ]
+          ]
+        }
+      ]
+    },
+    "owner-session": {
+      "title": "托管节点会话续约",
+      "unit": "ms/op",
+      "scale": 1000000,
+      "cases": [
+        {
+          "label": "单投票 TCP 会话续约",
+          "benchmark": "BenchmarkVirtualSessionRenewTCP",
+          "benchtime": "300ms",
+          "samples": [
+            [
+              2767277.0,
+              31935,
+              430
+            ],
+            [
+              2708395.0,
+              31528,
+              427
+            ],
+            [
+              2634693.0,
+              31117,
+              422
+            ]
+          ]
+        }
+      ]
+    },
+    "tell": {
+      "title": "Tell 投递",
+      "unit": "ns/op",
+      "scale": 1,
+      "cases": [
+        {
+          "label": "异步投递",
+          "benchmark": "BenchmarkContext_Tell",
+          "benchtime": "300ms",
+          "samples": [
+            [
+              36.66,
+              32,
+              0
+            ],
+            [
+              38.5,
+              32,
+              0
+            ],
+            [
+              39.34,
+              32,
+              0
+            ]
+          ]
+        }
+      ]
+    },
+    "local-virtual": {
+      "title": "本地虚拟 Actor 调用",
+      "unit": "us/op",
+      "scale": 1000,
+      "cases": [
+        {
+          "label": "本地虚拟 Tell 投递",
+          "benchmark": "BenchmarkVirtualTell",
+          "benchtime": "300ms",
+          "samples": [
+            [
+              191.8,
+              93,
+              1
+            ],
+            [
+              193.4,
+              112,
+              1
+            ],
+            [
+              179.6,
+              129,
+              1
+            ]
+          ]
+        },
+        {
+          "label": "本地虚拟 Ask 往返",
+          "benchmark": "BenchmarkVirtualAsk",
+          "benchtime": "300ms",
+          "samples": [
+            [
+              8148.0,
+              1247,
+              20
+            ],
+            [
+              7851.0,
+              1244,
+              20
+            ],
+            [
+              8010.0,
+              1257,
+              20
+            ]
+          ]
+        }
+      ]
+    },
+    "reads": {
+      "title": "Actor 读取",
+      "unit": "µs/op",
+      "scale": 1000,
+      "cases": [
+        {
+          "label": "本地读取",
+          "benchmark": "BenchmarkSystem_RaftLocalGet",
+          "benchtime": "300ms",
+          "samples": [
+            [
+              9612.0,
+              1407,
+              22
+            ],
+            [
+              9057.0,
+              1420,
+              22
+            ],
+            [
+              8899.0,
+              1410,
+              22
+            ]
+          ]
+        },
+        {
+          "label": "一致性读取",
+          "benchmark": "BenchmarkSystem_RaftConsistentGet",
+          "benchtime": "300ms",
+          "samples": [
+            [
+              9708.0,
+              1741,
+              26
+            ],
+            [
+              9752.0,
+              1757,
+              26
+            ],
+            [
+              9853.0,
+              1744,
+              26
             ]
           ]
         }
@@ -663,6 +832,6 @@
     }
   },
   "rawLogs": {
-    "current": "goos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftConsistentGet-12    \t   35012\t      9978 ns/op\t    1750 B/op\t      26 allocs/op\nBenchmarkVirtualTell-12                 \t 1754007\t       201.3 ns/op\t     139 B/op\t       1 allocs/op\nBenchmarkVirtualAsk-12                  \t   44690\t      7820 ns/op\t    1236 B/op\t      20 allocs/op\nBenchmarkVirtualClusterTCPAsk-12        \t    1398\t    240487 ns/op\t   24772 B/op\t     361 allocs/op\nBenchmarkContext_Tell-12                \t 8296058\t        36.68 ns/op\t      33 B/op\t       0 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftConsistentGet-12    \t   36009\t      9794 ns/op\t    1743 B/op\t      26 allocs/op\nBenchmarkVirtualTell-12                 \t 1842824\t       194.1 ns/op\t     113 B/op\t       1 allocs/op\nBenchmarkVirtualAsk-12                  \t   44323\t      7977 ns/op\t    1249 B/op\t      20 allocs/op\nBenchmarkVirtualClusterTCPAsk-12        \t    1660\t    213843 ns/op\t   24624 B/op\t     359 allocs/op\nBenchmarkContext_Tell-12                \t10647075\t        38.59 ns/op\t      32 B/op\t       0 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftConsistentGet-12    \t   35612\t      9834 ns/op\t    1768 B/op\t      26 allocs/op\nBenchmarkVirtualTell-12                 \t 1779778\t       190.6 ns/op\t     115 B/op\t       1 allocs/op\nBenchmarkVirtualAsk-12                  \t   43906\t      8007 ns/op\t    1251 B/op\t      20 allocs/op\nBenchmarkVirtualClusterTCPAsk-12        \t    1732\t    208593 ns/op\t   24581 B/op\t     359 allocs/op\nBenchmarkContext_Tell-12                \t10398883\t        40.78 ns/op\t      32 B/op\t       0 allocs/op\nPASS\n\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   2538559 ns/op\t    4074 B/op\t      54 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   5118667 ns/op\t  256955 B/op\t    3447 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   5310677 ns/op\t  252907 B/op\t    3386 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   2489314 ns/op\t    4050 B/op\t      54 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   5279851 ns/op\t  258884 B/op\t    3478 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   4904572 ns/op\t  246860 B/op\t    3308 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   2955121 ns/op\t    4072 B/op\t      54 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   6183576 ns/op\t  270696 B/op\t    3646 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   4835298 ns/op\t  245998 B/op\t    3295 allocs/op\nPASS\n"
+    "current": "goos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftConsistentGet-12    \t   36408\t      9708 ns/op\t    1741 B/op\t      26 allocs/op\nBenchmarkVirtualTell-12                 \t 1825074\t       191.8 ns/op\t      93 B/op\t       1 allocs/op\nBenchmarkVirtualAsk-12                  \t   45210\t      8148 ns/op\t    1247 B/op\t      20 allocs/op\nBenchmarkVirtualClusterTCPAsk-12        \t    1309\t    276158 ns/op\t   33153 B/op\t     481 allocs/op\nBenchmarkContext_Tell-12                \t10026094\t        36.66 ns/op\t      32 B/op\t       0 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftConsistentGet-12    \t   36327\t      9752 ns/op\t    1757 B/op\t      26 allocs/op\nBenchmarkVirtualTell-12                 \t 1885224\t       193.4 ns/op\t     112 B/op\t       1 allocs/op\nBenchmarkVirtualAsk-12                  \t   45218\t      7851 ns/op\t    1244 B/op\t      20 allocs/op\nBenchmarkVirtualClusterTCPAsk-12        \t    1344\t    284077 ns/op\t   33150 B/op\t     481 allocs/op\nBenchmarkContext_Tell-12                \t10767127\t        38.50 ns/op\t      32 B/op\t       0 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftConsistentGet-12    \t   36000\t      9853 ns/op\t    1744 B/op\t      26 allocs/op\nBenchmarkVirtualTell-12                 \t 1758528\t       179.6 ns/op\t     129 B/op\t       1 allocs/op\nBenchmarkVirtualAsk-12                  \t   45313\t      8010 ns/op\t    1257 B/op\t      20 allocs/op\nBenchmarkVirtualClusterTCPAsk-12        \t    1315\t    275793 ns/op\t   33143 B/op\t     481 allocs/op\nBenchmarkContext_Tell-12                \t 9094399\t        39.34 ns/op\t      32 B/op\t       0 allocs/op\nPASS\n\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   2577208 ns/op\t    4049 B/op\t      54 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   6701852 ns/op\t  379756 B/op\t    5115 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   6356447 ns/op\t  367024 B/op\t    4939 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   2418297 ns/op\t    4069 B/op\t      54 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   6524829 ns/op\t  376358 B/op\t    5070 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   6305441 ns/op\t  366348 B/op\t    4930 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftExecute-12     \t     300\t   2633534 ns/op\t    4052 B/op\t      54 allocs/op\nBenchmarkVirtualPlacementTCP/automatic-12         \t     300\t   6418087 ns/op\t  375210 B/op\t    5052 allocs/op\nBenchmarkVirtualPlacementTCP/explicit-12          \t     300\t   6594795 ns/op\t  371027 B/op\t    4991 allocs/op\nPASS\n\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftLocalGet-12    \t   39478\t      9612 ns/op\t    1407 B/op\t      22 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftLocalGet-12    \t   38674\t      9057 ns/op\t    1420 B/op\t      22 allocs/op\nPASS\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkSystem_RaftLocalGet-12    \t   40615\t      8899 ns/op\t    1410 B/op\t      22 allocs/op\nPASS\n\ngoos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkVirtualSessionRenewTCP-12    \t     133\t   2767277 ns/op\t   31935 B/op\t     430 allocs/op\nBenchmarkVirtualSessionRenewTCP-12    \t     129\t   2708395 ns/op\t   31528 B/op\t     427 allocs/op\nBenchmarkVirtualSessionRenewTCP-12    \t     138\t   2634693 ns/op\t   31117 B/op\t     422 allocs/op\nPASS\n"
   }
 }

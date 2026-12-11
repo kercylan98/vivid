@@ -15,6 +15,8 @@ type VirtualActorRoutingOptions struct {
 	CacheCapacity      int               // 系统级位置缓存上限；0 使用 4096
 	RoutingConcurrency int               // 在途逻辑投递上限；0 使用 16，满额立即拒绝
 	Timeout            time.Duration     // 一次解析、激活和准入的总预算；0 使用 5s
+	HeartbeatInterval  time.Duration     // 托管节点会话续约周期；0 使用 1s
+	FailureTimeout     time.Duration     // 观察同一续约版本的接管等待窗口；0 使用 10s
 }
 
 func cloneVirtualRoutingOptions(options *VirtualActorRoutingOptions) *VirtualActorRoutingOptions {
@@ -32,6 +34,12 @@ func cloneVirtualRoutingOptions(options *VirtualActorRoutingOptions) *VirtualAct
 	if copy.Timeout == 0 {
 		copy.Timeout = 5 * time.Second
 	}
+	if copy.HeartbeatInterval == 0 {
+		copy.HeartbeatInterval = time.Second
+	}
+	if copy.FailureTimeout == 0 {
+		copy.FailureTimeout = 10 * time.Second
+	}
 	return &copy
 }
 
@@ -43,6 +51,9 @@ func (o *VirtualActorRoutingOptions) Validate() error {
 	n := cloneVirtualRoutingOptions(o)
 	if n.CacheCapacity <= 0 || n.RoutingConcurrency <= 0 || n.Timeout <= 0 {
 		return ErrorIllegalArgument.WithMessage("virtual routing requires positive capacity, concurrency and timeout")
+	}
+	if n.HeartbeatInterval <= 0 || n.FailureTimeout <= 0 || n.HeartbeatInterval > n.FailureTimeout/3 {
+		return ErrorIllegalArgument.WithMessage("virtual owner failure timeout requires at least three heartbeat intervals")
 	}
 	for kind, address := range n.FirstCandidates {
 		if kind == "" || len(kind) > 1024 || !utf8.ValidString(kind) {
@@ -56,7 +67,7 @@ func (o *VirtualActorRoutingOptions) Validate() error {
 }
 
 // WithActorSystemClusterVirtualActors 启用集群虚拟 Actor；复制配置，Tell/Ask 按归属路由。
-// 发送节点不必注册 Provider；无归属且未指定首次入口时自动发现，不接管已有归属。
+// 发送节点不必注册 Provider；首次或失效会话回收后的激活按相同候选规则发现。
 func WithActorSystemClusterVirtualActors(options VirtualActorRoutingOptions) ActorSystemClusterOption {
 	snapshot := cloneVirtualRoutingOptions(&options)
 	return func(o *ActorSystemClusterOptions) { o.VirtualActors = cloneVirtualRoutingOptions(snapshot) }

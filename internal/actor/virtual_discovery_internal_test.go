@@ -62,7 +62,7 @@ func TestVirtualDiscovery_TCPSameAddressRestartAndOrphanRecord(t *testing.T) {
 		return false
 	})
 	client := remoteOwnershipClient(t, caller, n)
-	placements := map[string]string{"worker": old.owner.Address}
+	placements := map[string]string{"worker": old.currentOwner().Address}
 	router, err := newVirtualRouter(client, 8, 4, placements)
 	require.NoError(t, err)
 	delete(placements, "worker")
@@ -81,15 +81,15 @@ func TestVirtualDiscovery_TCPSameAddressRestartAndOrphanRecord(t *testing.T) {
 		receiveRetryResult(t, seen)
 	}
 	require.EqualValues(t, 1, discoveries.Load(), "稳定缓存命中不重新发现启动身份")
-	change, err := clusterstore.ClaimVirtualOwnership("worker", "orphan", old.owner, 0)
+	change, err := clusterstore.ClaimVirtualOwnership("worker", "orphan", old.currentOwner(), 0)
 	require.NoError(t, err)
 	orphan, _, err := n.changeOwnership(t, leader, change)
 	require.NoError(t, err)
 	require.NoError(t, previous.Stop(3*time.Second))
 	var providers atomic.Int32
 	_, next := restartDiscoveryOwner(t, n, previous, seen, &providers)
-	require.NotEqual(t, old.owner.InstanceID, next.owner.InstanceID)
-	waitDiscoveredOwner(t, client, next.owner)
+	require.NotEqual(t, old.currentOwner().InstanceID, next.currentOwner().InstanceID)
+	waitDiscoveredOwner(t, client, next.currentOwner())
 	before := discoveries.Load()
 	status, err = router.route(context.Background(), key, caller.Ref(), caller.Ref())
 	require.NoError(t, err)
@@ -98,7 +98,7 @@ func TestVirtualDiscovery_TCPSameAddressRestartAndOrphanRecord(t *testing.T) {
 	current, exists, err := client.lookup(context.Background(), key)
 	require.NoError(t, err)
 	require.True(t, exists)
-	require.Equal(t, next.owner, current.Owner)
+	require.Equal(t, next.currentOwner(), current.Owner)
 	require.Greater(t, current.Generation, first.Generation)
 	require.EqualValues(t, before+1, discoveries.Load(), "旧缓存明确拒绝后才查询缺失记录的候选")
 	before = discoveries.Load()
@@ -129,17 +129,17 @@ func TestVirtualDiscovery_LateOldIdentityCannotActivateOrReplaceCache(t *testing
 		return false
 	})
 	client := remoteOwnershipClient(t, caller, n)
-	router, err := newVirtualRouter(client, 8, 4, map[string]string{"worker": old.owner.Address})
+	router, err := newVirtualRouter(client, 8, 4, map[string]string{"worker": old.currentOwner().Address})
 	require.NoError(t, err)
 	key := virtualKey{"worker", "late"}
 	late := make(chan error, 1)
 	go func() { _, err := router.route(context.Background(), key, caller.Ref(), caller.Ref()); late <- err }()
 	response := receiveRetryResult(t, held)
-	require.Equal(t, old.owner.InstanceID, response.message.(*virtual.DiscoveryResult).Owner)
+	require.Equal(t, old.currentOwner().InstanceID, response.message.(*virtual.DiscoveryResult).Owner)
 	require.NoError(t, previous.Stop(3*time.Second))
 	var providers atomic.Int32
 	_, next := restartDiscoveryOwner(t, n, previous, seen, &providers)
-	waitDiscoveredOwner(t, client, next.owner)
+	waitDiscoveredOwner(t, client, next.currentOwner())
 	status, err := router.route(context.Background(), key, caller.Ref(), caller.Ref())
 	require.NoError(t, err)
 	require.Equal(t, virtual.DeliveryAccepted, status)
@@ -147,7 +147,7 @@ func TestVirtualDiscovery_LateOldIdentityCannotActivateOrReplaceCache(t *testing
 	require.NoError(t, caller.remotingEnvelopHandler.(*controlEnvelopHandler).NetworkEnvelopHandler.HandleRemotingEnvelop(response.system, response.sender, response.receiver, response.message))
 	require.ErrorIs(t, receiveRetryResult(t, late), clusterstore.ErrVirtualOwnershipConflict)
 	cached, count := routerCache(router, key)
-	require.Equal(t, next.owner, cached.Owner)
+	require.Equal(t, next.currentOwner(), cached.Owner)
 	require.Equal(t, 1, count)
 	require.EqualValues(t, 1, providers.Load(), "迟到旧身份不能启动第二个实例或删除新的缓存观察")
 	select {
@@ -169,18 +169,18 @@ func TestVirtualDiscovery_DoesNotAuthorizeCreation(t *testing.T) {
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
-	current, err := client.discover(context.Background(), oc.owner.Address, "worker")
+	current, err := client.discover(context.Background(), oc.currentOwner().Address, "worker")
 	require.NoError(t, err)
-	require.Equal(t, oc.owner, current)
+	require.Equal(t, oc.currentOwner(), current)
 	require.Zero(t, providers.Load())
 	_, exists, err := client.lookup(context.Background(), virtualKey{"worker", "one"})
 	require.NoError(t, err)
 	require.False(t, exists)
-	_, err = client.discover(context.Background(), oc.owner.Address, "missing")
+	_, err = client.discover(context.Background(), oc.currentOwner().Address, "missing")
 	require.ErrorIs(t, err, errVirtualActivationNotReady)
 	other := remoteOwnershipClient(t, caller, n)
 	other.control.group[0] ^= 1
-	_, err = other.discover(context.Background(), oc.owner.Address, "worker")
+	_, err = other.discover(context.Background(), oc.currentOwner().Address, "worker")
 	require.ErrorIs(t, err, virtual.ErrInvalidDiscovery)
 	var isolated []uint64
 	for id := uint64(1); id <= 3; id++ {
@@ -190,14 +190,14 @@ func TestVirtualDiscovery_DoesNotAuthorizeCreation(t *testing.T) {
 	}
 	oc.control.leader.Store(leader)
 	n.partition(isolated...)
-	current, err = client.discover(context.Background(), oc.owner.Address, "worker")
+	current, err = client.discover(context.Background(), oc.currentOwner().Address, "worker")
 	require.NoError(t, err, "发现不需要多数派，但也不提供创建资格")
 	_, err = client.activate(context.Background(), virtualKey{"worker", "minority-discovery"}, current, 0)
 	require.ErrorIs(t, err, errVirtualActivationUnknown)
 	require.Zero(t, providers.Load())
 	n.partition()
 	owner.virtualCoordinator.close()
-	_, err = client.discover(context.Background(), oc.owner.Address, "worker")
+	_, err = client.discover(context.Background(), oc.currentOwner().Address, "worker")
 	require.ErrorIs(t, err, vivid.ErrorActorSystemStopped)
 }
 
@@ -221,7 +221,10 @@ func TestVirtualDiscovery_RepliesAreBoundToRequest(t *testing.T) {
 		func(*virtual.DiscoveryResult) any { return (*virtual.DiscoveryResult)(nil) },
 	} {
 		result := make(chan error, 1)
-		go func() { _, err := client.discover(context.Background(), oc.owner.Address, "worker"); result <- err }()
+		go func() {
+			_, err := client.discover(context.Background(), oc.currentOwner().Address, "worker")
+			result <- err
+		}()
 		response := receiveRetryResult(t, held)
 		message := change(response.message.(*virtual.DiscoveryResult))
 		require.NoError(t, caller.remotingEnvelopHandler.(*controlEnvelopHandler).NetworkEnvelopHandler.HandleRemotingEnvelop(response.system, response.sender, response.receiver, message))
@@ -331,7 +334,7 @@ func TestVirtualDiscovery_LostReplyEndsWithinCallerBudget(t *testing.T) {
 		return false
 	})
 	client := remoteOwnershipClient(t, caller, n)
-	router, err := newVirtualRouter(client, 4, 1, map[string]string{"worker": oc.owner.Address})
+	router, err := newVirtualRouter(client, 4, 1, map[string]string{"worker": oc.currentOwner().Address})
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

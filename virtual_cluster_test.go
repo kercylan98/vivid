@@ -16,6 +16,9 @@ func TestVirtualRoutingOptions_ValidateAndClusterSnapshot(t *testing.T) {
 		func(o *vivid.VirtualActorRoutingOptions) { o.CacheCapacity = -1 },
 		func(o *vivid.VirtualActorRoutingOptions) { o.RoutingConcurrency = -1 },
 		func(o *vivid.VirtualActorRoutingOptions) { o.Timeout = -1 },
+		func(o *vivid.VirtualActorRoutingOptions) { o.HeartbeatInterval = -1 },
+		func(o *vivid.VirtualActorRoutingOptions) { o.FailureTimeout = -1 },
+		func(o *vivid.VirtualActorRoutingOptions) { o.FailureTimeout = 2 * time.Second },
 		func(o *vivid.VirtualActorRoutingOptions) { o.FirstCandidates = map[string]string{"": "127.0.0.1:9001"} },
 		func(o *vivid.VirtualActorRoutingOptions) {
 			o.FirstCandidates = map[string]string{"worker": "0.0.0.0:9001"}
@@ -33,6 +36,8 @@ func TestVirtualRoutingOptions_ValidateAndClusterSnapshot(t *testing.T) {
 	require.NoError(t, first.ClusterOptions.Validate())
 	require.Equal(t, "127.0.0.1:9000", first.ClusterOptions.CoordinationMembers[1])
 	require.Equal(t, 5*time.Second, first.ClusterOptions.VirtualActors.Timeout)
+	require.Equal(t, time.Second, first.ClusterOptions.VirtualActors.HeartbeatInterval)
+	require.Equal(t, 10*time.Second, first.ClusterOptions.VirtualActors.FailureTimeout)
 	first.ClusterOptions.VirtualActors.FirstCandidates["worker"] = "other:9001"
 	second := vivid.NewActorSystemOptions(option)
 	require.Equal(t, "127.0.0.1:9001", second.ClusterOptions.VirtualActors.FirstCandidates["worker"])
