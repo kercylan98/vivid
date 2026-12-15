@@ -56,6 +56,8 @@ func TestSystem_CoordinationConfigurationPublicChangeAndRecovery(t *testing.T) {
 	for id := uint64(1); id <= 3; id++ {
 		o := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), members[id])
 		o.Members, o.Learners, o.NodeID = members, []uint64{3}, id
+		// 多副本经过真实 TCP 与 WAL；竞选窗口须容纳竞争检查下的调度和落盘抖动。
+		o.ElectionMin, o.ElectionMax = time.Second, 2*time.Second
 		options[id] = o
 		systems[id] = coordinationTestSystem(t, o, vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(true)))
 		require.NoError(t, systems[id].Start())
@@ -70,7 +72,7 @@ func TestSystem_CoordinationConfigurationPublicChangeAndRecovery(t *testing.T) {
 			}
 		}
 		return false
-	}, 3*time.Second, 5*time.Millisecond)
+	}, 8*time.Second, 5*time.Millisecond)
 	learner, err := systems[3].CoordinationStatus(time.Second).Result()
 	require.NoError(t, err)
 	require.True(t, learner.Learner)
@@ -79,17 +81,52 @@ func TestSystem_CoordinationConfigurationPublicChangeAndRecovery(t *testing.T) {
 	require.ErrorIs(t, err, vivid.ErrorCoordinationNotLeader)
 	require.NotErrorIs(t, err, vivid.ErrorCoordinationOutcomeUnknown)
 	var result vivid.CoordinationConfigurationResult
-	require.Eventually(t, func() bool {
-		result, err = systems[leader].ChangeCoordinationConfiguration(change).Result()
-		if errors.Is(err, vivid.ErrorCoordinationLearnerNotReady) {
-			return false
+	// 同步轮询，避免 Eventually 到期后仍有在途提案与测试清理并行。
+	// 只重试明确未提案的拒绝；换届后重新观察当前旧 voter，未知结果必须直接报告。
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		leader = 0
+		var statusErr error
+		for id := uint64(1); id <= 2; id++ {
+			var status vivid.CoordinationStatus
+			status, statusErr = systems[id].CoordinationStatus(time.Second).Result()
+			if statusErr != nil {
+				break
+			}
+			if status.Role == vivid.CoordinationLeader {
+				leader = id
+				break
+			}
 		}
-		require.NoError(t, err)
-		return true
-	}, 4*time.Second, 5*time.Millisecond)
+		if statusErr != nil {
+			err = statusErr
+			break
+		}
+		if leader == 0 {
+			err = vivid.ErrorCoordinationNotLeader
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		result, err = systems[leader].ChangeCoordinationConfiguration(change).Result()
+		var proposed *vivid.CoordinationChangeError
+		if err == nil || errors.As(err, &proposed) || errors.Is(err, vivid.ErrorCoordinationOutcomeUnknown) || errors.Is(err, clusterstore.ErrRaftRuntimeClosed) {
+			break
+		}
+		if !errors.Is(err, vivid.ErrorCoordinationLearnerNotReady) && !errors.Is(err, vivid.ErrorCoordinationNotLeader) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	require.NoError(t, err)
 	require.EqualValues(t, 2, result.Version)
 	require.Positive(t, result.Index)
-	waitCoordinationLeader(t, systems[3])
+	waitLeader := func(system *System) {
+		require.Eventually(t, func() bool {
+			status, err := system.CoordinationStatus(time.Second).Result()
+			return err == nil && status.Role == vivid.CoordinationLeader
+		}, 8*time.Second, 5*time.Millisecond)
+	}
+	waitLeader(systems[3])
 	require.Eventually(t, func() bool {
 		status, err := systems[3].CoordinationStatus(time.Second).Result()
 		return err == nil && status.ConfigurationVersion == 2 && !status.Joint
@@ -128,7 +165,7 @@ func TestSystem_CoordinationConfigurationPublicChangeAndRecovery(t *testing.T) {
 	o.Create = false
 	recovered := coordinationTestSystem(t, o, vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(true)))
 	require.NoError(t, recovered.Start())
-	waitCoordinationLeader(t, recovered)
+	waitLeader(recovered)
 	configuration, err = recovered.CoordinationConfiguration(time.Second).Result()
 	require.NoError(t, err)
 	require.EqualValues(t, 2, configuration.Stable.Version)

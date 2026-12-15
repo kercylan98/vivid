@@ -210,7 +210,14 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 	// 原物理引用不能重新执行；新会话只服务新的独立激活。
 	previous.Tell(physical.(vivid.ActorRef), previous.Ref())
 	rejoined := newFailoverSystem(t, n, 7, virtualClusterTestOptions{GroupID: "runtime", Members: members, FirstCandidates: map[string]string{"worker": previous.Ref().GetAddress()}}, nil)
-	result, err := rejoined.Ask(rejoined.VirtualRef("worker", "after-rejoin"), rejoined.Ref(), 3*time.Second).Result()
+	require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		response, err := rejoined.virtualCoordinator.cluster.client.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, "rejoin-ready")
+		return err == nil && response.Record().Err == nil
+	}, 5*time.Second, 20*time.Millisecond)
+	// 新调用方使用默认五秒路由预算，外层等待也覆盖该完整预算。
+	result, err := rejoined.Ask(rejoined.VirtualRef("worker", "after-rejoin"), rejoined.Ref(), 6*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, previous.Ref().GetAddress(), result.(vivid.ActorRef).GetAddress())
 	unchanged, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
