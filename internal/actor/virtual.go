@@ -134,6 +134,7 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 		v.entries[key] = entry
 		v.waiting = append(v.waiting, entry)
 	}
+	v.retryOwnershipLocked(entry)
 	entry.queue = append(entry.queue, delivery)
 	v.pending++
 	v.startLocked()
@@ -272,7 +273,13 @@ func (v *virtualCoordinator) complete(entry *virtualActivation, err error) {
 		v.failDrainLocked(err)
 		v.pending -= len(activating)
 		if entry.ownership != nil {
-			if entry.mailbox != nil && !entry.mailbox.released {
+			if entry.ownership.recovering {
+				// 未知领取或已完成旧实例清理，仅保留证据等待下一条独立请求。
+				entry.ownership.retiring = false
+				if v.closed || v.drain != nil {
+					delete(v.entries, entry.key)
+				}
+			} else if entry.mailbox != nil && !entry.mailbox.released {
 				entry.mailbox.closing = true
 				stopping = entry.mailbox
 			} else {
@@ -344,7 +351,7 @@ func (v *virtualCoordinator) close() {
 		queued = append(queued, entry.queue...)
 		v.pending -= len(entry.queue)
 		entry.queue = nil
-		if !entry.creating && entry.mailbox == nil && entry.ownership == nil {
+		if !entry.creating && entry.mailbox == nil && (entry.ownership == nil || entry.ownership.recovering) {
 			delete(v.entries, key)
 		}
 	}

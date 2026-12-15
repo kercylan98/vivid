@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance')]
+    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load')]
     [string] $Mode = 'Acceptance',
     [ValidateRange(1, 100)] [int] $Count = 1,
     [ValidatePattern('^(off|0|[1-9][0-9]{0,17})$')] [string] $Seed = '1',
@@ -8,6 +8,9 @@ param(
     [ValidateRange(1, 8)] [int] $MaxProcs = 2,
     [ValidateRange(1, 90)] [int] $TimeoutMinutes = 15,
     [ValidateRange(1, 256)] [int] $StorageRounds = 8,
+    [ValidateRange(5, 1800)] [int] $LoadSeconds = 120,
+    [ValidateRange(2, 256)] [int] $LoadActors = 8,
+    [ValidateRange(1, 16)] [int] $LoadWorkers = 2,
     [string] $OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ('vivid-validation-' + [guid]::NewGuid()))
 )
 
@@ -26,6 +29,8 @@ $summary = [ordered]@{
     seed = $Seed; storageSeed = $(if ($Seed -eq 'off') { '24301' } else { $Seed }); count = $Count
     packageParallelism = $PackageParallelism; maxProcs = $MaxProcs
     timeoutMinutes = $TimeoutMinutes; storageRounds = $StorageRounds
+    loadSeconds = $LoadSeconds; loadActors = $LoadActors; loadWorkers = $LoadWorkers
+    loadReport = $null
     command = @(); exitCode = $null; packagesPassed = 0; testsPassed = 0
     failedTests = @(); missingScenarios = @(); error = $null
 }
@@ -61,12 +66,22 @@ function Get-SourceManifest {
 $exitCode = 1
 $previousDirectory = Get-Location
 $savedEnvironment = @{}
-foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'VIVID_STORAGE_ACCEPTANCE_ROUNDS', 'VIVID_STORAGE_ACCEPTANCE_SEED')) {
+foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'VIVID_STORAGE_ACCEPTANCE_ROUNDS', 'VIVID_STORAGE_ACCEPTANCE_SEED',
+    'VIVID_LOAD_ACCEPTANCE_DURATION', 'VIVID_LOAD_ACCEPTANCE_ACTORS', 'VIVID_LOAD_ACCEPTANCE_WORKERS', 'VIVID_LOAD_ACCEPTANCE_SEED')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
 try {
     Set-Location $repo
+    if ($Mode -eq 'Load') {
+        if ($Count -ne 1) { throw '持续负载使用一个集群连续运行，Count 必须为 1。' }
+        if ($LoadWorkers -gt $LoadActors) { throw 'LoadWorkers 不能超过 LoadActors。' }
+        if ($TimeoutMinutes * 60 -lt $LoadSeconds + 120) { throw '测试超时须比负载时长至少多 120 秒，供启动、恢复和关闭使用。' }
+        $env:VIVID_LOAD_ACCEPTANCE_DURATION = "${LoadSeconds}s"
+        $env:VIVID_LOAD_ACCEPTANCE_ACTORS = "$LoadActors"
+        $env:VIVID_LOAD_ACCEPTANCE_WORKERS = "$LoadWorkers"
+        $env:VIVID_LOAD_ACCEPTANCE_SEED = $(if ($Seed -eq 'off') { '1' } else { $Seed })
+    }
     # 禁止自动换用其他工具链；开发者本机及 CI 均须实际提供 Go 1.27。
     $env:GOTOOLCHAIN = 'local'
     $env:GOMAXPROCS = "$MaxProcs"
@@ -102,7 +117,11 @@ try {
             'Race' { $goArguments += '-race' }
             'Acceptance' {
                 $packages = @('./internal/actor', './internal/clusterstore', './pkg/bootstrap')
-                $goArguments += '-run=^(TestClusterAcceptance.*|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestVirtualBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualActorBackup_.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $goArguments += '-run=^(TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestVirtualBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualActorBackup_.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+            }
+            'Load' {
+                $packages = @('./internal/actor')
+                $goArguments += '-run=^TestClusterAcceptance_ContinuousLoad$'
             }
         }
         $goArguments += $packages
@@ -117,13 +136,35 @@ try {
 
     if ($Mode -ne 'Vet') {
         $passedTests = [Collections.Generic.HashSet[string]]::new()
+        $loadOutput = [Text.StringBuilder]::new()
         foreach ($line in [IO.File]::ReadLines($stdoutPath)) {
             $event = $line | ConvertFrom-Json
+            if ($Mode -eq 'Load' -and $event.Test -eq 'TestClusterAcceptance_ContinuousLoad' -and $event.Output) {
+                [void]$loadOutput.Append($event.Output)
+            }
             if ($event.Action -eq 'pass') {
                 if ($event.Test) { $summary.testsPassed++; [void]$passedTests.Add($event.Test) }
                 else { $summary.packagesPassed++ }
             } elseif ($event.Action -eq 'fail') {
                 $summary.failedTests += "$($event.Package)/$($event.Test)"
+            }
+        }
+        if ($Mode -eq 'Load') {
+            # 长报告可能被 go test -json 拆成多个 Output 事件，拼接后按完整日志行提取。
+            $loadMatches = [regex]::Matches($loadOutput.ToString(), 'VIVID_LOAD_REPORT (\{[^\r\n]*\})')
+            if ($loadMatches.Count -ne 1) {
+                throw '持续负载测试没有产生唯一负载报告。'
+            }
+            $report = $loadMatches[0].Groups[1].Value | ConvertFrom-Json
+            $summary.loadReport = 'load-report.json'
+            $report | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.loadReport)
+            if (-not $passedTests.Contains('TestClusterAcceptance_ContinuousLoad')) {
+                throw '持续负载测试未通过；保留负载报告用于诊断。'
+            }
+            $loadSeed = $(if ($Seed -eq 'off') { '1' } else { $Seed })
+            if ($report.duration_seconds -ne $LoadSeconds -or $report.actors -ne $LoadActors -or
+                $report.workers -ne $LoadWorkers -or "$($report.seed)" -ne $loadSeed) {
+                throw '负载报告参数与本次调用不一致。'
             }
         }
         if ($Mode -eq 'Acceptance') {

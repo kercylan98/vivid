@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/kercylan98/vivid"
+	"github.com/kercylan98/vivid/internal/clusterstore"
 	"github.com/kercylan98/vivid/internal/mailbox"
 	"github.com/kercylan98/vivid/internal/virtual"
 )
@@ -43,7 +44,10 @@ func (s *System) DrainVirtualActors(timeout ...time.Duration) error {
 					entry.mailbox.drainLocked()
 				}
 			}
-			if !entry.creating && entry.mailbox == nil && entry.ownership == nil && len(entry.queue) == 0 {
+			if !entry.creating && entry.mailbox == nil && (entry.ownership == nil || entry.ownership.recovering) && len(entry.queue) == 0 {
+				if entry.ownership != nil && entry.ownership.recovering {
+					v.failDrainLocked(clusterstore.ErrRaftOutcomeUnknown)
+				}
 				delete(v.entries, key)
 			}
 		}

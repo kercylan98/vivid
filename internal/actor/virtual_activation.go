@@ -112,6 +112,10 @@ func (m *virtualIngressMailbox) activate(envelope vivid.Envelop, request *virtua
 	case entry == nil && request.Generation != 0:
 		// 已有归属不授权重建本地实例，更不能把进程重启当作接管资格。
 		status = virtual.ActivationUnavailable
+	case entry != nil && entry.ownership != nil && entry.ownership.recovering:
+		v.retryOwnershipLocked(entry)
+		v.startLocked()
+		status = virtual.ActivationUnavailable
 	case entry != nil && entry.ownership != nil && (entry.ownership.retiring || entry.ownership.value.Owner != v.gate.owner || request.Generation != 0 && entry.ownership.value.Generation != request.Generation):
 		status = virtual.ActivationConflict
 	case entry != nil && entry.mailbox != nil && entry.mailbox.closing:
