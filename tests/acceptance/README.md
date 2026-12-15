@@ -1,6 +1,6 @@
 # 集群验收
 
-在仓库根目录使用 PowerShell 7、ripgrep（`rg`）和 Go 1.27：
+在仓库根目录使用 PowerShell 7、Git 和 Go 1.27：
 
 ```powershell
 pwsh -NoProfile -File ./scripts/validate.ps1 -Mode Acceptance

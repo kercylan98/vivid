@@ -32,12 +32,15 @@ $summary = [ordered]@{
 
 function Get-SourceManifest {
     # 固定正式验证范围与相对路径顺序，统一文本换行后计算源码指纹。
+    $sources = @(
+        Get-ChildItem -LiteralPath $repo -File -Filter '*.go'
+        foreach ($directory in @('internal', 'pkg', 'examples')) {
+            Get-ChildItem -LiteralPath (Join-Path $repo $directory) -File -Filter '*.go' -Recurse
+        }
+    )
     $files = [string[]](@('go.mod', 'go.sum') + @(
-        & rg --files -g '*.go' -g '!experimental/**' -g '!docs/**' -g '!assets/**' |
-            ForEach-Object { $_.Replace('\', '/') } |
-            Where-Object { $_ -match '^[^/]+\.go$|^(internal|pkg|examples)/' }
+        $sources | ForEach-Object { [IO.Path]::GetRelativePath($repo, $_.FullName).Replace('\', '/') }
     ))
-    if ($LASTEXITCODE -ne 0) { throw '无法枚举正式验证范围源码（需要 rg）。' }
     [Array]::Sort($files, [StringComparer]::Ordinal)
     $entries = @()
     $combined = [Text.StringBuilder]::new()
