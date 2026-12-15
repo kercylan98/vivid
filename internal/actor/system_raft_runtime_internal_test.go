@@ -38,24 +38,25 @@ func (l *raftRuntimeLink) close() {
 }
 
 type raftRuntimeNetwork struct {
-	mu         sync.Mutex
-	addresses  map[string]uint64
-	isolated   map[uint64]bool
-	links      map[*raftRuntimeLink]bool
-	generation uint64
-	closed     bool
-	rejected   int
-	wg         sync.WaitGroup
-	listeners  []net.Listener
-	systems    map[uint64]*System
-	refs       map[uint64]vivid.ActorRef
-	paths      map[uint64]string
-	backends   map[uint64]string
-	budgets    map[uint64]*clusterstore.SnapshotTransferBudget
-	config     clusterstore.RaftConfig
-	tuneRaft   func(*clusterstore.RaftActorOptions)
-	faults     map[raftRuntimeDirection]*raftRuntimeFaultState
-	delayed    chan struct{}
+	mu                  sync.Mutex
+	addresses           map[string]uint64
+	isolated            map[uint64]bool
+	links               map[*raftRuntimeLink]bool
+	generation          uint64
+	closed              bool
+	rejected            int
+	wg                  sync.WaitGroup
+	listeners           []net.Listener
+	systems             map[uint64]*System
+	refs                map[uint64]vivid.ActorRef
+	paths               map[uint64]string
+	backends            map[uint64]string
+	backendReservations map[uint64]net.Listener
+	budgets             map[uint64]*clusterstore.SnapshotTransferBudget
+	config              clusterstore.RaftConfig
+	tuneRaft            func(*clusterstore.RaftActorOptions)
+	faults              map[raftRuntimeDirection]*raftRuntimeFaultState
+	delayed             chan struct{}
 }
 
 func (n *raftRuntimeNetwork) partition(ids ...uint64) {
@@ -157,7 +158,12 @@ func newRaftRuntimeConfigurationAnchored(t *testing.T, isolated bool, prepare fu
 
 func newRaftRuntimeConfigurationTuned(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, anchored bool, tune func(*clusterstore.RaftActorOptions), options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
 	t.Helper()
-	n := &raftRuntimeNetwork{addresses: make(map[string]uint64), isolated: make(map[uint64]bool), links: make(map[*raftRuntimeLink]bool), systems: make(map[uint64]*System), refs: make(map[uint64]vivid.ActorRef), paths: make(map[uint64]string), backends: make(map[uint64]string), budgets: make(map[uint64]*clusterstore.SnapshotTransferBudget)}
+	n := &raftRuntimeNetwork{addresses: make(map[string]uint64), isolated: make(map[uint64]bool), links: make(map[*raftRuntimeLink]bool), systems: make(map[uint64]*System), refs: make(map[uint64]vivid.ActorRef), paths: make(map[uint64]string), backends: make(map[uint64]string), backendReservations: make(map[uint64]net.Listener), budgets: make(map[uint64]*clusterstore.SnapshotTransferBudget)}
+	t.Cleanup(func() {
+		for _, listener := range n.backendReservations {
+			_ = listener.Close()
+		}
+	})
 	n.config = config
 	n.tuneRaft = tune
 	count := uint64(len(config.Voters) + len(config.Learners))
@@ -168,7 +174,11 @@ func newRaftRuntimeConfigurationTuned(t *testing.T, isolated bool, prepare func(
 		n.addresses[listener.Addr().String()] = id
 		n.refs[id], err = NewRef(listener.Addr().String(), "/raft")
 		require.NoError(t, err)
-		n.backends[id] = admissionSystemAddress(t)
+		// 保留后端端口直到启动本节点，避免后续代理监听重复分配尚未启动的后端地址。
+		backend, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		n.backendReservations[id] = backend
+		n.backends[id] = backend.Addr().String()
 		n.paths[id] = filepath.Join(t.TempDir(), "node.wal")
 		if isolated {
 			n.isolated[id] = true
@@ -216,6 +226,10 @@ func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool, options
 		vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingReconnect(2, 20*time.Millisecond, 40*time.Millisecond, 2, false)),
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false))),
 	}, options...)...)
+	if listener := n.backendReservations[id]; listener != nil {
+		require.NoError(t, listener.Close())
+		delete(n.backendReservations, id)
+	}
 	require.NoError(t, system.Start())
 	n.systems[id] = system
 	budget, err := clusterstore.NewSnapshotTransferBudget(clusterstore.SnapshotTransferLimits{})

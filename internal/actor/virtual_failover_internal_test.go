@@ -116,7 +116,7 @@ func newFailoverNetwork(t *testing.T) (*raftRuntimeNetwork, map[uint64]string) {
 		o := coordinationTestConfig{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id], HeartbeatInterval: 20 * time.Millisecond,
 			ElectionMin: 200 * time.Millisecond, ElectionMax: 400 * time.Millisecond}
 		n.systems[id] = publicVirtualSystem(t, n.backends[id], vivid.WithActorSystemRemoting(n.backends[id], members[id]), testCoordinationOption(o),
-			vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(id == 1), vivid.WithActorSystemClusterSeeds(members[1])))
+			vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(id == 1), vivid.WithActorSystemClusterSeeds(members[1]), vivid.WithActorSystemClusterGossipInterval(50*time.Millisecond)))
 		// 固定使用已启动的首节点加入，不让随机地址排序选中尚未就绪的种子。
 		require.NoError(t, n.systems[id].ClusterReady(3*time.Second).Wait())
 	}
@@ -128,6 +128,8 @@ func newFailoverSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, options v
 	t.Helper()
 	return newRemoteControlSystemAt(t, n, id, nil, func(s *System) {
 		testVirtualRoutingOption(options)(s.options)
+		// 故障场景验证收敛，不以五毫秒全量成员传播构造额外负载。
+		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterGossipInterval(50 * time.Millisecond))(s.options)
 		if provider != nil {
 			s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": provider}
 		}
@@ -163,6 +165,9 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 	a := newFailoverSystem(t, n, 4, options, provider)
 	b := newFailoverSystem(t, n, 5, options, provider)
 	caller := newFailoverSystem(t, n, 6, options, nil)
+	// 此场景演练已托管节点间的接管，先建立两端会话，不把备用端冷启动混入故障阶段。
+	require.NoError(t, a.virtualCoordinator.cluster.client.session.ensure(context.Background()))
+	require.NoError(t, b.virtualCoordinator.cluster.client.session.ensure(context.Background()))
 	waitPlacementMembers(t, caller, a.Ref().GetAddress(), b.Ref().GetAddress())
 	identity := caller.VirtualRef("worker", "one")
 	physical, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()

@@ -45,6 +45,9 @@ func TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite(t *testing.T) {
 	a := newFailoverSystem(t, n, 4, options, provider)
 	b := newFailoverSystem(t, n, 5, options, provider)
 	caller := newFailoverSystem(t, n, 6, options, nil)
+	// 宿主会话按需创建；先让两端开始续约，再单独演练分区接管与状态恢复。
+	require.NoError(t, a.virtualCoordinator.cluster.client.session.ensure(context.Background()))
+	require.NoError(t, b.virtualCoordinator.cluster.client.session.ensure(context.Background()))
 	waitPlacementMembers(t, caller, a.Ref().GetAddress(), b.Ref().GetAddress())
 	ref := caller.VirtualRef("worker", "one")
 	initial, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
@@ -64,11 +67,34 @@ func TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite(t *testing.T) {
 		late <- w.save([]byte("stale"))
 	}, 12*time.Second)
 	require.NoError(t, receiveRetryResult(t, saved))
+	client := caller.virtualCoordinator.cluster.client
+	oldOwner := old.virtualCoordinator.cluster.client.currentOwner()
+	nextOwner := next.virtualCoordinator.cluster.client.currentOwner()
 	n.partition(id)
+	partitioned := time.Now()
 	var replacement vivid.ActorRef
+	attempt := 0
 	require.Eventually(t, func() bool {
+		attempt++
+		started := time.Now()
 		value, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
 		if err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			ownership, exists, lookupErr := client.lookup(ctx, virtualKey{"worker", "one"})
+			previous, previousExists, previousErr := client.readSession(ctx, oldOwner)
+			current, currentExists, currentErr := client.readSession(ctx, nextOwner)
+			var observation virtualSessionObservation
+			client.observations.mu.Lock()
+			if element := client.observations.entries[oldOwner.InstanceID]; element != nil {
+				observation = element.Value.(virtualSessionObservation)
+			}
+			client.observations.mu.Unlock()
+			var observedFor time.Duration
+			if !observation.since.IsZero() {
+				observedFor = time.Since(observation.since)
+			}
+			t.Logf("takeover attempt=%d elapsed=%v askDuration=%v ask=%v ownership=%+v exists=%v lookup=%v oldSession=%+v exists=%v err=%v observedRevision=%d observedFor=%v nextSession=%+v exists=%v err=%v nextOwner=%+v nextFenced=%v", attempt, time.Since(partitioned), time.Since(started), err, ownership, exists, lookupErr, previous, previousExists, previousErr, observation.revision, observedFor, current, currentExists, currentErr, next.virtualCoordinator.cluster.client.currentOwner(), next.virtualCoordinator.cluster.client.session.fenced.Load())
 			return false
 		}
 		replacement = value.(vivid.ActorRef)
