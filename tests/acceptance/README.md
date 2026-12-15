@@ -16,8 +16,16 @@ pwsh -NoProfile -File ./scripts/validate.ps1 -Mode Acceptance -Count 20 -Seed 42
 
 `Count` 范围 1–100，`StorageRounds` 范围 1–256，`MaxProcs` 范围 1–8；默认包并发为 1，默认每包超时 15 分钟。长稳模式重复有界故障场景，存储长稳场景循环写入、压缩与关闭重开；它不代表跨机器持续业务负载或物理断电验证。
 
-日志默认写入系统临时目录，也可传入 `-OutputDirectory`。`stdout.jsonl` 保留 `go test -json` 原始事件，`stderr.log` 保留诊断，`summary.json` 记录提交、工作区修改状态、源码 SHA256、实际工具链、GOOS/GOARCH/CGO、参数、结果及缺失场景。`source.json` 列出根包、internal、pkg、examples 的 Go 文件及 go.mod/go.sum，按统一换行计算文本指纹；运行期间该范围源码变化会失败。本地未提交修改也会参与指纹及运行。
+持续模拟负载使用同一个集群，在多个虚拟 Actor 连续写入状态期间穿插宿主分区、恢复和协调节点重启，无需业务应用：
 
-GitHub Actions 的 `Test` 工作流分别运行 Linux/Windows 常规测试、指针检查和独立 Linux race；`Cluster acceptance` 在推送与 PR 时执行短验收，手动触发可选 `soak`、重复次数、种子和 CPU 额度。长稳默认至少重复 20 次、存储故障 64 轮，每包超时 90 分钟，整个作业上限 120 分钟；未配置定时任务。结果与原始日志保留为 Actions artifacts 14 天。
+```powershell
+pwsh -NoProfile -File ./scripts/validate.ps1 -Mode Load -LoadSeconds 120 -LoadActors 8 -LoadWorkers 2 -Seed 1
+```
+
+`LoadSeconds` 范围 5–1800，`LoadActors` 范围 2–256，`LoadWorkers` 范围 1–16 且不超过 Actor 数；`Count` 必须为 1。时长是负载阶段的下限，启动、故障恢复和关闭另需时间；`TimeoutMinutes` 须比负载时长至少多 2 分钟。每个 Actor 只有一个写入者，每次业务写入只发送一次；结果未知时只读核对已保存状态，再使用新操作编号继续，避免通过重放掩盖重复写入问题。报告记录写入、核对及各故障阶段进度，并采样实际堆内存、goroutine 和 WAL 大小。资源采样用于观察趋势，单次短时运行不能证明不存在泄漏，也不代表容量上限或真实跨地域、断电验证。
+
+日志默认写入系统临时目录，也可传入 `-OutputDirectory`。`stdout.jsonl` 保留 `go test -json` 原始事件，`stderr.log` 保留诊断，`summary.json` 记录提交、工作区修改状态、源码 SHA256、实际工具链、GOOS/GOARCH/CGO、参数、结果及缺失场景。持续负载另保存 `load-report.json`，脚本确认测试实际通过且报告参数与调用一致。`source.json` 列出根包、internal、pkg、examples 的 Go 文件及 go.mod/go.sum，按统一换行计算文本指纹；运行期间该范围源码变化会失败。本地未提交修改也会参与指纹及运行。
+
+GitHub Actions 的 `Test` 工作流分别运行 Linux/Windows 常规测试、指针检查和独立 Linux race；`Cluster acceptance` 在推送与 PR 时执行短验收，手动触发可选 `soak` 或 `load`。`soak` 默认至少重复 20 次、存储故障 64 轮，每包超时 90 分钟；`load` 使用独立时长、Actor 数和写入者参数，默认持续 120 秒。整个作业上限 120 分钟；未配置定时任务。结果与原始日志保留为 Actions artifacts 14 天。
 
 所有脚本使用 `GOTOOLCHAIN=local` 并验证实际版本为 Go 1.27。公开 `setup-go` 若无法获取该工具链，工作流明确失败并保存错误记录，不自动降低版本。Linux race 需要 CGO 和 C 编译器；本机缺少它们时不能将常规测试结果当作 race 结果。

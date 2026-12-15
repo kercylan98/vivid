@@ -2,8 +2,10 @@ package actor
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +29,8 @@ func TestLearnerAdmission_TCPAndRestart(t *testing.T) {
 func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	address, target := admissionSystemAddress(t), admissionSystemAddress(t)
 	o := coordinationTestOptions(filepath.Join(t.TempDir(), "source.wal"), address)
+	// 此处验证真实 TCP/WAL 的引导与晋升，不以实盘刷写抖动触发快速竞选。
+	o.HeartbeatInterval, o.ElectionMin, o.ElectionMax = 20*time.Millisecond, time.Second, 2*time.Second
 	source := coordinationTestSystem(t, o)
 	require.NoError(t, source.Start())
 	waitCoordinationLeader(t, source)
@@ -101,7 +105,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 		system := publicVirtualSystem(t, target)
 		self, err := NewRef(target, "/@coordination")
 		require.NoError(t, err)
-		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Path: path, Config: bootstrap.Config, Create: create, Routes: map[uint64]vivid.ActorRef{1: source.coordinationRef, 4: self}, HeartbeatInterval: 5 * time.Millisecond, ElectionMin: 30 * time.Millisecond, ElectionMax: 60 * time.Millisecond})
+		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Path: path, Config: bootstrap.Config, Create: create, Routes: map[uint64]vivid.ActorRef{1: source.coordinationRef, 4: self}, HeartbeatInterval: o.HeartbeatInterval, ElectionMin: o.ElectionMin, ElectionMax: o.ElectionMax})
 		require.NoError(t, err)
 		ref, err := system.ActorOf(driver, vivid.WithActorName("@coordination"))
 		require.NoError(t, err)
@@ -192,18 +196,38 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	}
 	if admit {
 		// 正式Learner追平后沿用现有晋升与联合多数派，不重新声明初始成员。
+		var changed clusterstore.RaftRuntimeConfigurationResult
 		require.Eventually(t, func() bool {
 			result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeChangeConfiguration{ExpectedVersion: 2, Voters: []uint64{1, 4}, Timeout: time.Second}, 2*time.Second).Result()
-			if err != nil {
+			require.NoError(t, err)
+			changed = result.(clusterstore.RaftRuntimeConfigurationResult)
+			if errors.Is(changed.Err, clusterstore.ErrRaftLearnerNotReady) {
+				// 明确未追加才能重试；未知结果可能已完成，之后只能查询。
 				return false
 			}
-			changed := result.(clusterstore.RaftRuntimeConfigurationResult)
-			if changed.Err != nil {
-				return false
-			}
-			return changed.Version == 3
+			require.True(t, changed.Err == nil || errors.Is(changed.Err, clusterstore.ErrRaftOutcomeUnknown), "晋升失败: %+v", changed)
+			require.EqualValues(t, 3, changed.Version)
+			return true
 		}, 5*time.Second, 10*time.Millisecond)
-		require.Eventually(t, func() bool { return status().ConfigurationVersion == 3 && !status().Learner }, 3*time.Second, 5*time.Millisecond)
+		var sourceConfig, targetConfig clusterstore.RaftRuntimeConfiguration
+		require.Eventually(t, func() bool {
+			for _, item := range []struct {
+				system *System
+				ref    vivid.ActorRef
+				config *clusterstore.RaftRuntimeConfiguration
+			}{{source, source.coordinationRef, &sourceConfig}, {system, ref, &targetConfig}} {
+				result, err := item.system.Ask(item.ref, clusterstore.RaftRuntimeConfigurationRequest{}, time.Second).Result()
+				if err != nil {
+					return false
+				}
+				*item.config = result.(clusterstore.RaftRuntimeConfiguration)
+				if item.config.Err != nil || item.config.Pending != nil || item.config.Stable.Version != 3 || !slices.Equal(item.config.Stable.Voters, []uint64{1, 4}) || len(item.config.Stable.Learners) != 0 {
+					return false
+				}
+			}
+			return true
+		}, 3*time.Second, 5*time.Millisecond, "晋升回执=%+v", changed)
+		require.False(t, status().Learner)
 		// 两投票节点失去一人不能重新选主；保留原组多数派契约。
 		require.Equal(t, clusterstore.RaftFollower, status().Role)
 		result, err := system.Ask(ref, clusterstore.RaftRuntimeBootstrapRequest{ID: 4}, time.Second).Result()

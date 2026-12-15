@@ -118,13 +118,15 @@ func TestRaftControl_RemoteLostWriteReplyIsNotRetried(t *testing.T) {
 	client := remoteOwnershipClient(t, system, n)
 	client.session.interval = time.Hour // 拦截业务回执期间不混入周期续约。
 	require.NoError(t, client.session.ensure(context.Background()))
+	// 未知领取只返回本次操作身份；零代次不能作为实例运行或释放归属的授权。
+	witness := clusterstore.VirtualOwnership{Kind: "worker", Name: "one", Owner: client.currentOwner()}
 	enabled.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
 		ownership, err := client.claim(ctx, virtualKey{"worker", "one"})
-		if ownership != (clusterstore.VirtualOwnership{}) {
+		if ownership != witness {
 			result <- clusterstore.ErrInvalidVirtualOwnership
 			return
 		}

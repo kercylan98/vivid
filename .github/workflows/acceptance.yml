@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'Short acceptance or repeated fault scenarios'
+        description: 'Short acceptance, repeated faults or continuous actor load'
         type: choice
-        options: [short, soak]
+        options: [short, soak, load]
         default: short
       repetitions:
         description: 'Repeat each test (1-100); soak uses at least 20'
@@ -29,6 +29,18 @@ on:
         description: 'Storage write/compact/reopen rounds (1-256); soak uses at least 64'
         type: number
         default: 8
+      load_seconds:
+        description: 'Continuous load duration (5-1800 seconds); load profile only'
+        type: number
+        default: 120
+      load_actors:
+        description: 'Virtual actors (2-256); load profile only'
+        type: number
+        default: 8
+      load_workers:
+        description: 'Single-writer workers (1-16, no more than actors); load profile only'
+        type: number
+        default: 2
 
 permissions:
   contents: read
@@ -69,7 +81,7 @@ jobs:
         env:
           ACCEPTANCE_INPUTS: ${{ toJSON(inputs) }}
         run: |
-          $parameters = @{ profile='short'; repetitions=1; seed='1'; max_procs=2; storage_rounds=8 }
+          $parameters = @{ profile='short'; repetitions=1; seed='1'; max_procs=2; storage_rounds=8; load_seconds=120; load_actors=8; load_workers=2 }
           $requested = $env:ACCEPTANCE_INPUTS | ConvertFrom-Json -AsHashtable
           foreach ($key in $requested.Keys) { $parameters[$key] = $requested[$key] }
           New-Item -ItemType Directory -Force '${{ runner.temp }}/vivid-validation' | Out-Null
@@ -85,7 +97,13 @@ jobs:
             $rounds = [Math]::Max(64, $rounds)
             $timeout = 90
           }
-          ./scripts/validate.ps1 -Mode Acceptance -Count $count -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -StorageRounds $rounds -TimeoutMinutes $timeout -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
+          if ($parameters.profile -eq 'load') {
+            if ($count -ne 1) { throw 'Load profile requires repetitions=1.' }
+            $timeout = [Math]::Max(15, [int][Math]::Ceiling([int]$parameters.load_seconds / 60.0) + 3)
+            ./scripts/validate.ps1 -Mode Load -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -LoadSeconds ([int]$parameters.load_seconds) -LoadActors ([int]$parameters.load_actors) -LoadWorkers ([int]$parameters.load_workers) -TimeoutMinutes $timeout -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
+          } else {
+            ./scripts/validate.ps1 -Mode Acceptance -Count $count -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -StorageRounds $rounds -TimeoutMinutes $timeout -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
+          }
       - name: Upload acceptance logs
         if: always()
         uses: actions/upload-artifact@v4

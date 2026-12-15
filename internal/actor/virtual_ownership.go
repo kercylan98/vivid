@@ -2,6 +2,7 @@ package actor
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/kercylan98/vivid"
@@ -13,6 +14,11 @@ type virtualOwnershipBackend interface {
 	claim(context.Context, virtualKey) (clusterstore.VirtualOwnership, error)
 	validate(context.Context, clusterstore.VirtualOwnership) error
 	release(context.Context, clusterstore.VirtualOwnership) error
+}
+
+// 仅本地已完成实例清理或尚未创建实例的登记可以重新核对并取得新代次。
+type virtualOwnershipReclaimer interface {
+	reclaim(context.Context, clusterstore.VirtualOwnership) (clusterstore.VirtualOwnership, error)
 }
 
 // virtualOwnershipClient 通过已登记成员联络共识入口，不将 Leader 线索当作归属授权。
@@ -52,15 +58,47 @@ func (c *virtualOwnershipClient) claim(ctx context.Context, key virtualKey) (clu
 	if err := c.session.ensure(ctx); err != nil {
 		return clusterstore.VirtualOwnership{}, err
 	}
-	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, c.currentOwner(), 0)
+	owner := c.currentOwner()
+	witness := clusterstore.VirtualOwnership{Kind: key.kind, Name: key.name, Owner: owner}
+	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, owner, 0)
 	if err != nil {
 		return clusterstore.VirtualOwnership{}, err
 	}
 	result, err := c.control.call(ctx, clusterstore.RaftControlExecute, change.Request(0).Command, "")
 	if err != nil {
+		if errors.Is(err, clusterstore.ErrRaftOutcomeUnknown) {
+			return witness, err
+		}
 		return clusterstore.VirtualOwnership{}, err
 	}
-	return change.Result(result.Execution())
+	ownership, err := change.Result(result.Execution())
+	if errors.Is(err, clusterstore.ErrRaftOutcomeUnknown) {
+		return witness, err
+	}
+	return ownership, err
+}
+
+func (c *virtualOwnershipClient) reclaim(ctx context.Context, witness clusterstore.VirtualOwnership) (clusterstore.VirtualOwnership, error) {
+	key := virtualKey{witness.Kind, witness.Name}
+	current, exists, err := c.lookup(ctx, key)
+	if err != nil {
+		return witness, err
+	}
+	if exists {
+		if current.Owner != witness.Owner || witness.Generation != 0 && current != witness {
+			return clusterstore.VirtualOwnership{}, clusterstore.ErrVirtualOwnershipConflict
+		}
+		// 旧实例已在本地完成清理；只释放本次读到的旧代次，不能沿用它创建新实例。
+		if err := c.release(ctx, current); err != nil {
+			return witness, err
+		}
+	}
+	ownership, err := c.claim(ctx, key)
+	if err != nil && ownership.Owner.InstanceID == [16]byte{} {
+		// 不存在的读取与新领取之间，上一条未知领取仍可能提交；保留清理证据继续核对。
+		return witness, err
+	}
+	return ownership, err
 }
 
 func (c *virtualOwnershipClient) validate(ctx context.Context, ownership clusterstore.VirtualOwnership) error {
@@ -117,6 +155,7 @@ type virtualOwnershipState struct {
 	value      clusterstore.VirtualOwnership
 	deadline   time.Time
 	retiring   bool
+	recovering bool // 仅保留清理证据，不能用 value 授权业务；后续新请求先读后重新取得代次
 	after      func()
 	deliveries []virtualRouteDelivery
 	checking   bool
@@ -151,8 +190,24 @@ func (v *virtualCoordinator) configureOwnership(backend virtualOwnershipBackend,
 func (v *virtualCoordinator) claimOwnership(entry *virtualActivation) error {
 	ctx, cancel := context.WithTimeout(v.gate.ctx, v.gate.timeout)
 	defer cancel()
-	ownership, err := v.gate.backend.claim(ctx, entry.key)
+	v.mu.Lock()
+	previous := entry.ownership
+	v.mu.Unlock()
+	var ownership clusterstore.VirtualOwnership
+	var err error
+	if previous != nil && previous.recovering {
+		ownership, err = v.gate.backend.(virtualOwnershipReclaimer).reclaim(ctx, previous.value)
+	} else {
+		ownership, err = v.gate.backend.claim(ctx, entry.key)
+	}
 	if err != nil {
+		v.mu.Lock()
+		if errors.Is(err, clusterstore.ErrVirtualOwnershipConflict) && ownership.Owner.InstanceID == [16]byte{} {
+			entry.ownership = nil
+		} else if _, ok := v.gate.backend.(virtualOwnershipReclaimer); ok && (errors.Is(err, clusterstore.ErrRaftOutcomeUnknown) || previous != nil && previous.recovering) && ownership.Owner.InstanceID != [16]byte{} {
+			entry.ownership = &virtualOwnershipState{value: ownership, recovering: true}
+		}
+		v.mu.Unlock()
 		return err
 	}
 	v.mu.Lock()
@@ -163,6 +218,15 @@ func (v *virtualCoordinator) claimOwnership(entry *virtualActivation) error {
 		return vivid.ErrorActorSystemStopped
 	}
 	return v.gate.backend.validate(ctx, ownership)
+}
+
+// 恢复和普通创建共用并发名额；retiring 同时阻止后续请求重复登记恢复任务。
+func (v *virtualCoordinator) retryOwnershipLocked(entry *virtualActivation) {
+	state := entry.ownership
+	if state != nil && state.recovering && !state.retiring && !entry.creating {
+		state.retiring = true
+		v.waiting = append(v.waiting, entry)
+	}
 }
 
 func (v *virtualCoordinator) validateOwnership(entry *virtualActivation) error {
@@ -198,11 +262,19 @@ func (v *virtualCoordinator) releaseOwnership(entry *virtualActivation) {
 	}
 	entry.ownership = nil
 	after := state.after
+	state.after = nil
 	var queued []virtualDelivery
 	if err == nil && len(entry.queue) > 0 && !v.closed {
 		v.waiting = append(v.waiting, entry)
 	} else {
-		delete(v.entries, entry.key)
+		_, recoverable := v.gate.backend.(virtualOwnershipReclaimer)
+		if err != nil && !errors.Is(err, clusterstore.ErrVirtualOwnershipConflict) && recoverable && !v.closed && v.drain == nil {
+			state.recovering, state.retiring = true, false
+			state.move = nil
+			entry.ownership = state
+		} else if v.entries[entry.key] == entry {
+			delete(v.entries, entry.key)
+		}
 		queued, entry.queue = entry.queue, nil
 		v.pending -= len(queued)
 	}
