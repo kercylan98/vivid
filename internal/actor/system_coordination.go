@@ -170,3 +170,14 @@ func coordinationInitialConfig(options *vivid.ActorSystemClusterOptions, id uint
 	slices.Sort(config.Voters)
 	return config
 }
+
+func (s *System) ReplaceCoordinationMember(request vivid.CoordinationMemberReplacement) vivid.Future[vivid.CoordinationMemberReplacementStatus] {
+	ref, err := s.coordinationTarget()
+	if err == nil {
+		err = request.Validate()
+	}
+	if err != nil {
+		return future.NewFutureFail[vivid.CoordinationMemberReplacementStatus](err)
+	}
+	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationMemberReplacementStatus](s.Ask(ref, clusterstore.CoordinationReplacementRequest{Request: request}, 0))
+}

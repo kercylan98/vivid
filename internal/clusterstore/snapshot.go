@@ -85,11 +85,20 @@ func Restore(data []byte) (*Store, error) {
 		if key == memberRegistrationKey && !validMemberRegistration(payload[keyBytes:keyBytes+valueBytes]) {
 			return nil, ErrInvalidSnapshot
 		}
+		if strings.HasPrefix(key, virtualStatePrefix) && (!validVirtualState(key, payload[keyBytes:keyBytes+valueBytes]) || binary.LittleEndian.Uint64(payload[keyBytes:keyBytes+8]) >= revision) {
+			return nil, ErrInvalidSnapshot
+		}
 		if strings.HasPrefix(key, virtualSessionPrefix) {
 			session, err := decodeVirtualSession(payload[keyBytes : keyBytes+valueBytes])
-			if err != nil || key != VirtualSessionKey(session.Owner.InstanceID) {
+			if err != nil || key != VirtualSessionKey(session.Owner.InstanceID) || session.OpenedAt >= revision {
 				return nil, ErrInvalidSnapshot
 			}
+			if session.Fenced {
+				store.fences = append(store.fences, key)
+			}
+		}
+		if strings.HasPrefix(key, virtualOwnershipPrefix) {
+			store.indexOwnership(key, nil, payload[keyBytes:keyBytes+valueBytes])
 		}
 		if _, exists := store.records[key]; exists {
 			return nil, ErrInvalidSnapshot
@@ -107,7 +116,13 @@ func Restore(data []byte) (*Store, error) {
 	if len(payload) != 0 {
 		return nil, ErrInvalidSnapshot
 	}
+	if err := store.checkMemberReplacement(); err != nil {
+		return nil, err
+	}
 	if err := store.checkLearnerReservations(); err != nil {
+		return nil, err
+	}
+	if err := store.restoreSessions(); err != nil {
 		return nil, err
 	}
 	return store, nil

@@ -352,7 +352,7 @@ func (s *RaftStorage) prepareWithSnapshot(update RaftUpdate, snapshot []byte) (r
 		// 自投票必须具有本地竞选资格，回应其他成员则不要求本地已经收到其晋升日志。
 		// 每任期唯一选票仍由前面的硬状态检查保证，存储接纳不代表该票可计入多数派。
 		if hard.Vote == s.config.NodeID {
-			if !configurationQuorum(s.config, state.configuration).voter(hard.Vote) {
+			if !configurationCampaignVoter(s.config, state.configuration, hard.Vote) {
 				return raftChange{}, ErrInvalidRaftUpdate
 			}
 		} else if !configurationMember(s.config, state.configuration, s.config.NodeID) || !configurationMember(s.config, state.configuration, hard.Vote) {

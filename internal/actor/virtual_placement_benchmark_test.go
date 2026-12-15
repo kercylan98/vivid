@@ -55,6 +55,23 @@ func BenchmarkVirtualPlacementTCP(b *testing.B) {
 	}
 }
 
+// BenchmarkVirtualPlacementPreferred 测量在 1000 个成员中优先选择指定机房的候选排序。
+func BenchmarkVirtualPlacementPreferred(b *testing.B) {
+	members := make([]vivid.ClusterMember, 1000)
+	for i := range members {
+		members[i] = vivid.ClusterMember{Address: fmt.Sprintf("127.0.0.1:%d", 10000+i), Status: vivid.ClusterMemberStatusUp}
+		if i%2 == 0 {
+			members[i].DataCenter = "east"
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if len(virtualCandidates(virtualKey{"worker", "one"}, members, "east")) != len(members) {
+			b.Fatal("候选数量不符")
+		}
+	}
+}
+
 // BenchmarkVirtualPlacementCandidates 只分解冷选址的成员过滤和排序，不包含快照查询与网络发现。
 func BenchmarkVirtualPlacementCandidates(b *testing.B) {
 	for _, count := range []int{10, 1000, 10000} {
@@ -65,7 +82,7 @@ func BenchmarkVirtualPlacementCandidates(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				if len(virtualCandidates(virtualKey{"worker", "one"}, members)) != count {
+				if len(virtualCandidates(virtualKey{"worker", "one"}, members, "")) != count {
 					b.Fatal("候选数量不符")
 				}
 			}

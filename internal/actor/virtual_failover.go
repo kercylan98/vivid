@@ -59,6 +59,17 @@ func (c *virtualOwnershipClient) recoverOwnership(ctx context.Context, ownership
 		return false, err
 	}
 	if !exists {
+		// 读取原归属之后，封禁回收可能已同时删除会话与归属；再次确认，避免把正常回收当成损坏。
+		current, owned, err := c.lookup(ctx, virtualKey{ownership.Kind, ownership.Name})
+		if err != nil {
+			return false, err
+		}
+		if !owned {
+			return true, nil
+		}
+		if current != ownership {
+			return false, clusterstore.ErrVirtualOwnershipConflict
+		}
 		return false, clusterstore.ErrInvalidVirtualSession
 	}
 	if !session.Fenced {
@@ -70,7 +81,7 @@ func (c *virtualOwnershipClient) recoverOwnership(ctx context.Context, ownership
 			return false, err
 		}
 	}
-	// 会话墓碑不可删除或恢复，旧所有者的迟到续约不能再次获得业务准入。
+	// 若封禁记录已被回收，原代次也已失效，条件释放不会删除新的归属。
 	if err := c.release(ctx, ownership); err != nil {
 		return false, err
 	}

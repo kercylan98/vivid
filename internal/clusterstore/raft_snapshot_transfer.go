@@ -132,7 +132,7 @@ func (t *RaftSnapshotTransfer) Step(p SnapshotPacket, now time.Time) (*SnapshotF
 		frame, err := t.receive(p, now, address)
 		return frame, nil, err
 	}
-	if p.ID.From != t.node.config.NodeID || !t.node.quorum().voter(p.ID.From) || !t.member(p.ID.To) && !t.node.bootstrapReplica(p.ID.To) {
+	if p.ID.From != t.node.config.NodeID || t.node.role != RaftLeader || !t.member(p.ID.To) && !t.node.bootstrapReplica(p.ID.To) {
 		return nil, nil, ErrInvalidSnapshotPacket
 	}
 	if t.node.bootstrapReplica(p.ID.To) {

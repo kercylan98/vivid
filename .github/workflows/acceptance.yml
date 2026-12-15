@@ -1,0 +1,96 @@
+name: Cluster acceptance
+
+on:
+  push:
+    branches: [main, dev]
+    paths: ['**/*.go', go.mod, go.sum, 'scripts/validate.ps1', '.github/workflows/acceptance.yml']
+  pull_request:
+    paths: ['**/*.go', go.mod, go.sum, 'scripts/validate.ps1', '.github/workflows/acceptance.yml']
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Short acceptance or repeated fault scenarios'
+        type: choice
+        options: [short, soak]
+        default: short
+      repetitions:
+        description: 'Repeat each test (1-100); soak uses at least 20'
+        type: number
+        default: 1
+      seed:
+        description: 'Numeric shuffle/storage seed, up to 18 digits'
+        type: string
+        default: '1'
+      max_procs:
+        description: 'GOMAXPROCS and test parallelism (1-8); package parallelism stays 1'
+        type: number
+        default: 2
+      storage_rounds:
+        description: 'Storage write/compact/reopen rounds (1-256); soak uses at least 64'
+        type: number
+        default: 8
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acceptance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  acceptance:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire Go 1.27 (failure is fatal; no fallback)
+        id: go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Record toolchain acquisition failure
+        if: failure() && steps.go.outcome == 'failure'
+        run: |
+          New-Item -ItemType Directory -Force '${{ runner.temp }}/vivid-validation/setup' | Out-Null
+          @{ status='failed'; stage='setup-go'; required='Go 1.27'; commit='${{ github.sha }}'; error='Unable to acquire required Go 1.27; no fallback is allowed.' } | ConvertTo-Json | Set-Content '${{ runner.temp }}/vivid-validation/setup/summary.json'
+          Write-Error 'Unable to acquire required Go 1.27. Supply it on a runner or make it available to setup-go; do not lower go.mod.'
+      - name: Run acceptance
+        env:
+          ACCEPTANCE_INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          $parameters = @{ profile='short'; repetitions=1; seed='1'; max_procs=2; storage_rounds=8 }
+          $requested = $env:ACCEPTANCE_INPUTS | ConvertFrom-Json -AsHashtable
+          foreach ($key in $requested.Keys) { $parameters[$key] = $requested[$key] }
+          New-Item -ItemType Directory -Force '${{ runner.temp }}/vivid-validation' | Out-Null
+          $parameters | ConvertTo-Json | Set-Content '${{ runner.temp }}/vivid-validation/dispatch.json'
+          $count = [int]$parameters.repetitions
+          $rounds = [int]$parameters.storage_rounds
+          if ($count -lt 1 -or $count -gt 100 -or $rounds -lt 1 -or $rounds -gt 256) {
+            throw 'Repetitions must be 1-100 and storage_rounds must be 1-256.'
+          }
+          $timeout = 15
+          if ($parameters.profile -eq 'soak') {
+            $count = [Math]::Max(20, $count)
+            $rounds = [Math]::Max(64, $rounds)
+            $timeout = 90
+          }
+          ./scripts/validate.ps1 -Mode Acceptance -Count $count -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -StorageRounds $rounds -TimeoutMinutes $timeout -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
+      - name: Upload acceptance logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vivid-validation
+          if-no-files-found: error
+          retention-days: 14

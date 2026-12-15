@@ -85,7 +85,11 @@ func TestRaftNodeConfiguration_PhasePublication(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, status.Removed)
 			} else {
-				require.NotEmpty(t, node.quorum().outgoing)
+				if stage == "joint" {
+					require.NotEmpty(t, node.quorum().outgoing)
+				} else {
+					require.Empty(t, node.quorum().outgoing, "完成记录已持久化，选举使用新组")
+				}
 				require.EqualValues(t, 1, node.configurationVersion())
 			}
 		})
@@ -231,8 +235,12 @@ func TestRaftNodeConfiguration_ProcessCrash(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, stage != "commit", status.Joint)
 			require.Equal(t, stage == "commit", status.Removed)
-			if status.Joint {
+			if stage == "joint" {
 				require.Equal(t, []uint64{1, 2, 3}, node.quorum().outgoing)
+			} else if stage == "final" {
+				require.Empty(t, node.quorum().outgoing)
+				require.Equal(t, []uint64{4, 5}, node.quorum().incoming)
+				require.True(t, node.canCampaign(), "未提交完成记录的旧 voter 可凭新组多数派恢复复制")
 			} else {
 				require.EqualValues(t, 2, status.ConfigurationVersion)
 				require.Empty(t, node.quorum().outgoing)

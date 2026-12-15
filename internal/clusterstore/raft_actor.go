@@ -347,12 +347,16 @@ func (a *RaftActor) schedule(ctx raftRuntimeContext) {
 }
 
 func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
+	if err := a.compactApplied(); err != nil {
+		a.fail(err)
+		return
+	}
 	if err := a.transfer.Expire(now); err != nil {
 		a.fail(err)
 		return
 	}
 	if a.node.role != RaftLeader {
-		if a.node.quorum().voter(a.node.config.NodeID) && !now.Before(a.electionDeadline) {
+		if a.node.canCampaign() && !now.Before(a.electionDeadline) {
 			out, err := a.node.Campaign()
 			if err != nil {
 				a.fail(err)

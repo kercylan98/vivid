@@ -1,6 +1,7 @@
 import rawResults from '../../public/benchmarks/results.json';
 import learnerResults from '../../public/benchmarks/learner-query.json';
 import controlResults from '../../public/benchmarks/control-routing.json';
+import placementResults from '../../public/benchmarks/placement.json';
 
 // JSON 样本依次为 ns/op、B/op、allocs/op；绘图脚本校验列数。
 type Sample = number[];
@@ -18,12 +19,28 @@ type BenchmarkGroup = {
 };
 
 const results: { groups: Record<string, BenchmarkGroup> } = {
-  groups: { ...rawResults.groups, ...learnerResults.groups, ...controlResults.groups },
+  groups: { ...rawResults.groups, ...learnerResults.groups, ...controlResults.groups, ...placementResults.groups },
 };
 
 export function BenchmarkDataLink() {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
-  return <a href={`${basePath}/benchmarks/results.json`}>下载基准原始数据（JSON）</a>;
+  const sources = [
+    ['results', '核心基准'],
+    ['learner-query', 'Learner 查询'],
+    ['control-routing', '虚拟路由与会话'],
+    ['placement', '候选节点排序'],
+  ];
+  return (
+    <span>
+      基准原始数据（JSON）：{' '}
+      {sources.map(([file, label], index) => (
+        <span key={file}>
+          {index > 0 && ' · '}
+          <a href={`${basePath}/benchmarks/${file}.json`}>{label}</a>
+        </span>
+      ))}
+    </span>
+  );
 }
 
 function median(samples: Sample[], column: number): number {

@@ -328,6 +328,7 @@ func TestVirtualRoute_TCPQueuedDeliveryLosesOwnershipBeforeExecution(t *testing.
 	require.Equal(t, virtual.DeliveryAccepted, status, "先确认真实 TCP 业务已入队")
 	replacementOwner, err := clusterstore.NewVirtualOwner("replacement.example:9000")
 	require.NoError(t, err)
+	openOwnershipSession(t, n.systems[leader], n.refs[leader], replacementOwner)
 	change, err := clusterstore.ClaimVirtualOwnership("worker", "one", replacementOwner, first.Generation)
 	require.NoError(t, err)
 	next, _, err := n.changeOwnership(t, leader, change)

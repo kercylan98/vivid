@@ -9,6 +9,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCoordinationConfiguration_ReplaceMember(t *testing.T) {
+	network := knownConfigurationNetwork(t)
+	leader := network.nodes[1]
+	config := vivid.CoordinationConfiguration{Stable: vivid.CoordinationMembers{Version: 1, Voters: []uint64{1, 2, 3}, Learners: []uint64{4, 5}}}
+	_, err := config.ReplaceMember(3, 2)
+	require.ErrorIs(t, err, vivid.ErrorCoordinationConflict)
+	remove, err := config.ReplaceMember(5, 4)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{4}, remove.Learners)
+	change, err := config.ReplaceMember(3, 4)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{1, 2, 3}, config.Stable.Voters)
+	require.Equal(t, []uint64{4, 5}, config.Stable.Learners)
+	require.Equal(t, config.Stable.Version, change.ExpectedVersion)
+	network.blocked[3] = true
+	_, out, err := leader.proposeConfiguration(change.Voters, change.Learners)
+	require.NoError(t, err)
+	network.queue = out
+	drainConfigurationNetwork(t, network)
+	_, out, err = leader.completeConfiguration()
+	require.NoError(t, err)
+	network.queue = out
+	drainConfigurationNetwork(t, network)
+	require.Equal(t, []uint64{1, 2, 4}, leader.quorum().incoming)
+	require.True(t, leader.member(5))
+	require.False(t, leader.member(3))
+	_, _, err = leader.proposeConfiguration(change.Voters, []uint64{3, 5})
+	require.ErrorIs(t, err, ErrRaftConfigurationConflict, "已退役的初始编号不得回加")
+}
+
 func TestCoordinationConfiguration_PublicUnknownPreservesProposal(t *testing.T) {
 	driver, ctx, gate := newIncomingConfigurationDriver(t, []uint64{1}, []uint64{2, 3})
 	ctx.scheduler = new(electionTestScheduler)

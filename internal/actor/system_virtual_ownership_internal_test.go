@@ -9,6 +9,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func openOwnershipSession(t *testing.T, system vivid.ActorSystem, ref vivid.ActorRef, owner clusterstore.VirtualOwner) {
+	t.Helper()
+	command, err := (clusterstore.VirtualSession{Owner: owner, FailureTimeout: time.Second}).Command()
+	require.NoError(t, err)
+	reply, err := system.Ask(ref, clusterstore.RaftRuntimeExecute{Command: command}, 3*time.Second).Result()
+	require.NoError(t, err)
+	execution := reply.(clusterstore.RaftRuntimeExecution)
+	require.NoError(t, execution.Err)
+	require.True(t, execution.Result.Applied)
+}
+
 func (n *raftRuntimeNetwork) ownership(t *testing.T, id uint64, kind, name string) (clusterstore.VirtualOwnership, bool) {
 	t.Helper()
 	key, err := clusterstore.VirtualOwnershipKey(kind, name)
@@ -35,6 +46,7 @@ func TestSystem_VirtualOwnershipCompetitionAndPartition(t *testing.T) {
 	for id := uint64(1); id <= 2; id++ {
 		owner, err := clusterstore.NewVirtualOwner(n.refs[id].GetAddress())
 		require.NoError(t, err)
+		openOwnershipSession(t, n.systems[leader], n.refs[leader], owner)
 		claim, err := clusterstore.ClaimVirtualOwnership("counter", "one", owner, 0)
 		require.NoError(t, err)
 		claims = append(claims, claim)
@@ -81,6 +93,7 @@ func TestSystem_VirtualOwnershipCompetitionAndPartition(t *testing.T) {
 	nextOwner, err := clusterstore.NewVirtualOwner(claimed.Owner.Address)
 	require.NoError(t, err)
 	require.NotEqual(t, claimed.Owner.InstanceID, nextOwner.InstanceID)
+	openOwnershipSession(t, n.systems[nextLeader], n.refs[nextLeader], nextOwner)
 	transfer, err := clusterstore.ClaimVirtualOwnership("counter", "one", nextOwner, claimed.Generation)
 	require.NoError(t, err)
 	transferred, execution, err := n.changeOwnership(t, nextLeader, transfer)
@@ -102,6 +115,7 @@ func TestSystem_VirtualOwnershipSnapshotAndWALRecovery(t *testing.T) {
 	leader := n.leader(t, 1, 2, 3)
 	owner, err := clusterstore.NewVirtualOwner(n.refs[leader].GetAddress())
 	require.NoError(t, err)
+	openOwnershipSession(t, n.systems[leader], n.refs[leader], owner)
 	claim, err := clusterstore.ClaimVirtualOwnership("counter", "订单/a", owner, 0)
 	require.NoError(t, err)
 	claimed, _, err := n.changeOwnership(t, leader, claim)
@@ -135,6 +149,7 @@ func TestSystem_VirtualOwnershipSnapshotAndWALRecovery(t *testing.T) {
 	require.Equal(t, kept, current, "共识节点重启不改变已有所有者的启动身份与代次")
 	restarted, err := clusterstore.NewVirtualOwner(owner.Address)
 	require.NoError(t, err)
+	openOwnershipSession(t, n.systems[leader], n.refs[leader], restarted)
 	newClaim, err := clusterstore.ClaimVirtualOwnership(claimed.Kind, claimed.Name, restarted, 0)
 	require.NoError(t, err)
 	reacquired, execution, err := n.changeOwnership(t, leader, newClaim)

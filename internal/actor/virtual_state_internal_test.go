@@ -1,0 +1,186 @@
+package actor
+
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kercylan98/vivid"
+	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/stretchr/testify/require"
+)
+
+type snapshotWorker struct {
+	data       []byte
+	save       vivid.VirtualStateSaver
+	restoreErr error
+	onRestore  func()
+}
+
+func (w *snapshotWorker) OnRestoreVirtualState(data []byte, save vivid.VirtualStateSaver) error {
+	w.data, w.save = data, save
+	if w.onRestore != nil {
+		w.onRestore()
+	}
+	return w.restoreErr
+}
+
+func (w *snapshotWorker) OnReceive(ctx vivid.ActorContext) {
+	switch message := ctx.Message().(type) {
+	case *Ref:
+		ctx.Reply(ctx.Ref())
+	case func(*snapshotWorker):
+		message(w)
+		ctx.Reply(true)
+	}
+}
+
+func TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite(t *testing.T) {
+	n, members := newFailoverNetwork(t)
+	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: 500 * time.Millisecond, HeartbeatInterval: 50 * time.Millisecond, FailureTimeout: 600 * time.Millisecond}
+	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) })
+	a := newFailoverSystem(t, n, 4, options, provider)
+	b := newFailoverSystem(t, n, 5, options, provider)
+	caller := newFailoverSystem(t, n, 6, options, nil)
+	waitPlacementMembers(t, caller, a.Ref().GetAddress(), b.Ref().GetAddress())
+	ref := caller.VirtualRef("worker", "one")
+	initial, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
+	require.NoError(t, err)
+	physical := initial.(vivid.ActorRef)
+	old, next, id := a, b, uint64(4)
+	if physical.GetAddress() == b.Ref().GetAddress() {
+		old, next, id = b, a, 5
+	}
+	saved, late := make(chan error, 1), make(chan error, 1)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	inFlight := old.Ask(physical, func(w *snapshotWorker) {
+		saved <- w.save([]byte("committed"))
+		<-release
+		late <- w.save([]byte("stale"))
+	}, 12*time.Second)
+	require.NoError(t, receiveRetryResult(t, saved))
+	n.partition(id)
+	var replacement vivid.ActorRef
+	require.Eventually(t, func() bool {
+		value, err := caller.Ask(ref, caller.Ref(), 2*time.Second).Result()
+		if err != nil {
+			return false
+		}
+		replacement = value.(vivid.ActorRef)
+		return replacement.GetAddress() == next.Ref().GetAddress()
+	}, 7*time.Second, 40*time.Millisecond)
+	restored := make(chan string, 1)
+	require.NoError(t, next.Ask(replacement, func(w *snapshotWorker) { restored <- string(w.data) }, 2*time.Second).Wait())
+	require.Equal(t, "committed", <-restored)
+	// 接管方尚未修改版本，此时旧回调只能由归属校验拦截。
+	n.partition()
+	unblock()
+	require.ErrorIs(t, receiveRetryResult(t, late), vivid.ErrorVirtualStateConflict)
+	require.NoError(t, inFlight.Wait())
+	require.NoError(t, next.Ask(replacement, func(w *snapshotWorker) { saved <- w.save([]byte("next")) }, 2*time.Second).Wait())
+	require.NoError(t, <-saved)
+}
+
+func TestVirtualState_RejectsLocalActivation(t *testing.T) {
+	v := new(virtualCoordinator)
+	_, err := v.restoreVirtualState(new(virtualActivation), new(snapshotWorker))
+	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
+}
+
+func waitStateRetired(t *testing.T, system *System) {
+	t.Helper()
+	v := system.virtualCoordinator
+	require.Eventually(t, func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return len(v.entries) == 0
+	}, 3*time.Second, 10*time.Millisecond)
+}
+
+func TestVirtualState_RestartAndPassivation(t *testing.T) {
+	n := newRaftRuntimeNetwork(t, false, nil)
+	leader := n.leader(t, 1, 2, 3)
+	client := newOwnershipClient(t, n, leader)
+	var broken atomic.Bool
+	restored := make(chan *snapshotWorker, 4)
+	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		w := new(snapshotWorker)
+		if broken.Load() {
+			w.restoreErr = errors.New("unsupported snapshot")
+		}
+		w.onRestore = func() { restored <- w }
+		return w
+	})
+	s := newOwnedVirtualSystem(t, client, time.Second, provider, vivid.VirtualActorOptions{IdleTimeout: time.Hour})
+	ref := s.VirtualRef("worker", "one")
+	invoke := func(fn func(*snapshotWorker)) error { return s.Ask(ref, fn, 3*time.Second).Wait() }
+	var saveErr error
+	require.NoError(t, invoke(func(w *snapshotWorker) { saveErr = w.save([]byte("one")) }))
+	require.NoError(t, saveErr)
+	first := receiveRetryResult(t, restored)
+	require.Nil(t, first.data)
+	original, exists := n.ownership(t, leader, "worker", "one")
+	require.True(t, exists)
+	s.AdvancedTell(true, ref, &RestartMessage{Reason: "recover state"})
+	second := receiveRetryResult(t, restored)
+	require.Equal(t, "one", string(second.data))
+	require.ErrorIs(t, first.save([]byte("old")), vivid.ErrorVirtualStateConflict)
+	require.NoError(t, invoke(func(w *snapshotWorker) { saveErr = w.save([]byte("two")) }))
+	require.NoError(t, saveErr)
+	current, exists := n.ownership(t, leader, "worker", "one")
+	require.True(t, exists)
+	require.Equal(t, original, current)
+	expireVirtualMailbox(waitVirtualMailbox(t, s, "one"))
+	waitStateRetired(t, s)
+	require.ErrorIs(t, second.save(nil), vivid.ErrorVirtualStateConflict)
+	require.NoError(t, invoke(func(*snapshotWorker) {}))
+	third := receiveRetryResult(t, restored)
+	require.Equal(t, "two", string(third.data))
+	current, exists = n.ownership(t, leader, "worker", "one")
+	require.True(t, exists)
+	require.Greater(t, current.Generation, original.Generation)
+	broken.Store(true)
+	s.AdvancedTell(true, ref, &RestartMessage{Reason: "invalid snapshot"})
+	receiveRetryResult(t, restored)
+	waitStateRetired(t, s)
+	require.ErrorIs(t, third.save(nil), vivid.ErrorVirtualStateConflict)
+	var called atomic.Bool
+	require.Error(t, invoke(func(*snapshotWorker) { called.Store(true) }))
+	require.False(t, called.Load())
+	waitStateRetired(t, s)
+	receiveRetryResult(t, restored)
+	broken.Store(false)
+	require.NoError(t, invoke(func(*snapshotWorker) {}))
+	require.Equal(t, "two", string(receiveRetryResult(t, restored).data))
+}
+
+func TestVirtualState_UnknownCommitRetiresInstance(t *testing.T) {
+	n := newRaftRuntimeNetwork(t, false, nil)
+	n.leader(t, 1, 2, 3)
+	var drop atomic.Bool
+	remote := newRemoteControlSystem(t, n, func(p probeRequest) bool {
+		response, ok := p.message.(*clusterstore.RaftControlResponse)
+		return ok && response.Operation == clusterstore.RaftControlExecute && drop.CompareAndSwap(true, false)
+	})
+	client := remoteOwnershipClient(t, remote, n)
+	// 仅丢失状态提交回执，测试期间不触发续约。
+	client.session.interval, client.session.failureTimeout = time.Minute, 5*time.Minute
+	s := newOwnedVirtualSystem(t, client, 400*time.Millisecond, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) }), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
+	ref := s.VirtualRef("worker", "one")
+	var unknown, second error
+	require.NoError(t, s.Ask(ref, func(w *snapshotWorker) {
+		drop.Store(true)
+		unknown = w.save([]byte("charged"))
+		second = w.save([]byte("again"))
+	}, 3*time.Second).Wait())
+	require.ErrorIs(t, unknown, vivid.ErrorVirtualOutcomeUnknown)
+	require.ErrorIs(t, second, vivid.ErrorVirtualStateConflict)
+	waitStateRetired(t, s)
+	var restored string
+	require.NoError(t, s.Ask(ref, func(w *snapshotWorker) { restored = string(w.data) }, 3*time.Second).Wait())
+	require.Equal(t, "charged", restored)
+}

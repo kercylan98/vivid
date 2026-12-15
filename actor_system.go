@@ -120,6 +120,10 @@ type ActorSystem interface {
 	// 预算沿用 admission.Timeout；结果未知后查询 CoordinationLearner 与 CoordinationConfiguration。
 	AdmitCoordinationLearner(admission CoordinationLearnerAdmission) Future[CoordinationConfigurationResult]
 
+	// ReplaceCoordinationMember 在本地Leader保存一次替换意图，正式接纳并追平后自动完成联合变更。
+	// 成功仅表示意图已提交；通过 CoordinationConfiguration 查询进展，超时不撤销意图。
+	ReplaceCoordinationMember(request CoordinationMemberReplacement) Future[CoordinationMemberReplacementStatus]
+
 	// ChangeCoordinationConfiguration 在本地托管 Leader 上提交一次完整目标，不自动转发或重试。
 	// 成功等待稳定并应用；变更预算由 change.Timeout 控制，不套用默认 Ask 超时。
 	// 结果未知时先查询实际配置，不能盲目重发；Close 只结束当前等待。

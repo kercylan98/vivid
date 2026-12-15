@@ -38,6 +38,8 @@ NodeID 跨重启保持稳定，不是启动实例 ID。本成员地址须与 Rem
 
 ## 持久化与超时
 
+协调节点根据日志条数、负载大小和 WAL 占用自动压缩已应用的日志前缀。恢复时先加载快照，再回放后续已提交记录。保留整个节点目录，单独复制 WAL 可能缺少对应快照。
+
 协调更新须先完成本地持久化，再按共识规则推进。提案、竞选、当选、授票、普通日志复制、Leader 提交位置与普通响应中的更高任期刷盘期间，本地诊断可读取此前已提交、已应用的状态；观察到有效的更高任期消息后，节点会先撤销旧角色，并停止发送旧任期的投票请求、授票、复制应答与 Leader 广播。已取得多数派确认的提交仍会在刷盘后应用。`CoordinationStatus` 的任期与提交位置只反映已完成的持久化，不能据此确认在途操作。心跳、授票、复制确认与一致性读取仍可能等待存储，部署时须同时评估存储尾延迟与网络延迟。
 
 恢复会保留尚未完成的成员变更，由取得所需多数派的 Leader 继续推进。请求超时或原节点退出不撤销已经持久化的变更。
@@ -55,6 +57,46 @@ NodeID 跨重启保持稳定，不是启动实例 ID。本成员地址须与 Rem
 启用[指标](/docs/config/metrics#协调存储)后，可直接读取系统 Metrics 快照排查持久化等待，无须等待 `CoordinationStatus` 应答。指标描述存储调用，不证明多数派已提交或节点健康。
 
 存储 I/O 失败后，节点停止参与协调。排除故障并完成关闭后，须使用原 WAL 恢复（`Create: false`）；不能将错误或超时当作写入未生效的证明。
+
+## 业务备份与灾难恢复
+
+`pkg/bootstrap` 提供离线业务备份工具。先停止选定协调副本，保留完整节点目录，再用该副本的原始集群配置导出：
+
+```go
+err := bootstrap.ExportVirtualActorBackup("business.backup", sourceCluster)
+```
+
+`sourceCluster` 是 `*vivid.ActorSystemClusterOptions`，包含原始名称、协调成员表、初始角色以及该副本的 `Coordination.NodeID` 和 `Coordination.Path`。导出要求 WAL 已存在且未被占用，`Create` 不影响导出。工具加载快照并回放该副本持久化的已提交日志，只保存虚拟 Actor 最近成功提交的完整业务快照。副本可能落后于原组；离线导出不联络多数派，不保证包含原组最新数据，也不保存尚未通过 `VirtualStateSaver` 提交的内存状态。
+
+灾备时选择从未使用的新集群名称、新成员地址和独立 WAL 路径，为每个初始协调节点使用**同一份备份**及相同的新名称、成员表和初始角色分别恢复：
+
+```go
+targetCluster := vivid.NewActorSystemClusterOptions(
+    vivid.WithActorSystemClusterName("orders-recovered"),
+    vivid.WithActorSystemClusterCoordinationMembers(map[uint64]string{
+        10: "127.0.0.1:9201",
+    }),
+    vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{
+        NodeID: 10, Path: "recovered-10.wal", Create: false,
+    }),
+    vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{}),
+)
+if err := bootstrap.RestoreVirtualActorBackup("business.backup", targetCluster); err != nil {
+    return err
+}
+
+system := bootstrap.NewActorSystem(
+    vivid.WithActorSystemRemoting("127.0.0.1:9201"),
+    vivid.WithActorSystemClusterOptions(func(o *vivid.ActorSystemClusterOptions) {
+        *o = *targetCluster
+    }),
+    // 按原 kind 注册实现 StatefulVirtualActor 的业务 Provider。
+)
+```
+
+恢复拒绝与备份来源相同的集群名称、Learner 的首次引导凭据及已有 WAL，不能注入运行节点。新组仅保存业务逻辑身份和快照内容；旧归属、托管会话、代次、成员变更、任期和选票不延续。以 `Create: false` 启动这些节点后，等待新组形成多数派，按原 kind/name 访问；`OnRestoreVirtualState` 收到恢复内容，新的激活取得新组代次。所有发送节点同步改用新集群声明。原组与新组之间的外部存储隔离、流量切换和副作用去重由应用负责；代次不能跨两个组比较。
+
+备份和恢复都校验格式、校验和、条数与容量。备份不覆盖已有文件；恢复先刷盘完整快照和候选 WAL，最后无覆盖发布最终 WAL 名称作为恢复入口。发布前中断可能留下未引用文件，发布后即能恢复完整初始状态；返回 I/O 错误时最终入口可能已经发布，应保留目录并检查，不能据此清空重建。校验和用于发现损坏，不提供认证；备份应通过可信通道保存和传递。这些边界不代替文件系统和存储设备的持久化承诺。
 
 ## 启动、查询与停止
 
@@ -150,7 +192,25 @@ if err != nil {
 fmt.Println(result.Version)
 ```
 
-目标编号须为初始成员或已经接纳的成员，接口不会登记或接纳新编号。省略的成员将移除。新 voter 必须是当前 Learner，且已由本任 Leader 确认追平；接口不等待尚未追平的晋升，也不自动转发或重试。驱动自动完成两阶段，无须调用方编排。
+目标只能包含当前成员，省略的成员将移除，退役编号不能回加。新 voter 必须是本任 Leader 已确认追平的 Learner。变更先取得新旧两组多数派，再由新组完成最终交接，驱动自动推进两阶段。最终记录已复制到新组多数派后，即使旧 Leader 退出或最终提交通知丢失，新组也能重新选主并继续提交；仍须满足相应阶段所需的多数派。
+
+失盘或迁址时，先用新编号和新地址接纳 Learner。用当前配置的 `cfg.ReplaceMember(oldID, learnerID)` 生成变更，检查错误后调用 `system.ChangeCoordinationConfiguration(change)` 提交。
+
+需要在接纳后自动等待追平并替换时，可在完成目标预留后声明持久化意图：
+
+```go
+intent, err := system.ReplaceCoordinationMember(vivid.CoordinationMemberReplacement{
+    OldID: 1, LearnerID: prepared.ID,
+}).Result()
+if err != nil {
+    return err
+}
+fmt.Println(intent.Revision, intent.Phase)
+```
+
+随后按前述流程启动并接纳目标。声明成功只表示意图已提交，框架在本任 Leader 确认目标追平后自动变更；换届和原 WAL 重启会继续推进。通过 `CoordinationConfiguration().Replacement` 查询等待接纳、等待追平、变更中、完成、过期或已取消阶段。其他成员变更使基准配置不再匹配时，意图会过期，不自动替换不同配置。
+
+首次声明 `ExpectedRevision` 为 0，修正或取消使用查询到的 `Replacement.Revision`。取消传入 `Cancel: true`，省略两个编号；已经进入联合阶段不能取消。`Timeout` 默认 5 秒，只等待意图提交；错误或结果未知后先查询意图和实际配置。旧编号完成退役后不能借重启或启动声明恢复投票权。
 
 `Timeout` 默认 5 秒，负值无效，包含内部排队，不套用系统默认 Ask 超时。排队中尚未开始就超时会明确拒绝；开始后超时、失权或存储失败可能返回 `ErrorCoordinationOutcomeUnknown`。用 `errors.As` 读取 `*vivid.CoordinationChangeError` 可取得提案位置，随后查询实际配置核对目标，不能盲目重发。关闭 Future 或停止等待不撤销已投递请求，未取得提案位置也不能证明请求未开始。
 

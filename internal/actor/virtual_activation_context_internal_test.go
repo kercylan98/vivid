@@ -191,6 +191,7 @@ func TestVirtualActivationContext_TCPGenerationAndDelayedFencedWrite(t *testing.
 	// 内部 CAS 模拟归属已被重新分配；旧物理实例仍存活时也不能读到新代次。
 	replacementOwner, err := clusterstore.NewVirtualOwner(address)
 	require.NoError(t, err)
+	openOwnershipSession(t, owner, owner.coordinationRef, replacementOwner)
 	change, err := clusterstore.ClaimVirtualOwnership("worker", "one", replacementOwner, second.activation.Generation)
 	require.NoError(t, err)
 	result, err := owner.Ask(owner.coordinationRef, change.Request(time.Second), time.Second).Result()

@@ -113,6 +113,7 @@ type virtualOwnershipGate struct {
 }
 
 type virtualOwnershipState struct {
+	move       *virtualMove
 	value      clusterstore.VirtualOwnership
 	deadline   time.Time
 	retiring   bool
@@ -192,6 +193,9 @@ func (v *virtualCoordinator) releaseOwnership(entry *virtualActivation) {
 	cancel()
 	v.mu.Lock()
 	v.failDrainLocked(err)
+	if state.move != nil {
+		state.move.done <- err == nil && !v.closed && v.drain == nil
+	}
 	entry.ownership = nil
 	after := state.after
 	var queued []virtualDelivery

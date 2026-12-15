@@ -310,12 +310,12 @@ func TestVirtualFailover_TCPConcurrentReclaimPreservesNextGeneration(t *testing.
 	require.NoError(t, err)
 	session, err := c.writeSession(context.Background(), clusterstore.VirtualSession{Owner: owner, FailureTimeout: time.Second})
 	require.NoError(t, err)
-	session.Fenced = true
-	_, err = c.writeSession(context.Background(), session)
-	require.NoError(t, err)
 	change, err := clusterstore.ClaimVirtualOwnership("worker", "one", owner, 0)
 	require.NoError(t, err)
 	n.command(t, leader, change.Request(0).Command)
+	session.Fenced = true
+	_, err = c.writeSession(context.Background(), session)
+	require.NoError(t, err)
 	ownership, _, err := c.lookup(context.Background(), virtualKey{"worker", "one"})
 	require.NoError(t, err)
 	var group sync.WaitGroup
@@ -339,6 +339,7 @@ func TestVirtualFailover_TCPConcurrentReclaimPreservesNextGeneration(t *testing.
 	}
 	replacement, err := clusterstore.NewVirtualOwner("new.example:9001")
 	require.NoError(t, err)
+	openOwnershipSession(t, n.systems[leader], n.refs[leader], replacement)
 	change, err = clusterstore.ClaimVirtualOwnership("worker", "one", replacement, 0)
 	require.NoError(t, err)
 	n.command(t, leader, change.Request(0).Command)
@@ -349,6 +350,59 @@ func TestVirtualFailover_TCPConcurrentReclaimPreservesNextGeneration(t *testing.
 	require.True(t, exists)
 	require.Greater(t, current.Generation, ownership.Generation)
 	require.Equal(t, replacement, current.Owner)
+}
+
+func TestVirtualFailover_TCPReclaimedSessionRechecksOwnership(t *testing.T) {
+	n := newRaftRuntimeNetwork(t, false, nil)
+	leader := n.leader(t, 1, 2, 3)
+	s := newRemoteControlSystem(t, n, nil)
+	c := remoteOwnershipClient(t, s, n)
+	owner, err := clusterstore.NewVirtualOwner("dead.example:9001")
+	require.NoError(t, err)
+	session, err := c.writeSession(context.Background(), clusterstore.VirtualSession{Owner: owner, FailureTimeout: time.Second})
+	require.NoError(t, err)
+	change, err := clusterstore.ClaimVirtualOwnership("worker", "reclaimed", owner, 0)
+	require.NoError(t, err)
+	n.command(t, leader, change.Request(0).Command)
+	ownership, exists, err := c.lookup(context.Background(), virtualKey{"worker", "reclaimed"})
+	require.NoError(t, err)
+	require.True(t, exists)
+	session.Fenced = true
+	session, err = c.writeSession(context.Background(), session)
+	require.NoError(t, err)
+	position := session.Revision
+	for range 256 {
+		next, err := clusterstore.NewVirtualOwner("dead.example:9001")
+		require.NoError(t, err)
+		pending := clusterstore.VirtualSession{Owner: next, FailureTimeout: time.Second, OpenedAt: position}
+		command, err := pending.Command()
+		require.NoError(t, err)
+		pending.Revision = n.command(t, leader, command)
+		pending.Fenced = true
+		command, err = pending.Command()
+		require.NoError(t, err)
+		position = n.command(t, leader, command)
+	}
+	_, exists, err = c.readSession(context.Background(), owner)
+	require.NoError(t, err)
+	require.False(t, exists)
+	recovered, err := c.recoverOwnership(context.Background(), ownership)
+	require.NoError(t, err)
+	require.True(t, recovered, "旧归属查询后发生整会话回收仍能继续恢复")
+	replacement, err := clusterstore.NewVirtualOwner("new.example:9001")
+	require.NoError(t, err)
+	_, err = c.writeSession(context.Background(), clusterstore.VirtualSession{Owner: replacement, FailureTimeout: time.Second, OpenedAt: position})
+	require.NoError(t, err)
+	change, err = clusterstore.ClaimVirtualOwnership("worker", "reclaimed", replacement, 0)
+	require.NoError(t, err)
+	n.command(t, leader, change.Request(0).Command)
+	recovered, err = c.recoverOwnership(context.Background(), ownership)
+	require.False(t, recovered)
+	require.ErrorIs(t, err, clusterstore.ErrVirtualOwnershipConflict)
+	current, exists, err := c.lookup(context.Background(), virtualKey{"worker", "reclaimed"})
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.Equal(t, replacement, current.Owner, "旧恢复不得删除已经换代的归属")
 }
 
 func TestVirtualFailover_DrainDoesNotReopenFencedHost(t *testing.T) {

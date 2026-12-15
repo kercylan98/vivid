@@ -15,11 +15,12 @@ import (
 
 // virtualCluster 只为已取得并发名额的投递启动任务，没有额外等待队列。
 type virtualCluster struct {
-	router  *virtualRouter
-	client  *virtualOwnershipClient
-	ctx     context.Context
-	cancel  context.CancelFunc
-	workers sync.WaitGroup // 协调器锁内登记；关闭准入后才等待
+	router    *virtualRouter
+	client    *virtualOwnershipClient
+	ctx       context.Context
+	cancel    context.CancelFunc
+	workers   sync.WaitGroup // 协调器锁内登记；关闭准入后才等待
+	balancing bool
 }
 
 func (s *System) initializeVirtualCluster() error {

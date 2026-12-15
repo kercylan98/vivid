@@ -4,6 +4,7 @@ package clusterstore
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -29,6 +30,8 @@ const (
 	RegisterMembers      // 追加稳定成员登记，不授予投票或通信资格
 	ReserveLearner       // 不可替换的待接纳身份预留，不切换运行时角色
 	UpdateVirtualSession // 所有者会话续约或永久封禁，封禁后不可恢复
+	SetMemberReplacement // 保存或取消显式成员替换意图，不授予角色
+	SaveVirtualState     // 在归属、会话与状态版本仍有效时提交业务快照
 )
 
 // Command 的比较与写入属于同一次状态转换；普通写入比较目标键版本，0要求不存在。
@@ -60,6 +63,8 @@ type Store struct {
 	index        uint64
 	bytes        int
 	reservations []string // 仅索引不可替换预留；恢复与身份核对不扫描普通业务记录
+	fences       []string // 按封禁位置递增，快照恢复时重建
+	owned        map[[16]byte]map[string]struct{}
 }
 
 // Index 返回已经消费的日志位置，包含未改变记录的命令。
@@ -88,12 +93,22 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 	if command.Operation == ReserveLearner {
 		return s.applyLearnerReservation(command), nil
 	}
+	if command.Operation == SetMemberReplacement {
+		return s.applyMemberReplacement(command), nil
+	}
 	current, exists := s.records[command.Key]
 	result := Result{Revision: current.Revision}
 	if current.Revision != command.ExpectedRevision {
 		return result, nil
 	}
-	if command.Operation == UpdateVirtualSession && !validVirtualSessionTransition(current, exists, command.Value) {
+	if command.Operation == UpdateVirtualSession && !s.validVirtualSessionTransition(current, exists, command.Value) {
+		return result, nil
+	}
+	// 认领可能在封禁之前发出、归属释放后才提交，必须在同一次应用中检查目标会话。
+	if command.Operation == Put && strings.HasPrefix(command.Key, virtualOwnershipPrefix) && !s.acceptVirtualOwner(command.Value) {
+		return result, nil
+	}
+	if command.Operation == SaveVirtualState && !s.acceptVirtualState(command) {
 		return result, nil
 	}
 	if command.Operation == RegisterMembers && exists {
@@ -104,8 +119,10 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 	}
 	if command.Operation == Delete {
 		if exists {
-			s.bytes -= len(command.Key) + len(current.Value)
-			delete(s.records, command.Key)
+			if strings.HasPrefix(command.Key, virtualOwnershipPrefix) {
+				s.indexOwnership(command.Key, current.Value, nil)
+			}
+			s.removeRecord(command.Key)
 		}
 		return Result{Applied: true}, nil
 	}
@@ -122,7 +139,18 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 	}
 	s.records[command.Key] = Record{Value: bytes.Clone(command.Value), Revision: index}
 	s.bytes = newBytes
+	if command.Operation == Put && strings.HasPrefix(command.Key, virtualOwnershipPrefix) {
+		s.indexOwnership(command.Key, current.Value, command.Value)
+	}
+	if command.Operation == UpdateVirtualSession && command.Value[16] == 1 {
+		s.recordFence(command.Key)
+	}
 	return Result{Applied: true, Revision: index}, nil
+}
+
+func (s *Store) removeRecord(key string) {
+	s.bytes -= len(key) + len(s.records[key].Value)
+	delete(s.records, key)
 }
 
 func validateCommand(command Command) error {
@@ -142,6 +170,17 @@ func validateCommand(command Command) error {
 	case ReserveLearner:
 		reservation, err := decodeLearnerReservation(command.Value)
 		if err != nil || command.Key != learnerReservationKey(reservation.ID) || command.ExpectedRevision != reservation.RegistrationRevision {
+			return ErrInvalidCommand
+		}
+	case SetMemberReplacement:
+		if command.Key != memberReplacementKey {
+			return ErrInvalidCommand
+		}
+		if _, err := decodeMemberReplacement(command.Value); err != nil {
+			return err
+		}
+	case SaveVirtualState:
+		if !validVirtualStateCommand(command.Key, command.Value) {
 			return ErrInvalidCommand
 		}
 	case UpdateVirtualSession:

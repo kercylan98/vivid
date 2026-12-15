@@ -20,6 +20,16 @@ import (
 type raftRuntimeLink struct {
 	front, back net.Conn
 	from, to    uint64
+	done        chan struct{}
+	closeOnce   sync.Once
+}
+
+func (l *raftRuntimeLink) close() {
+	l.closeOnce.Do(func() {
+		close(l.done)
+		_ = l.front.Close()
+		_ = l.back.Close()
+	})
 }
 
 type raftRuntimeNetwork struct {
@@ -38,6 +48,9 @@ type raftRuntimeNetwork struct {
 	backends   map[uint64]string
 	budgets    map[uint64]*clusterstore.SnapshotTransferBudget
 	config     clusterstore.RaftConfig
+	tuneRaft   func(*clusterstore.RaftActorOptions)
+	faults     map[raftRuntimeDirection]*raftRuntimeFaultState
+	delayed    chan struct{}
 }
 
 func (n *raftRuntimeNetwork) partition(ids ...uint64) {
@@ -50,8 +63,7 @@ func (n *raftRuntimeNetwork) partition(ids ...uint64) {
 	}
 	for link := range n.links {
 		if n.isolated[link.from] || n.isolated[link.to] {
-			_ = link.front.Close()
-			_ = link.back.Close()
+			link.close()
 		}
 	}
 }
@@ -79,7 +91,7 @@ func (n *raftRuntimeNetwork) forward(front net.Conn, backend string, id uint64) 
 	_ = front.SetReadDeadline(time.Time{})
 	n.mu.Lock()
 	from, generation := n.addresses[string(frame.Data)], n.generation
-	blocked := n.closed || from == 0 || n.isolated[from] || n.isolated[id]
+	blocked := n.closed || from == 0 || n.isolated[from] || n.isolated[id] || n.rejectFaultConnectionLocked(from, id)
 	if blocked {
 		n.rejected++
 	}
@@ -92,28 +104,36 @@ func (n *raftRuntimeNetwork) forward(front net.Conn, backend string, id uint64) 
 		return
 	}
 	defer back.Close()
-	link := &raftRuntimeLink{front: front, back: back, from: from, to: id}
+	link := &raftRuntimeLink{front: front, back: back, from: from, to: id, done: make(chan struct{})}
 	n.mu.Lock()
 	if n.closed || generation != n.generation || n.isolated[from] || n.isolated[id] {
 		n.mu.Unlock()
 		return
 	}
 	n.links[link] = true
+	faulted := len(n.faults) != 0
 	n.mu.Unlock()
+	defer link.close()
 	defer func() { n.mu.Lock(); delete(n.links, link); n.mu.Unlock() }()
 	if _, err := frame.WriteTo(back); err != nil {
 		return
 	}
 	done := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(back, front)
-		_ = front.Close()
-		_ = back.Close()
+		if faulted {
+			n.forwardFaultFrames(link, back, front, from, id)
+		} else {
+			_, _ = io.Copy(back, front)
+		}
+		link.close()
 		close(done)
 	}()
-	_, _ = io.Copy(front, back)
-	_ = front.Close()
-	_ = back.Close()
+	if faulted {
+		n.forwardFaultFrames(link, front, back, id, from)
+	} else {
+		_, _ = io.Copy(front, back)
+	}
+	link.close()
 	<-done
 }
 
@@ -127,9 +147,14 @@ func newRaftRuntimeConfiguration(t *testing.T, isolated bool, prepare func(uint6
 }
 
 func newRaftRuntimeConfigurationAnchored(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, anchored bool, options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
+	return newRaftRuntimeConfigurationTuned(t, isolated, prepare, config, anchored, nil, options...)
+}
+
+func newRaftRuntimeConfigurationTuned(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, anchored bool, tune func(*clusterstore.RaftActorOptions), options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
 	t.Helper()
 	n := &raftRuntimeNetwork{addresses: make(map[string]uint64), isolated: make(map[uint64]bool), links: make(map[*raftRuntimeLink]bool), systems: make(map[uint64]*System), refs: make(map[uint64]vivid.ActorRef), paths: make(map[uint64]string), backends: make(map[uint64]string), budgets: make(map[uint64]*clusterstore.SnapshotTransferBudget)}
 	n.config = config
+	n.tuneRaft = tune
 	count := uint64(len(config.Voters) + len(config.Learners))
 	for id := uint64(1); id <= count; id++ {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -160,8 +185,7 @@ func newRaftRuntimeConfigurationAnchored(t *testing.T, isolated bool, prepare fu
 		n.mu.Lock()
 		n.closed = true
 		for link := range n.links {
-			_ = link.front.Close()
-			_ = link.back.Close()
+			link.close()
 		}
 		n.mu.Unlock()
 		for _, listener := range n.listeners {
@@ -194,10 +218,14 @@ func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool, options
 	n.budgets[id] = budget
 	config := n.config
 	config.NodeID = id
-	driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{
+	raftOptions := clusterstore.RaftActorOptions{
 		Path: n.paths[id], Config: config, Create: create, Routes: n.refs,
 		HeartbeatInterval: 20 * time.Millisecond, ElectionMin: 200 * time.Millisecond, ElectionMax: 400 * time.Millisecond, SnapshotBudget: budget,
-	})
+	}
+	if n.tuneRaft != nil {
+		n.tuneRaft(&raftOptions)
+	}
+	driver, err := clusterstore.NewRaftActor(raftOptions)
 	require.NoError(t, err)
 	ref, err := system.ActorOf(driver, vivid.WithActorName("raft"))
 	require.NoError(t, err)

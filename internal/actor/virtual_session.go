@@ -86,6 +86,7 @@ func (s *virtualSessionKeeper) run() {
 	defer close(s.done)
 	ctx := s.client.control.system.options.Context
 	var current clusterstore.VirtualSession
+	var openedAt uint64
 	first := true
 	rotating := false
 	for ctx.Err() == nil {
@@ -97,6 +98,7 @@ func (s *virtualSessionKeeper) run() {
 				continue
 			}
 			rotating = false
+			openedAt = 0
 			current = clusterstore.VirtualSession{}
 		}
 		attempt, cancel := context.WithTimeout(ctx, s.timeout)
@@ -105,7 +107,13 @@ func (s *virtualSessionKeeper) run() {
 			var exists bool
 			current, exists, err = s.client.readSession(attempt, s.client.currentOwner())
 			if err == nil && !exists {
-				current = clusterstore.VirtualSession{Owner: s.client.currentOwner(), FailureTimeout: s.failureTimeout}
+				// 首次写入丢失回执后仍沿用原读取位置，不能绕过已经推进的封禁边界。
+				if openedAt == 0 {
+					openedAt = current.OpenedAt
+				}
+				current.OpenedAt, current.FailureTimeout = openedAt, s.failureTimeout
+			} else if err == nil {
+				openedAt = current.OpenedAt
 			}
 		}
 		if err == nil && current.Fenced {
@@ -131,7 +139,7 @@ func (s *virtualSessionKeeper) run() {
 			probe, cancel := context.WithTimeout(ctx, s.timeout)
 			actual, exists, readErr := s.client.readSession(probe, s.client.currentOwner())
 			cancel()
-			if readErr == nil && exists && actual.Fenced {
+			if readErr == nil && (!exists || actual.Fenced) {
 				s.fenced.Store(true)
 				s.client.fenceLocalSession()
 				rotating = true

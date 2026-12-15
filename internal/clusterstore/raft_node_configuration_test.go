@@ -59,7 +59,7 @@ func TestRaftNodeConfiguration_UncommittedRollback(t *testing.T) {
 	require.Empty(t, leader.peers)
 }
 
-func TestRaftNodeConfiguration_FinalNeedsJointCommit(t *testing.T) {
+func TestRaftNodeConfiguration_FinalUsesNewMajority(t *testing.T) {
 	network := knownConfigurationNetwork(t)
 	leader := network.nodes[1]
 	retained := leader.peers[4]
@@ -70,13 +70,15 @@ func TestRaftNodeConfiguration_FinalNeedsJointCommit(t *testing.T) {
 	network.drain(t)
 	joint := leader.configuration.jointIndex
 	network.blocked[2], network.blocked[3] = true, true
-	_, out, err = leader.completeConfiguration()
+	final, out, err := leader.completeConfiguration()
 	require.NoError(t, err)
-	network.queue = out
-	network.drain(t)
 	require.Equal(t, joint, leader.hard.Commit)
 	require.Positive(t, leader.configuration.finalIndex)
-	require.NotEmpty(t, leader.quorum().outgoing, "完成条目仅落盘，仍需双多数派")
+	require.Empty(t, leader.quorum().outgoing, "完成记录落盘后使用新多数派，稳定版本仍等待提交")
+	require.EqualValues(t, 1, leader.configurationVersion())
+	network.queue = out
+	network.drain(t)
+	require.Equal(t, final, leader.hard.Commit, "旧多数派退出不阻止完成记录由新多数派提交")
 	clear(network.blocked)
 	out, err = leader.Heartbeat()
 	require.NoError(t, err)

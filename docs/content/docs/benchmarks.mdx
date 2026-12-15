@@ -51,6 +51,12 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults group="chunks" />
 
+## 虚拟 Actor 候选节点排序
+
+<BenchmarkResults group="placement" />
+
+只测量首次选址时的成员过滤与排序，不含网络请求。优先机房组有一半成员位于目标机房。采集于 2026-12-15，每组 3 次，每次 200 ms。[查看原始数据](/benchmarks/placement.json)
+
 ## 多数派判据
 
 `BenchmarkRaftQuorum` 每次计算一次选票结果和一次多数派复制位置，覆盖 3 与 256 个投票成员。联合项使用两组互不重叠的成员，每组分别计算多数派；成员与进度预先创建，不包含选举往返、日志访问、持久化、Actor 或网络。
@@ -194,6 +200,7 @@ go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftRead_Quorum$' -b
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftPacket_EncodeDecode$' -benchmem '-benchtime=300ms' '-count=3'
 
+go test ./internal/actor '-run=^$' '-bench=^BenchmarkVirtualPlacement(Preferred|Candidates)$' -benchmem '-benchtime=200ms' '-count=3'
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkSystem_RaftExecute|BenchmarkVirtualPlacementTCP)$' -benchmem '-benchtime=300x' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^BenchmarkSystem_CoordinationStartStop$' -benchmem '-benchtime=30x' '-count=3'

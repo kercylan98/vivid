@@ -10,7 +10,6 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
-	"github.com/kercylan98/vivid/internal/messages"
 	"github.com/kercylan98/vivid/pkg/log"
 	"github.com/kercylan98/vivid/pkg/ves"
 	"github.com/stretchr/testify/require"
@@ -186,6 +185,7 @@ func TestOwnedVirtual_RechecksBeforeProviderAndAfterPrelaunch(t *testing.T) {
 			claimed := receiveRetryResult(t, entered)
 			nextOwner, err := clusterstore.NewVirtualOwner("next.example:9000")
 			require.NoError(t, err)
+			openOwnershipSession(t, n.systems[leader], n.refs[leader], nextOwner)
 			change, err := clusterstore.ClaimVirtualOwnership("worker", "one", nextOwner, claimed.Generation)
 			require.NoError(t, err)
 			next, _, err := n.changeOwnership(t, leader, change)
@@ -439,6 +439,7 @@ func TestOwnedVirtual_RestartValidatesOwnership(t *testing.T) {
 			transfer := func() clusterstore.VirtualOwnership {
 				owner, err := clusterstore.NewVirtualOwner("next.example:9000")
 				require.NoError(t, err)
+				openOwnershipSession(t, n.systems[leader], n.refs[leader], owner)
 				change, err := clusterstore.ClaimVirtualOwnership("worker", "one", owner, first.Generation)
 				require.NoError(t, err)
 				next, _, err := n.changeOwnership(t, leader, change)
@@ -461,17 +462,13 @@ func TestOwnedVirtual_RestartValidatesOwnership(t *testing.T) {
 				current, exists := n.ownership(t, leader, "worker", "one")
 				require.True(t, exists)
 				require.Equal(t, first, current, "原地重启保留同一归属代次")
-			} else if stage == "provider" {
+			} else {
 				require.Eventually(t, func() bool {
 					v := system.virtualCoordinator
 					v.mu.Lock()
 					defer v.mu.Unlock()
 					return v.entries[virtualKey{"worker", "one"}] == nil
-				}, time.Second, time.Millisecond, "执行前已失权，直接终止旧实例而不进入重启")
-				require.Empty(t, launched)
-			} else {
-				// 框架 Ping 在同一邮箱中越过重启收尾，业务不得恢复。
-				require.NoError(t, system.Ask(physical.(vivid.ActorRef), new(messages.PingMessage), time.Second).Wait())
+				}, time.Second, time.Millisecond, "重启前或预启动后确认失权，完整终止旧实例并释放逻辑身份")
 				require.Empty(t, launched)
 				require.False(t, system.HeartbeatProbe(physical.(vivid.ActorRef)).Available)
 			}

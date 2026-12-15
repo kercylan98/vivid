@@ -26,6 +26,17 @@ type VirtualActorProvider interface {
 	Provide(kind, name string) Actor
 }
 
+// StatefulVirtualActor 在集群激活和监督重启时恢复最近一次提交的快照，失败时不接收消息。
+// 首次激活时 data 为 nil，save 仅供当前实例串行处理消息时使用。
+type StatefulVirtualActor interface {
+	Actor
+	OnRestoreVirtualState(data []byte, save VirtualStateSaver) error
+}
+
+// VirtualStateSaver 同步提交当前逻辑身份的完整快照，单份最多 64 KiB。
+// 返回 ErrorVirtualOutcomeUnknown 时写入可能已经生效，应重新激活并核对业务结果。
+type VirtualStateSaver func(data []byte) error
+
 // VirtualActorProviderFN 以函数实现 VirtualActorProvider。
 type VirtualActorProviderFN func(kind, name string) Actor
 
