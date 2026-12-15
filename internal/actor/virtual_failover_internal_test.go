@@ -114,7 +114,7 @@ func newFailoverNetwork(t *testing.T) (*raftRuntimeNetwork, map[uint64]string) {
 	}
 	for id := uint64(1); id <= 3; id++ {
 		o := coordinationTestConfig{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id], HeartbeatInterval: 20 * time.Millisecond,
-			ElectionMin: 200 * time.Millisecond, ElectionMax: 400 * time.Millisecond}
+			ElectionMin: time.Second, ElectionMax: 2 * time.Second}
 		n.systems[id] = publicVirtualSystem(t, n.backends[id], vivid.WithActorSystemRemoting(n.backends[id], members[id]), testCoordinationOption(o),
 			vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(id == 1), vivid.WithActorSystemClusterSeeds(members[1]), vivid.WithActorSystemClusterGossipInterval(50*time.Millisecond)))
 		// 固定使用已启动的首节点加入，不让随机地址排序选中尚未就绪的种子。

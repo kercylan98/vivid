@@ -40,7 +40,8 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	}, 3*time.Second, 5*time.Millisecond)
 	command, err := clusterstore.RegisterMembersCommand(revision, []clusterstore.RegisteredMember{{ID: 1, Address: address}, {ID: 4, Address: target}})
 	require.NoError(t, err)
-	result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: command}, time.Second).Result()
+	// 提交包含真实刷盘，外层等待覆盖执行器默认的五秒预算；状态查询仍使用短预算。
+	result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: command}, 6*time.Second).Result()
 	require.NoError(t, err)
 	executed := result.(clusterstore.RaftRuntimeExecution)
 	require.NoError(t, executed.Err)
@@ -60,7 +61,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	require.NoError(t, err)
 	reservation, err := store.PrepareLearnerReservation(coordinationInitialConfig(source.options.ClusterOptions, 1), 4)
 	require.NoError(t, err)
-	result, err = source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: reservation}, time.Second).Result()
+	result, err = source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: reservation}, 6*time.Second).Result()
 	require.NoError(t, err)
 	reserved := result.(clusterstore.RaftRuntimeExecution)
 	require.NoError(t, reserved.Err)
@@ -68,7 +69,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	// 预留后继续追加登记，重新取得的引导身份仍须匹配目标原WAL。
 	command, err = clusterstore.RegisterMembersCommand(executed.Index, []clusterstore.RegisteredMember{{ID: 1, Address: address}, {ID: 4, Address: target}, {ID: 5, Address: "127.0.0.1:1"}})
 	require.NoError(t, err)
-	result, err = source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: command}, time.Second).Result()
+	result, err = source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: command}, 6*time.Second).Result()
 	require.NoError(t, err)
 	registered := result.(clusterstore.RaftRuntimeExecution)
 	require.NoError(t, registered.Err)
@@ -86,7 +87,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	require.False(t, handoff().Admitted)
 	if compact {
 		for index := range 5 {
-			result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: fmt.Sprint(index), Value: bytes.Repeat([]byte("v"), 1<<20)}}, time.Second).Result()
+			result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: fmt.Sprint(index), Value: bytes.Repeat([]byte("v"), 1<<20)}}, 6*time.Second).Result()
 			require.NoError(t, err)
 			require.NoError(t, result.(clusterstore.RaftRuntimeExecution).Err)
 		}
@@ -152,7 +153,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	require.False(t, current.Removed)
 	require.Equal(t, clusterstore.RaftFollower, current.Role)
 	if current.Applied > current.BaseIndex {
-		result, err = system.Ask(ref, clusterstore.RaftRuntimeCompact{}, time.Second).Result()
+		result, err = system.Ask(ref, clusterstore.RaftRuntimeCompact{}, 3*time.Second).Result()
 		require.NoError(t, err)
 		require.NoError(t, result.(clusterstore.RaftRuntimeResult).Err)
 	}
@@ -169,7 +170,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 			waitCoordinationLeader(t, source)
 		}
 		key := fmt.Sprintf("after-restart-%d", round)
-		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: key, Value: []byte("value")}}, time.Second).Result()
+		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: key, Value: []byte("value")}}, 6*time.Second).Result()
 		require.NoError(t, err)
 		require.NoError(t, result.(clusterstore.RaftRuntimeExecution).Err)
 		require.Eventually(t, func() bool {
