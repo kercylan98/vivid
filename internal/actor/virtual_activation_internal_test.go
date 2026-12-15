@@ -171,22 +171,34 @@ func TestVirtualActivation_LostReadyDoesNotSendBusiness(t *testing.T) {
 		provider := s.options.VirtualActorProviders["worker"]
 		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor { providers.Add(1); return provider.Provide(kind, name) })
 	})
+	require.NoError(t, oc.session.ensure(context.Background()))
 	var dropped atomic.Bool
 	var receipts atomic.Int32
+	lostReady := make(chan *virtual.ActivationResult, 1)
 	dropped.Store(true)
 	caller := newRemoteControlSystemAt(t, n, 5, func(p probeRequest) bool {
-		if _, ok := p.message.(*virtual.ActivationResult); ok {
+		if response, ok := p.message.(*virtual.ActivationResult); ok {
 			receipts.Add(1)
-			return dropped.Load()
+			if dropped.Load() {
+				lostReady <- response
+				return true
+			}
 		}
 		return false
 	})
 	client := remoteOwnershipClient(t, caller, n)
 	router, err := newVirtualRouter(client, 16, 16, map[string]string{"worker": oc.currentOwner().Address})
 	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	_, err = router.route(ctx, virtualKey{"worker", "lost"}, caller.Ref(), caller.Ref())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := router.route(ctx, virtualKey{"worker", "lost"}, caller.Ref(), caller.Ref())
+		result <- err
+	}()
+	require.Equal(t, virtual.ActivationReady, receiveRetryResult(t, lostReady).Status)
 	cancel()
+	err = receiveRetryResult(t, result)
 	require.ErrorIs(t, err, errVirtualActivationUnknown)
 	require.EqualValues(t, 1, receipts.Load())
 	require.EqualValues(t, 1, providers.Load())

@@ -116,9 +116,10 @@ func TestRaftControl_RemoteLostWriteReplyIsNotRetried(t *testing.T) {
 		return false
 	})
 	client := remoteOwnershipClient(t, system, n)
+	client.session.interval = time.Hour // 拦截业务回执期间不混入周期续约。
 	require.NoError(t, client.session.ensure(context.Background()))
 	enabled.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
@@ -133,6 +134,7 @@ func TestRaftControl_RemoteLostWriteReplyIsNotRetried(t *testing.T) {
 	response := late.message.(*clusterstore.RaftControlResponse)
 	require.NoError(t, response.Err())
 	require.True(t, response.Applied, "远端已提交，但客户端尚未收到回执")
+	cancel() // 实际成功回执被保留后才结束等待，不让正常提交消耗短故障窗口。
 	require.ErrorIs(t, receiveRetryResult(t, result), clusterstore.ErrRaftOutcomeUnknown)
 	require.EqualValues(t, 1, writes.Load())
 	n.committed(t, response.Index, 1, 2, 3)

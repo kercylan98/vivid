@@ -34,7 +34,8 @@ func newRoutedOwner(t *testing.T, n *raftRuntimeNetwork, id uint64, seen chan ro
 		require.NoError(t, err)
 		client, err = newVirtualOwnershipClient(s, clusterstore.RaftConfig{GroupID: "runtime", NodeID: 1, Voters: []uint64{1, 2, 3}}, n.refs, owner)
 		require.NoError(t, err)
-		require.NoError(t, s.virtualCoordinator.configureOwnership(client, 300*time.Millisecond))
+		// 正常激活包含会话、归属和准入的真实 TCP/WAL，短预算仅由故障用例单独设置。
+		require.NoError(t, s.virtualCoordinator.configureOwnership(client, 2*time.Second))
 		s.virtualCoordinator.options.IdleTimeout = time.Hour
 		s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
@@ -60,10 +61,14 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 	b, bc := newRoutedOwner(t, n, 5, seen)
 	var lost atomic.Bool
 	var receipts atomic.Int32
+	lostReceipt := make(chan struct{}, 1)
 	caller := newRemoteControlSystemAt(t, n, 6, func(p probeRequest) bool {
 		if _, ok := p.message.(*virtual.DeliveryResult); ok {
 			receipts.Add(1)
-			return lost.Load()
+			if lost.Load() {
+				lostReceipt <- struct{}{}
+				return true
+			}
 		}
 		return false
 	})
@@ -76,7 +81,7 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	key := virtualKey{"worker", "one"}
-	require.NoError(t, a.Ask(a.VirtualRef(key.kind, key.name), 1).Wait())
+	require.NoError(t, a.Ask(a.VirtualRef(key.kind, key.name), 1, 3*time.Second).Wait())
 	first, exists, err := client.lookup(context.Background(), key)
 	require.NoError(t, err)
 	require.True(t, exists)
@@ -113,10 +118,16 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 	// 丢失的是已入队回执，不能换入口或自动重投。
 	lost.Store(true)
 	before := receipts.Load()
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	_, err = client.deliver(ctx, first, sender, caller.Ref())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		_, err := client.deliver(ctx, first, sender, caller.Ref())
+		finished <- err
+	}()
+	receiveRetryResult(t, lostReceipt)
 	cancel()
-	require.ErrorIs(t, err, errVirtualDeliveryUnknown)
+	require.ErrorIs(t, receiveRetryResult(t, finished), errVirtualDeliveryUnknown)
 	require.Equal(t, routedObservation{sender.String(), caller.Ref().String()}, receiveRetryResult(t, seen))
 	require.Equal(t, caller.Ref().String(), receiveRetryResult(t, replies))
 	require.Equal(t, before+1, receipts.Load())
@@ -128,7 +139,7 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 		defer v.mu.Unlock()
 		return v.entries[key] == nil
 	}, 2*time.Second, time.Millisecond)
-	require.NoError(t, b.Ask(b.VirtualRef(key.kind, key.name), 1).Wait())
+	require.NoError(t, b.Ask(b.VirtualRef(key.kind, key.name), 1, 3*time.Second).Wait())
 	next, exists, err := client.lookup(context.Background(), key)
 	require.NoError(t, err)
 	require.True(t, exists)
@@ -278,7 +289,7 @@ func TestVirtualRoute_TCPMinorityFailsClosedAndRecovers(t *testing.T) {
 	owner, _ := newRoutedOwner(t, n, 4, seen)
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
-	physical, err := owner.Ask(owner.VirtualRef("worker", "one"), 1).Result()
+	physical, err := owner.Ask(owner.VirtualRef("worker", "one"), 1, 3*time.Second).Result()
 	require.NoError(t, err)
 	first, exists, err := client.lookup(context.Background(), virtualKey{"worker", "one"})
 	require.NoError(t, err)
@@ -293,7 +304,7 @@ func TestVirtualRoute_TCPMinorityFailsClosedAndRecovers(t *testing.T) {
 	status, err := client.deliver(context.Background(), first, caller.Ref(), caller.Ref())
 	require.NoError(t, err)
 	require.Equal(t, virtual.DeliveryUnavailable, status, "仍能联系旧 Leader 不能代替多数派")
-	require.ErrorIs(t, owner.Ask(physical.(vivid.ActorRef), caller.Ref()).Wait(), vivid.ErrorVirtualRouteUnavailable, "物理引用也不能绕过多数派")
+	require.ErrorIs(t, owner.Ask(physical.(vivid.ActorRef), caller.Ref(), 3*time.Second).Wait(), vivid.ErrorVirtualRouteUnavailable, "物理引用也不能绕过多数派")
 	select {
 	case <-seen:
 		t.Fatal("协调不可用时不得接纳")
@@ -317,7 +328,7 @@ func TestVirtualRoute_TCPQueuedDeliveryLosesOwnershipBeforeExecution(t *testing.
 	owner, _ := newRoutedOwner(t, n, 4, seen)
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
-	require.NoError(t, owner.Ask(owner.VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, owner.Ask(owner.VirtualRef("worker", "one"), 1, 3*time.Second).Wait())
 	first, exists, err := client.lookup(context.Background(), virtualKey{"worker", "one"})
 	require.NoError(t, err)
 	require.True(t, exists)

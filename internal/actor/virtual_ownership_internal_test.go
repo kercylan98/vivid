@@ -148,29 +148,53 @@ func TestOwnedVirtual_FailedInitializationReleasesOwnership(t *testing.T) {
 func TestOwnedVirtual_RechecksBeforeProviderAndAfterPrelaunch(t *testing.T) {
 	for _, stage := range []string{"claim", "prelaunch"} {
 		t.Run(stage, func(t *testing.T) {
-			n := newRaftRuntimeNetwork(t, false, nil)
-			leader := n.leader(t, 1, 2, 3)
-			client := newOwnershipClient(t, n, leader)
+			owner, err := clusterstore.NewVirtualOwner("owner.example:9000")
+			require.NoError(t, err)
+			initial := clusterstore.VirtualOwnership{Kind: "worker", Name: "one", Owner: owner, Generation: 1}
+			var ownershipMu sync.Mutex
+			current := initial
 			entered, release := make(chan clusterstore.VirtualOwnership, 1), make(chan struct{})
+			released := make(chan clusterstore.VirtualOwnership, 1)
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			defer unblock()
-			backend := &ownershipTestBackend{virtualOwnershipBackend: client}
-			backend.claimFn = func(ctx context.Context, key virtualKey) (clusterstore.VirtualOwnership, error) {
-				ownership, err := client.claim(ctx, key)
-				if err == nil {
-					entered <- ownership
+			var validations atomic.Int32
+			// 固定领取返回和预启动结束的交错，真实归属 CAS 由集成用例覆盖。
+			backend := &ownershipTestBackend{
+				claimFn: func(_ context.Context, key virtualKey) (clusterstore.VirtualOwnership, error) {
+					require.Equal(t, virtualKey{kind: initial.Kind, name: initial.Name}, key)
 					if stage == "claim" {
+						entered <- initial
 						<-release
 					}
-				}
-				return ownership, err
+					return initial, nil
+				},
+				validateFn: func(_ context.Context, ownership clusterstore.VirtualOwnership) error {
+					validations.Add(1)
+					ownershipMu.Lock()
+					defer ownershipMu.Unlock()
+					if current != ownership {
+						return clusterstore.ErrVirtualOwnershipConflict
+					}
+					return nil
+				},
+				releaseFn: func(_ context.Context, ownership clusterstore.VirtualOwnership) error {
+					released <- ownership
+					ownershipMu.Lock()
+					defer ownershipMu.Unlock()
+					if current != ownership {
+						return clusterstore.ErrVirtualOwnershipConflict
+					}
+					current = clusterstore.VirtualOwnership{}
+					return nil
+				},
 			}
 			var providers, launches atomic.Int32
 			system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
 				providers.Add(1)
 				return vivid.NewPrelaunchActor(func(vivid.PrelaunchContext) error {
 					if stage == "prelaunch" {
+						entered <- initial
 						<-release
 					}
 					return nil
@@ -185,21 +209,28 @@ func TestOwnedVirtual_RechecksBeforeProviderAndAfterPrelaunch(t *testing.T) {
 			claimed := receiveRetryResult(t, entered)
 			nextOwner, err := clusterstore.NewVirtualOwner("next.example:9000")
 			require.NoError(t, err)
-			openOwnershipSession(t, n.systems[leader], n.refs[leader], nextOwner)
-			change, err := clusterstore.ClaimVirtualOwnership("worker", "one", nextOwner, claimed.Generation)
-			require.NoError(t, err)
-			next, _, err := n.changeOwnership(t, leader, change)
-			require.NoError(t, err)
+			next := claimed
+			next.Owner, next.Generation = nextOwner, claimed.Generation+1
+			ownershipMu.Lock()
+			require.Equal(t, claimed, current)
+			current = next
+			ownershipMu.Unlock()
 			unblock()
 			require.ErrorIs(t, pending.Wait(), clusterstore.ErrVirtualOwnershipConflict)
 			if stage == "claim" {
 				require.Zero(t, providers.Load())
+				require.EqualValues(t, 1, validations.Load())
+			} else {
+				require.EqualValues(t, 1, providers.Load())
+				require.EqualValues(t, 2, validations.Load())
 			}
 			require.Zero(t, launches.Load(), "失去归属后不能开启业务邮箱")
 			require.NoError(t, system.Stop(time.Second))
-			current, exists := n.ownership(t, leader, "worker", "one")
-			require.True(t, exists)
-			require.Equal(t, next, current)
+			require.Equal(t, claimed, receiveRetryResult(t, released), "清理仍应使用原领取代次")
+			ownershipMu.Lock()
+			remaining := current
+			ownershipMu.Unlock()
+			require.Equal(t, next, remaining, "旧实例清理不得删除新归属")
 		})
 	}
 }

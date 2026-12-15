@@ -67,10 +67,31 @@ func TestSystem_RaftOperationsHigherTermAfterStall(t *testing.T) {
 			close(gate.resume)
 		}
 	})
-	// 状态查询是观察，读取与提案之间仍可能换届；只重试明确未提案的非 Leader 拒绝。
+	// 本例故意阻塞存储，只观察角色；不要让通用就绪读取介入待验证的持久化交错。
+	// 后续提案及 committed 负责确认多数派，只重试明确未提案的非 Leader 拒绝。
 	execute := func(command clusterstore.Command, ids ...uint64) (uint64, clusterstore.RaftRuntimeExecution) {
 		for range 3 {
-			id := n.leader(t, ids...)
+			var id uint64
+			require.Eventually(t, func() bool {
+				id = 0
+				for _, candidate := range ids {
+					value, err := n.systems[candidate].Ask(n.refs[candidate], clusterstore.RaftRuntimeStatusRequest{}, time.Second).Result()
+					if err != nil {
+						return false
+					}
+					status := value.(clusterstore.RaftRuntimeStatus)
+					if status.Err != nil {
+						return false
+					}
+					if status.Role == clusterstore.RaftLeader {
+						if id != 0 {
+							return false
+						}
+						id = candidate
+					}
+				}
+				return id != 0
+			}, 8*time.Second, 20*time.Millisecond)
 			result := n.execute(t, id, command)
 			if errors.Is(result.Err, clusterstore.ErrRaftNotLeader) && !errors.Is(result.Err, clusterstore.ErrRaftOutcomeUnknown) && result.Index == 0 {
 				continue

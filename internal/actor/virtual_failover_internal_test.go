@@ -137,7 +137,8 @@ func newFailoverSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, options v
 
 func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *testing.T) {
 	n, members := newFailoverNetwork(t)
-	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: 500 * time.Millisecond, HeartbeatInterval: 50 * time.Millisecond, FailureTimeout: 600 * time.Millisecond}
+	// 此处验证隔离与接管语义，预算须覆盖 race 下多轮 TCP、会话续约和真实 WAL 提交。
+	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: 2 * time.Second, HeartbeatInterval: 200 * time.Millisecond, FailureTimeout: time.Second}
 	store := &activationFencedStore{versions: make(map[vivid.VirtualActorActivation]uint64), values: make(map[vivid.VirtualActorActivation]string)}
 	blocked := make(chan activationContextObservation, 1)
 	release := make(chan struct{})
@@ -172,7 +173,7 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 	}
 	before, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
-	oldRequest := previous.Ask(physical.(vivid.ActorRef), "hold", 10*time.Second)
+	oldRequest := previous.Ask(physical.(vivid.ActorRef), "hold", 15*time.Second)
 	observation := receiveRetryResult(t, blocked)
 	require.True(t, store.write(observation.activation, "initial"))
 	leader := n.leader(t, 1, 2, 3)
@@ -185,7 +186,7 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 	}
 	n.leader(t, majority...)
 	require.Error(t, previous.Ask(previous.VirtualRef("worker", "minority"), previous.Ref(), time.Second).Wait(), "少数派不能新建业务归属")
-	require.Eventually(t, func() bool { return caller.Ask(identity, caller.Ref(), 2*time.Second).Wait() == nil }, 6*time.Second, 30*time.Millisecond)
+	require.Eventually(t, func() bool { return caller.Ask(identity, caller.Ref(), 3*time.Second).Wait() == nil }, 10*time.Second, 30*time.Millisecond)
 	after, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.Equal(t, next.Ref().GetAddress(), after.OwnerAddress)
@@ -224,9 +225,13 @@ func TestVirtualFailover_TCPUnknownFenceAndReleaseAreNotRetried(t *testing.T) {
 			leader := n.leader(t, 1, 2, 3)
 			var enabled atomic.Bool
 			var writes atomic.Int32
+			lost := make(chan struct{}, 1)
 			system := newRemoteControlSystem(t, n, func(p probeRequest) bool {
 				if response, ok := p.message.(*clusterstore.RaftControlResponse); ok && response.Operation == clusterstore.RaftControlExecute && enabled.Load() {
-					return writes.Add(1) == dropped
+					if writes.Add(1) == dropped {
+						lost <- struct{}{}
+						return true
+					}
 				}
 				return false
 			})
@@ -243,11 +248,23 @@ func TestVirtualFailover_TCPUnknownFenceAndReleaseAreNotRetried(t *testing.T) {
 			require.True(t, exists)
 			require.False(t, client.observations.expired(session, time.Now().Add(-2*time.Second)))
 			enabled.Store(true)
-			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-			recovered, err := client.recoverOwnership(ctx, ownership)
+			// 先确认目标回执确实被拦截，再取消等待，避免在正常刷盘前就耗尽故障预算。
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			type recoveryResult struct {
+				recovered bool
+				err       error
+			}
+			finished := make(chan recoveryResult, 1)
+			go func() {
+				recovered, err := client.recoverOwnership(ctx, ownership)
+				finished <- recoveryResult{recovered, err}
+			}()
+			receiveRetryResult(t, lost)
 			cancel()
-			require.False(t, recovered)
-			require.ErrorIs(t, err, clusterstore.ErrRaftOutcomeUnknown)
+			result := receiveRetryResult(t, finished)
+			require.False(t, result.recovered)
+			require.ErrorIs(t, result.err, clusterstore.ErrRaftOutcomeUnknown)
 			require.Equal(t, dropped, writes.Load(), "未知步骤不重发，也不越过丢失封禁回执继续删除")
 			enabled.Store(false)
 			actual, exists, err := client.readSession(context.Background(), owner)

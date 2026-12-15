@@ -1,6 +1,7 @@
 package actor
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -39,7 +40,7 @@ func (w *snapshotWorker) OnReceive(ctx vivid.ActorContext) {
 
 func TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite(t *testing.T) {
 	n, members := newFailoverNetwork(t)
-	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: 500 * time.Millisecond, HeartbeatInterval: 50 * time.Millisecond, FailureTimeout: 600 * time.Millisecond}
+	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: 2 * time.Second, HeartbeatInterval: 200 * time.Millisecond, FailureTimeout: time.Second}
 	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) })
 	a := newFailoverSystem(t, n, 4, options, provider)
 	b := newFailoverSystem(t, n, 5, options, provider)
@@ -66,18 +67,25 @@ func TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite(t *testing.T) {
 	n.partition(id)
 	var replacement vivid.ActorRef
 	require.Eventually(t, func() bool {
-		value, err := caller.Ask(ref, caller.Ref(), 2*time.Second).Result()
+		value, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
 		if err != nil {
 			return false
 		}
 		replacement = value.(vivid.ActorRef)
 		return replacement.GetAddress() == next.Ref().GetAddress()
-	}, 7*time.Second, 40*time.Millisecond)
+	}, 10*time.Second, 40*time.Millisecond)
 	restored := make(chan string, 1)
 	require.NoError(t, next.Ask(replacement, func(w *snapshotWorker) { restored <- string(w.data) }, 2*time.Second).Wait())
 	require.Equal(t, "committed", <-restored)
 	// 接管方尚未修改版本，此时旧回调只能由归属校验拦截。
 	n.partition()
+	// 恢复连接不代表旧节点的控制链路已可读，先确认多数派读取，再放行唯一的迟到保存。
+	require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		response, err := old.virtualCoordinator.cluster.client.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, "restored-ready")
+		return err == nil && response.Record().Err == nil
+	}, 5*time.Second, 20*time.Millisecond)
 	unblock()
 	require.ErrorIs(t, receiveRetryResult(t, late), vivid.ErrorVirtualStateConflict)
 	require.NoError(t, inFlight.Wait())

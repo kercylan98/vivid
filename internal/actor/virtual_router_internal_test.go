@@ -308,12 +308,18 @@ func TestVirtualRouter_TCPMigrationUnknownAndNewCall(t *testing.T) {
 	n := newRaftRuntimeNetwork(t, false, nil)
 	n.leader(t, 1, 2, 3)
 	seen := make(chan routedObservation, 32)
-	a, _ := newRoutedOwner(t, n, 4, seen)
-	b, _ := newRoutedOwner(t, n, 5, seen)
+	a, ac := newRoutedOwner(t, n, 4, seen)
+	b, bc := newRoutedOwner(t, n, 5, seen)
+	require.NoError(t, ac.session.ensure(context.Background()))
+	require.NoError(t, bc.session.ensure(context.Background()))
 	var loseReply atomic.Bool
+	lostReplies := make(chan *virtual.DeliveryResult, 1)
 	caller := newRemoteControlSystemAt(t, n, 6, func(p probeRequest) bool {
-		_, receipt := p.message.(*virtual.DeliveryResult)
-		return receipt && loseReply.Load()
+		if response, ok := p.message.(*virtual.DeliveryResult); ok && loseReply.Load() {
+			lostReplies <- response
+			return true
+		}
+		return false
 	})
 	client := remoteOwnershipClient(t, caller, n)
 	r, err := newVirtualRouter(client, 4, 4, nil)
@@ -337,7 +343,7 @@ func TestVirtualRouter_TCPMigrationUnknownAndNewCall(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	key := virtualKey{"worker", "one"}
-	require.NoError(t, a.Ask(a.VirtualRef(key.kind, key.name), 1).Wait())
+	require.NoError(t, a.Ask(a.VirtualRef(key.kind, key.name), 1, 3*time.Second).Wait())
 	checkBusiness := func() {
 		t.Helper()
 		require.Equal(t, routedObservation{sender.String(), caller.Ref().String()}, receiveRetryResult(t, seen))
@@ -363,7 +369,7 @@ func TestVirtualRouter_TCPMigrationUnknownAndNewCall(t *testing.T) {
 		defer v.mu.Unlock()
 		return v.entries[key] == nil
 	}, 2*time.Second, time.Millisecond)
-	require.NoError(t, b.Ask(b.VirtualRef(key.kind, key.name), 1).Wait())
+	require.NoError(t, b.Ask(b.VirtualRef(key.kind, key.name), 1, 3*time.Second).Wait())
 	before := sends.Load()
 	status, err := r.route(context.Background(), key, sender, caller.Ref())
 	require.NoError(t, err)
@@ -389,9 +395,12 @@ func TestVirtualRouter_TCPMigrationUnknownAndNewCall(t *testing.T) {
 	// 丢失实际 Accepted 回执同样返回未知，不因存在可查询的新记录就重试。
 	loseReply.Store(true)
 	before = sends.Load()
-	ctx, cancel = context.WithTimeout(context.Background(), 150*time.Millisecond)
-	_, err = r.route(ctx, key, sender, caller.Ref())
+	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	lostResult := make(chan error, 1)
+	go func() { _, err := r.route(ctx, key, sender, caller.Ref()); lostResult <- err }()
+	require.Equal(t, virtual.DeliveryAccepted, receiveRetryResult(t, lostReplies).Status)
 	cancel()
+	err = receiveRetryResult(t, lostResult)
 	require.ErrorIs(t, err, errVirtualDeliveryUnknown)
 	require.Equal(t, before+1, sends.Load())
 	checkBusiness()
