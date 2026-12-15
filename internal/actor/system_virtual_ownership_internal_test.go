@@ -131,7 +131,8 @@ func TestSystem_VirtualOwnershipSnapshotAndWALRecovery(t *testing.T) {
 	require.NoError(t, err)
 	n.committed(t, released.Index, 1, 2, 3)
 	for id := uint64(1); id <= 3; id++ {
-		result, err := n.systems[id].Ask(n.refs[id], clusterstore.RaftRuntimeCompact{}, time.Second).Result()
+		// 压缩包含文件替换和刷盘，使用独立 I/O 预算，不与普通状态查询共用一秒预算。
+		result, err := n.systems[id].Ask(n.refs[id], clusterstore.RaftRuntimeCompact{}, 3*time.Second).Result()
 		require.NoError(t, err)
 		require.NoError(t, result.(clusterstore.RaftRuntimeResult).Err)
 	}

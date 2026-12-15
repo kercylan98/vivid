@@ -26,11 +26,11 @@ func TestSystem_RaftLearnerRecoveryAndQuorum(t *testing.T) {
 	require.Less(t, n.status(t, leader).Commit, unknown.Index, "Leader 与 Learner 不构成多数派")
 	require.False(t, n.get(t, 3, "pending").Exists)
 	n.partition()
-	// 恢复链路后旧 Leader 仍可能换届；用幂等测试标记等待实际多数派提交。
+	// 恢复链路后旧 Leader 仍可能换届；未知结果的 Put 可能已经生效，后续 CAS 冲突也证明重试日志已提交。
 	require.Eventually(t, func() bool {
 		leader = n.leader(t, 1, 2)
 		executed := n.execute(t, leader, clusterstore.Command{Operation: clusterstore.Put, Key: "recovered", Value: []byte("recovered")})
-		if executed.Err != nil || executed.Result.Err != nil || !executed.Result.Applied {
+		if executed.Err != nil || executed.Result.Err != nil {
 			return false
 		}
 		index = executed.Index

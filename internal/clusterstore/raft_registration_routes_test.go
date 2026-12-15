@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/kercylan98/vivid"
 	"github.com/stretchr/testify/require"
@@ -74,8 +75,16 @@ func TestRaftRegistrationRoutes_AtomicPublication(t *testing.T) {
 	require.Zero(t, created, "Sync返回尚未交接，不能提前构造或发布引用")
 	require.Empty(t, driver.node.bootstrap)
 	operation := driver.operations.active
+	// done 关闭后后台仍会读取上下文投递通知，收到通知后才能替换测试系统。
+	select {
+	case message := <-ctx.system.notifications:
+		require.Same(t, operation, message)
+	case <-time.After(3 * time.Second):
+		t.Fatal("后台操作没有返回完成通知")
+	}
 	operation.context.system = captured.system
-	receiveOperation(t, driver, ctx)
+	ctx.message = operation
+	driver.OnReceive(ctx)
 	require.True(t, operationReply(t, ctx).(RaftRuntimeExecution).Result.Applied)
 	require.Equal(t, 2, created)
 	require.Len(t, driver.opts.Routes, 3)

@@ -321,15 +321,36 @@ func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
 func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		t.Run(fmt.Sprint(failed), func(t *testing.T) {
-			n := newRaftRuntimeNetwork(t, false, nil)
-			leader := n.leader(t, 1, 2, 3)
-			client := newOwnershipClient(t, n, leader)
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			defer unblock()
 			var releases, providers atomic.Int32
-			backend := &ownershipTestBackend{virtualOwnershipBackend: client, releaseFn: func(ctx context.Context, o clusterstore.VirtualOwnership) error {
+			var ownershipMu sync.Mutex
+			var ownership clusterstore.VirtualOwnership
+			var generation uint64
+			// 此处固定释放结果与排队投递的交接，真实 Raft CAS 由归属集成用例覆盖。
+			backend := &ownershipTestBackend{
+				claimFn: func(_ context.Context, key virtualKey) (clusterstore.VirtualOwnership, error) {
+					ownershipMu.Lock()
+					defer ownershipMu.Unlock()
+					if ownership.Generation != 0 {
+						return clusterstore.VirtualOwnership{}, clusterstore.ErrVirtualOwnershipConflict
+					}
+					generation++
+					ownership = clusterstore.VirtualOwnership{Kind: key.kind, Name: key.name, Generation: generation}
+					return ownership, nil
+				},
+				validateFn: func(_ context.Context, o clusterstore.VirtualOwnership) error {
+					ownershipMu.Lock()
+					defer ownershipMu.Unlock()
+					if ownership != o {
+						return clusterstore.ErrVirtualOwnershipConflict
+					}
+					return nil
+				},
+			}
+			backend.releaseFn = func(_ context.Context, o clusterstore.VirtualOwnership) error {
 				if releases.Add(1) == 1 {
 					close(entered)
 					<-release
@@ -337,15 +358,23 @@ func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
 						return clusterstore.ErrRaftOutcomeUnknown
 					}
 				}
-				return client.release(ctx, o)
-			}}
+				ownershipMu.Lock()
+				defer ownershipMu.Unlock()
+				if ownership != o {
+					return clusterstore.ErrVirtualOwnershipConflict
+				}
+				ownership = clusterstore.VirtualOwnership{}
+				return nil
+			}
 			system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
 				providers.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
 			ref := system.VirtualRef("worker", "one")
-			require.NoError(t, system.Ask(ref, 1).Wait())
-			expireVirtualMailbox(waitVirtualMailbox(t, system, "one"))
+			physical, err := system.Ask(ref, 1).Result()
+			require.NoError(t, err)
+			old := waitVirtualMailbox(t, system, "one")
+			expireVirtualMailbox(old)
 			receiveRetryResult(t, entered)
 			pending := system.Ask(ref, 2)
 			system.virtualCoordinator.mu.Lock()
@@ -357,9 +386,16 @@ func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
 			if failed {
 				require.ErrorIs(t, pending.Wait(), clusterstore.ErrRaftOutcomeUnknown)
 				require.EqualValues(t, 1, providers.Load(), "释放结果未知时不能恢复本地创建")
+				ownershipMu.Lock()
+				current := ownership
+				ownershipMu.Unlock()
+				require.Equal(t, old.generation, current.Generation, "未知释放结果不得取得新代次")
 			} else {
-				require.NoError(t, pending.Wait())
+				next, err := pending.Result()
+				require.NoError(t, err)
 				require.EqualValues(t, 2, providers.Load())
+				require.NotSame(t, physical, next, "释放成功后应创建新实例")
+				require.Greater(t, waitVirtualMailbox(t, system, "one").generation, old.generation)
 			}
 		})
 	}

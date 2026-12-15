@@ -249,7 +249,14 @@ func (n *raftRuntimeNetwork) leader(t *testing.T, ids ...uint64) uint64 {
 	require.Eventually(t, func() bool {
 		leader = 0
 		for _, id := range ids {
-			status := n.status(t, id)
+			result, err := n.systems[id].Ask(n.refs[id], clusterstore.RaftRuntimeStatusRequest{}, time.Second).Result()
+			if err != nil {
+				return false
+			}
+			status := result.(clusterstore.RaftRuntimeStatus)
+			if status.Err != nil {
+				return false
+			}
 			if status.Role == clusterstore.RaftLeader {
 				if leader != 0 {
 					return false
@@ -257,7 +264,12 @@ func (n *raftRuntimeNetwork) leader(t *testing.T, ids ...uint64) uint64 {
 				leader = id
 			}
 		}
-		return leader != 0
+		if leader == 0 {
+			return false
+		}
+		// 当选状态可能早于本任空操作提交；先确认一次多数派读取，再开始后续业务场景。
+		result, err := n.systems[leader].Ask(n.refs[leader], clusterstore.RaftRuntimeGet{Key: "runtime-ready", Timeout: 500 * time.Millisecond}, time.Second).Result()
+		return err == nil && result.(clusterstore.RaftRuntimeRecord).Err == nil
 	}, 8*time.Second, 20*time.Millisecond)
 	return leader
 }

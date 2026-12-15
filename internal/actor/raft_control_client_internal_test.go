@@ -200,8 +200,16 @@ func TestRaftControl_StaleLeaderHintRedirectsOnlyBeforeProposal(t *testing.T) {
 	n := newRaftRuntimeNetwork(t, false, nil)
 	old := n.leader(t, 1, 2, 3)
 	locations := make(chan probeRequest, 1)
+	executions := make(chan *clusterstore.RaftControlResponse, 4)
+	var enabled atomic.Bool
 	var held atomic.Bool
 	system := newRemoteControlSystem(t, n, func(request probeRequest) bool {
+		if !enabled.Load() {
+			return false
+		}
+		if response, ok := request.message.(*clusterstore.RaftControlResponse); ok && response.Operation == clusterstore.RaftControlExecute {
+			executions <- response
+		}
 		if response, ok := request.message.(*clusterstore.RaftControlResponse); ok && response.Operation == clusterstore.RaftControlLocate && response.Role == clusterstore.RaftLeader && held.CompareAndSwap(false, true) {
 			locations <- request
 			return true
@@ -209,7 +217,11 @@ func TestRaftControl_StaleLeaderHintRedirectsOnlyBeforeProposal(t *testing.T) {
 		return false
 	})
 	client := remoteOwnershipClient(t, system, n)
+	// 先完成会话初始化，避免把会话读取或续约的定位误当成业务写入定位。
+	client.session.interval = time.Hour
+	require.NoError(t, client.session.ensure(context.Background()))
 	client.control.leader.Store(old)
+	enabled.Store(true)
 	// 定位回执被刻意保留到任期切换后，不让联络预算先于交错演练结束。
 	client.control.contact = 4 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -220,6 +232,7 @@ func TestRaftControl_StaleLeaderHintRedirectsOnlyBeforeProposal(t *testing.T) {
 		result <- err
 	}()
 	late := receiveRetryResult(t, locations)
+	require.Equal(t, old, late.message.(*clusterstore.RaftControlResponse).Node)
 	n.partition(old)
 	var majority []uint64
 	for id := uint64(1); id <= 3; id++ {
@@ -230,12 +243,33 @@ func TestRaftControl_StaleLeaderHintRedirectsOnlyBeforeProposal(t *testing.T) {
 	leader := n.leader(t, majority...)
 	n.partition()
 	require.Eventually(t, func() bool {
-		status := n.status(t, old)
-		return status.Role == clusterstore.RaftFollower && status.Leader == leader
+		current := n.status(t, leader)
+		if current.Role != clusterstore.RaftLeader || current.Busy || current.Commit != current.LastIndex || current.Applied != current.Commit {
+			return false
+		}
+		for id := uint64(1); id <= 3; id++ {
+			if id == leader {
+				continue
+			}
+			status := n.status(t, id)
+			if status.Role != clusterstore.RaftFollower || status.Leader != leader || status.Term != current.Term || status.Busy || status.Commit != current.Commit || status.Applied != current.Commit {
+				return false
+			}
+		}
+		return true
 	}, 2*time.Second, 10*time.Millisecond)
 	handler := system.remotingEnvelopHandler.(*controlEnvelopHandler)
 	require.NoError(t, handler.NetworkEnvelopHandler.HandleRemotingEnvelop(late.system, late.sender, late.receiver, late.message))
 	require.NoError(t, receiveRetryResult(t, result), "旧定位不能授权写入，但明确的提案前拒绝可以安全更换入口")
+	require.Len(t, executions, 2, "只允许旧入口明确拒绝及新入口的一次写入")
+	rejected, applied := <-executions, <-executions
+	require.Equal(t, old, rejected.Node)
+	require.ErrorIs(t, rejected.Err(), clusterstore.ErrRaftNotLeader)
+	require.Zero(t, rejected.Index, "旧入口没有提出日志才能安全重定位")
+	require.Zero(t, rejected.Term)
+	require.Equal(t, leader, applied.Node)
+	require.NoError(t, applied.Err())
+	require.True(t, applied.Applied)
 	require.Equal(t, leader, client.control.leader.Load())
 	current, exists := n.ownership(t, leader, "worker", "stale")
 	require.True(t, exists)
