@@ -243,6 +243,8 @@ func raftReadOnlyOperation(message vivid.Message) bool {
 
 func raftOperationSize(message vivid.Message) (uint64, bool) {
 	switch m := message.(type) {
+	case CoordinationReplacementRequest:
+		return 0, true
 	case RaftRuntimePrepareLearner:
 		return uint64(len(m.Address)), true
 	case RaftRuntimeAdmitLearner:
@@ -290,7 +292,8 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 		registration := !advanced && a.registrationAdvanceReady()
 		preparation := !advanced && a.learnerPreparationAdvanceReady()
 		admission := !advanced && a.learnerAdmissionAdvanceReady()
-		control := (configuration || registration || preparation || admission || q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
+		replacement := !advanced && a.replacementAdvanceReady()
+		control := (configuration || registration || preparation || admission || replacement || q.tick != nil || len(q.writes) != 0) && (q.count == 0 || !q.control)
 		if control && registration {
 			request.message, advanced = raftRegistrationAdvance{}, true
 		} else if control && configuration {
@@ -299,6 +302,8 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 			request.message, advanced = raftLearnerPreparationAdvance{}, true
 		} else if control && admission {
 			request.message, advanced = raftLearnerAdmissionAdvance{}, true
+		} else if control && replacement {
+			request.message, advanced = raftReplacementAdvance{}, true
 		} else if control && q.tick != nil {
 			request.message, q.tick = *q.tick, nil
 		} else if control {
@@ -323,7 +328,7 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 			continue
 		}
 		q.active = operation
-		prepared := a.prepareLearnerOperation(operation) || a.prepareRegistrationOperation(operation) || a.prepareConfigurationOperation(operation) || a.prepareProposalOperation(operation) || a.prepareWireOperation(operation) || a.prepareCampaignOperation(operation)
+		prepared := a.prepareReplacementOperation(operation) || a.prepareReplacementAdvance(operation) || a.prepareLearnerOperation(operation) || a.prepareRegistrationOperation(operation) || a.prepareConfigurationOperation(operation) || a.prepareProposalOperation(operation) || a.prepareWireOperation(operation) || a.prepareCampaignOperation(operation)
 		if prepared && operation.persistence() == nil {
 			q.active = nil
 			q.bytes -= request.size
@@ -360,6 +365,8 @@ func (r raftOperationRequest) expired() error {
 	var timeout time.Duration
 	var execution bool
 	switch m := r.message.(type) {
+	case CoordinationReplacementRequest:
+		return replacementRequestExpired(m, r.admitted)
 	case RaftRuntimePrepareLearner:
 		if m.Timeout >= 0 && time.Since(r.admitted) >= configurationWaitTimeout(m.Timeout) {
 			return ErrRaftExecutionTimeout
@@ -413,7 +420,7 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 			a.finishLearnerOperation(operation)
 		case raftRegistrationAdvance:
 			a.finishRegistrationOperation(operation)
-		case RaftRuntimeChangeConfiguration, RaftRuntimeAdmitLearner, raftConfigurationAdvance, raftLearnerAdmissionAdvance:
+		case RaftRuntimeChangeConfiguration, RaftRuntimeAdmitLearner, raftConfigurationAdvance, raftLearnerAdmissionAdvance, raftReplacementAdvance:
 			a.finishConfigurationOperation(operation)
 		default:
 			a.finishProposalOperation(operation)
@@ -437,7 +444,7 @@ func (a *RaftActor) finishOperation(ctx vivid.ActorContext) {
 			found = true
 		}
 		switch operation.request.message.(type) {
-		case RaftRuntimeChangeConfiguration, RaftRuntimeAdmitLearner, raftConfigurationAdvance, raftLearnerAdmissionAdvance:
+		case RaftRuntimeChangeConfiguration, RaftRuntimeAdmitLearner, raftConfigurationAdvance, raftLearnerAdmissionAdvance, raftReplacementAdvance:
 			a.endConfigurationWait(&operation.context, operation.err)
 			found = true
 		}
@@ -498,6 +505,8 @@ func (a *RaftActor) rejectQueuedOperations(ctx vivid.ActorContext, err error) {
 
 func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Message, err error) {
 	switch m := message.(type) {
+	case CoordinationReplacementRequest:
+		a.replyReplacementExecution(ctx, ctx.Sender(), RaftRuntimeExecution{Err: err})
 	case RaftRuntimePrepareLearner:
 		a.replyLearnerPreparation(ctx, ctx.Sender(), RaftRuntimeLearnerPreparation{ID: m.ID, Err: err}, m.public)
 	case RaftRuntimeLearnerPreparationRequest:

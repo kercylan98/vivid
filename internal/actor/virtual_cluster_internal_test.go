@@ -21,12 +21,14 @@ type virtualClusterTestOptions struct {
 	FirstCandidates                   map[string]string
 	CacheCapacity, RoutingConcurrency int
 	Timeout                           time.Duration
+	HeartbeatInterval, FailureTimeout time.Duration
 }
 
 func testVirtualRoutingOption(o virtualClusterTestOptions) vivid.ActorSystemOption {
 	options := []vivid.ActorSystemClusterOption{vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(5 * time.Millisecond), vivid.WithActorSystemClusterGracefulShutdownTimeout(300 * time.Millisecond),
 		vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{FirstCandidates: o.FirstCandidates,
-			CacheCapacity: o.CacheCapacity, RoutingConcurrency: o.RoutingConcurrency, Timeout: o.Timeout})}
+			CacheCapacity: o.CacheCapacity, RoutingConcurrency: o.RoutingConcurrency, Timeout: o.Timeout,
+			HeartbeatInterval: o.HeartbeatInterval, FailureTimeout: o.FailureTimeout})}
 	if o.GroupID != "" {
 		options = append(options, vivid.WithActorSystemClusterName(o.GroupID))
 	}

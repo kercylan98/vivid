@@ -190,6 +190,15 @@ func (r *virtualRouter) resolve(ctx context.Context, key virtualKey) (*virtualRo
 		}
 	}
 	initialized := false
+	if err == nil && exists {
+		if recovery, ok := r.backend.(virtualRecoveryBackend); ok {
+			var recovered bool
+			recovered, err = recovery.recoverOwnership(ctx, ownership)
+			if recovered {
+				ownership, exists = clusterstore.VirtualOwnership{}, false
+			}
+		}
+	}
 	if err == nil {
 		if activation, ok := r.backend.(virtualActivationBackend); ok {
 			target, generation := ownership.Owner, ownership.Generation

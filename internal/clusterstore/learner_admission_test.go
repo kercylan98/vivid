@@ -160,6 +160,8 @@ func TestLearnerAdmission_SnapshotBindingAndHistory(t *testing.T) {
 	require.False(t, leader.node.member(4))
 	require.False(t, leader.node.bootstrapReplica(4))
 	require.Len(t, leader.node.configuration.admitted, 1)
+	_, _, err = leader.node.proposeConfiguration([]uint64{1}, []uint64{4})
+	require.ErrorIs(t, err, ErrRaftConfigurationConflict, "已退役的接纳编号不能通过角色变更重新加入")
 	_, err = leader.learnerAdmissionData(4)
 	require.ErrorIs(t, err, ErrRaftConfigurationUnsupported)
 	require.True(t, bytes.HasPrefix(encodeRaftCheckpointConfiguration(leader.node.configuration), []byte("VIVIDSC2")))

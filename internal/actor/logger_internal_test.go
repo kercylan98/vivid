@@ -125,17 +125,19 @@ func TestLogger_Lifecycle(t *testing.T) {
 		with:  func([]any) log.Logger { panic("with panic") },
 		group: func(string) log.Logger { panic("group panic") },
 	}
-	system := NewTestSystem(t, vivid.WithActorSystemLogger(logger), vivid.WithActorSystemRemoting(admissionSystemAddress(t)))
-	t.Cleanup(func() { _ = system.Stop(time.Second) })
-	target, err := system.ActorOf(vivid.ActorFN(func(vivid.ActorContext) {}))
-	require.NoError(t, err)
+	system := NewSystem(vivid.WithActorSystemLogger(logger), vivid.WithActorSystemRemoting(admissionSystemAddress(t)))
 	ready, killed := make(chan *Context, 1), make(chan struct{}, 1)
 	stream := system.eventStream.(*eventStream)
+	// 启动前配置观察器，避免已启动邮箱读取事件流时替换测试夹具。
 	system.eventStream = &startupEventStream{EventStream: stream, observe: func(event vivid.Message) {
 		if event, ok := event.(ves.ActorKilledEvent); ok && event.ActorRef.GetPath() == "/worker" {
 			killed <- struct{}{}
 		}
 	}}
+	t.Cleanup(func() { _ = system.Stop(time.Second) })
+	require.NoError(t, system.Start())
+	target, err := system.ActorOf(vivid.ActorFN(func(vivid.ActorContext) {}))
+	require.NoError(t, err)
 	var pending vivid.ScheduledTask
 	var request, task vivid.Future[vivid.Message]
 	release, finished := make(chan struct{}), make(chan struct{})

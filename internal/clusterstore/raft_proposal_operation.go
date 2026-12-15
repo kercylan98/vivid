@@ -38,7 +38,7 @@ func (a *RaftActor) finishProposalOperation(operation *raftOperation) {
 	proposal := operation.proposal
 	index, out, err := a.node.advanceProposal(proposal)
 	a.proposedExecution(&operation.context, operation.timeout, operation.request.admitted, operation.control,
-		RaftRuntimeExecution{Index: index, Term: proposal.hard.Term, Err: err}, out)
+		RaftRuntimeExecution{Index: index, Term: proposal.hard.Term, Err: err}, out, isReplacementRequest(operation.request.message))
 	a.apply(&operation.context)
 	a.checkExecutions(&operation.context)
 	a.checkReads(&operation.context)

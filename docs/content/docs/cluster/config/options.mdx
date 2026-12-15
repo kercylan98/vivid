@@ -56,7 +56,7 @@ system := bootstrap.NewActorSystem(
 
 ## 当前能力范围
 
-集群名称同时用于成员发现和协调身份，不是认证凭据，也不隔离直接发送的远程业务消息。机房标识用于发现目标轮换，不改变业务路由或超时。成员视图不提供多数派授权；通过本页子选项启用[协调节点](/docs/cluster/coordination)和[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)，仍无自动故障接管。连接认证使用 Remoting 的 [TLS/mTLS](/docs/cluster/auth/join-auth)。
+集群名称同时用于成员发现和协调身份，不是认证凭据，也不隔离直接发送的远程业务消息。机房标识用于发现目标轮换，不改变业务路由或超时。成员视图不提供多数派授权；启用[协调节点](/docs/cluster/coordination)和[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)后，可通过多数派提交的会话封禁按需接管失效归属。连接认证使用 Remoting 的 [TLS/mTLS](/docs/cluster/auth/join-auth)。
 
 无种子时独立启动；配置种子后默认必须加入成功，全部失败时保持 Joining 并返回初始加入失败结果。主动建立新组需使用 Bootstrap，结果通过 `system.ClusterReady()` 等待，见[启动与加入就绪](/docs/cluster/runtime/readiness)。
 

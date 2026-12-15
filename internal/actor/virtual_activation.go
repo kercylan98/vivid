@@ -38,6 +38,13 @@ func (c *virtualOwnershipClient) activate(ctx context.Context, key virtualKey, t
 	if err != nil {
 		return clusterstore.VirtualOwnership{}, err
 	}
+	s := c.control.system
+	s.statusLock.Lock()
+	stopped := s.status == stopping || s.status == stop
+	s.statusLock.Unlock()
+	if stopped {
+		return clusterstore.VirtualOwnership{}, vivid.ErrorActorSystemStopped
+	}
 	request := &virtual.ActivationRequest{Group: c.control.group, Owner: target.InstanceID, Generation: generation, Kind: key.kind, Name: key.name, Timeout: ownershipTimeout(ctx)}
 	future := c.control.system.Ask(ref, request, 0)
 	stop := context.AfterFunc(ctx, func() { future.Close(ctx.Err()) })
@@ -95,6 +102,8 @@ func (m *virtualIngressMailbox) activate(envelope vivid.Envelop, request *virtua
 	case v.gate.owner.InstanceID != request.Owner || v.gate.owner.Address != v.system.Ref().GetAddress():
 		status = virtual.ActivationConflict
 	case v.drain != nil:
+		status = virtual.ActivationUnavailable
+	case v.ownerSessionFenced():
 		status = virtual.ActivationUnavailable
 	case provider == nil:
 		status = virtual.ActivationUnavailable

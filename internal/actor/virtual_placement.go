@@ -38,13 +38,17 @@ func (c *virtualOwnershipClient) selectOwner(ctx context.Context, key virtualKey
 	if err := ctx.Err(); err != nil {
 		return clusterstore.VirtualOwner{}, err
 	}
-	return selectVirtualOwner(ctx, key, snapshot.Members(), c.discover)
+	var preferred string
+	if o := c.control.system.options.ClusterOptions; o != nil && o.VirtualActors != nil {
+		preferred = o.VirtualActors.PreferredDataCenters[key.kind]
+	}
+	return selectVirtualOwner(ctx, key, snapshot.Members(), preferred, c.discover)
 }
 
 // selectVirtualOwner 串行发现，复用本次路由名额；不会按成员数创建并行任务。
 // 只读探测失败可继续，选中后的激活由调用方单独执行，不能据未知激活换节点。
-func selectVirtualOwner(ctx context.Context, key virtualKey, members []vivid.ClusterMember, discover func(context.Context, string, string) (clusterstore.VirtualOwner, error)) (clusterstore.VirtualOwner, error) {
-	candidates := virtualCandidates(key, members)
+func selectVirtualOwner(ctx context.Context, key virtualKey, members []vivid.ClusterMember, preferred string, discover func(context.Context, string, string) (clusterstore.VirtualOwner, error)) (clusterstore.VirtualOwner, error) {
+	candidates := virtualCandidates(key, members, preferred)
 	if err := ctx.Err(); err != nil {
 		return clusterstore.VirtualOwner{}, err
 	}
@@ -52,16 +56,17 @@ func selectVirtualOwner(ctx context.Context, key virtualKey, members []vivid.Clu
 	if deadline, ok := ctx.Deadline(); ok {
 		budget = time.Until(deadline)
 	}
-	if len(candidates) > 1 {
-		budget /= time.Duration(min(len(candidates), 4))
-	}
 	var last error
-	for _, candidate := range candidates {
+	for i, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
 			return clusterstore.VirtualOwner{}, err
 		}
 		// 单个无响应地址不能耗尽整个路由预算，所有探测仍受原总期限约束。
-		probe, cancel := context.WithTimeout(ctx, budget)
+		remaining := budget
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining = time.Until(deadline)
+		}
+		probe, cancel := context.WithTimeout(ctx, remaining/time.Duration(min(len(candidates)-i+1, 4)))
 		owner, err := discover(probe, candidate.address, key.kind)
 		if err == nil {
 			err = probe.Err()
@@ -89,18 +94,24 @@ type virtualCandidate struct {
 
 // virtualCandidates 按逻辑身份和地址的固定散列降序排列；同一视图不依赖成员遍历顺序。
 // 散列仅分散首次联系顺序，不作为身份编码、实时负载或归属资格。
-func virtualCandidates(key virtualKey, members []vivid.ClusterMember) []virtualCandidate {
-	seen := make(map[string]bool)
-	var result []virtualCandidate
+func virtualCandidates(key virtualKey, members []vivid.ClusterMember, preferred string) []virtualCandidate {
+	seen := make(map[string]bool, len(members))
+	result := make([]virtualCandidate, 0, len(members))
 	for _, member := range members {
 		if member.Status != vivid.ClusterMemberStatusUp {
 			continue
 		}
 		address, ok := utils.NormalizeRemoteAddress(member.Address)
-		if !ok || seen[address] {
+		if !ok {
 			continue
 		}
-		seen[address] = true
+		match := preferred != "" && preferred == member.DataCenter
+		if old, exists := seen[address]; exists {
+			// 同址旧实例可能仍在视图内，机房声明冲突时不提升该地址的优先级。
+			seen[address] = old && match
+			continue
+		}
+		seen[address] = match
 		hash := fnv.New64a()
 		_, _ = hash.Write([]byte(key.kind))
 		_, _ = hash.Write([]byte{0})
@@ -109,7 +120,17 @@ func virtualCandidates(key virtualKey, members []vivid.ClusterMember) []virtualC
 		_, _ = hash.Write([]byte(address))
 		result = append(result, virtualCandidate{address: address, weight: hash.Sum64()})
 	}
-	slices.SortFunc(result, func(a, b virtualCandidate) int {
+	// 先按机房分区，避免排序时反复按地址查询成员表。
+	split := 0
+	if preferred != "" {
+		for i := range result {
+			if seen[result[i].address] {
+				result[i], result[split] = result[split], result[i]
+				split++
+			}
+		}
+	}
+	compare := func(a, b virtualCandidate) int {
 		if a.weight > b.weight {
 			return -1
 		}
@@ -117,6 +138,8 @@ func virtualCandidates(key virtualKey, members []vivid.ClusterMember) []virtualC
 			return 1
 		}
 		return strings.Compare(a.address, b.address)
-	})
+	}
+	slices.SortFunc(result[:split], compare)
+	slices.SortFunc(result[split:], compare)
 	return result
 }

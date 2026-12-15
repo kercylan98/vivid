@@ -9,7 +9,7 @@ import (
 )
 
 func TestSystem_RaftLearnerRecoveryAndQuorum(t *testing.T) {
-	n := newRaftRuntimeConfiguration(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2}, Learners: []uint64{3}})
+	n := newRaftRuntimeConfigurationTuned(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2}, Learners: []uint64{3}}, false, tuneFastRaftRuntime)
 	leader := n.leader(t, 1, 2)
 	index := n.propose(t, leader, "initial")
 	n.committed(t, index, 1, 2, 3)
@@ -26,8 +26,16 @@ func TestSystem_RaftLearnerRecoveryAndQuorum(t *testing.T) {
 	require.Less(t, n.status(t, leader).Commit, unknown.Index, "Leader 与 Learner 不构成多数派")
 	require.False(t, n.get(t, 3, "pending").Exists)
 	n.partition()
-	leader = n.leader(t, 1, 2)
-	index = n.propose(t, leader, "recovered")
+	// 恢复链路后旧 Leader 仍可能换届；未知结果的 Put 可能已经生效，后续 CAS 冲突也证明重试日志已提交。
+	require.Eventually(t, func() bool {
+		leader = n.leader(t, 1, 2)
+		executed := n.execute(t, leader, clusterstore.Command{Operation: clusterstore.Put, Key: "recovered", Value: []byte("recovered")})
+		if executed.Err != nil || executed.Result.Err != nil {
+			return false
+		}
+		index = executed.Index
+		return true
+	}, 8*time.Second, 20*time.Millisecond)
 	n.committed(t, index, 1, 2, 3)
 	require.Equal(t, []byte("recovered"), n.get(t, 3, "recovered").Value)
 	// 停止实例后使用原 WAL 恢复，取得新实例引用再读取本地结果。

@@ -20,24 +20,43 @@ import (
 type raftRuntimeLink struct {
 	front, back net.Conn
 	from, to    uint64
+	done        chan struct{}
+	closeOnce   sync.Once
+}
+
+// 仅角色禁选验证使用快速竞选窗口，避免把实盘集成测试的正常 I/O 抖动当作网络故障。
+func tuneFastRaftRuntime(options *clusterstore.RaftActorOptions) {
+	options.ElectionMin, options.ElectionMax = 200*time.Millisecond, 400*time.Millisecond
+}
+
+func (l *raftRuntimeLink) close() {
+	l.closeOnce.Do(func() {
+		close(l.done)
+		_ = l.front.Close()
+		_ = l.back.Close()
+	})
 }
 
 type raftRuntimeNetwork struct {
-	mu         sync.Mutex
-	addresses  map[string]uint64
-	isolated   map[uint64]bool
-	links      map[*raftRuntimeLink]bool
-	generation uint64
-	closed     bool
-	rejected   int
-	wg         sync.WaitGroup
-	listeners  []net.Listener
-	systems    map[uint64]*System
-	refs       map[uint64]vivid.ActorRef
-	paths      map[uint64]string
-	backends   map[uint64]string
-	budgets    map[uint64]*clusterstore.SnapshotTransferBudget
-	config     clusterstore.RaftConfig
+	mu                  sync.Mutex
+	addresses           map[string]uint64
+	isolated            map[uint64]bool
+	links               map[*raftRuntimeLink]bool
+	generation          uint64
+	closed              bool
+	rejected            int
+	wg                  sync.WaitGroup
+	listeners           []net.Listener
+	systems             map[uint64]*System
+	refs                map[uint64]vivid.ActorRef
+	paths               map[uint64]string
+	backends            map[uint64]string
+	backendReservations map[uint64]net.Listener
+	budgets             map[uint64]*clusterstore.SnapshotTransferBudget
+	config              clusterstore.RaftConfig
+	tuneRaft            func(*clusterstore.RaftActorOptions)
+	faults              map[raftRuntimeDirection]*raftRuntimeFaultState
+	delayed             chan struct{}
 }
 
 func (n *raftRuntimeNetwork) partition(ids ...uint64) {
@@ -50,8 +69,7 @@ func (n *raftRuntimeNetwork) partition(ids ...uint64) {
 	}
 	for link := range n.links {
 		if n.isolated[link.from] || n.isolated[link.to] {
-			_ = link.front.Close()
-			_ = link.back.Close()
+			link.close()
 		}
 	}
 }
@@ -79,7 +97,7 @@ func (n *raftRuntimeNetwork) forward(front net.Conn, backend string, id uint64) 
 	_ = front.SetReadDeadline(time.Time{})
 	n.mu.Lock()
 	from, generation := n.addresses[string(frame.Data)], n.generation
-	blocked := n.closed || from == 0 || n.isolated[from] || n.isolated[id]
+	blocked := n.closed || from == 0 || n.isolated[from] || n.isolated[id] || n.rejectFaultConnectionLocked(from, id)
 	if blocked {
 		n.rejected++
 	}
@@ -92,28 +110,36 @@ func (n *raftRuntimeNetwork) forward(front net.Conn, backend string, id uint64) 
 		return
 	}
 	defer back.Close()
-	link := &raftRuntimeLink{front: front, back: back, from: from, to: id}
+	link := &raftRuntimeLink{front: front, back: back, from: from, to: id, done: make(chan struct{})}
 	n.mu.Lock()
 	if n.closed || generation != n.generation || n.isolated[from] || n.isolated[id] {
 		n.mu.Unlock()
 		return
 	}
 	n.links[link] = true
+	faulted := len(n.faults) != 0
 	n.mu.Unlock()
+	defer link.close()
 	defer func() { n.mu.Lock(); delete(n.links, link); n.mu.Unlock() }()
 	if _, err := frame.WriteTo(back); err != nil {
 		return
 	}
 	done := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(back, front)
-		_ = front.Close()
-		_ = back.Close()
+		if faulted {
+			n.forwardFaultFrames(link, back, front, from, id)
+		} else {
+			_, _ = io.Copy(back, front)
+		}
+		link.close()
 		close(done)
 	}()
-	_, _ = io.Copy(front, back)
-	_ = front.Close()
-	_ = back.Close()
+	if faulted {
+		n.forwardFaultFrames(link, front, back, id, from)
+	} else {
+		_, _ = io.Copy(front, back)
+	}
+	link.close()
 	<-done
 }
 
@@ -127,9 +153,19 @@ func newRaftRuntimeConfiguration(t *testing.T, isolated bool, prepare func(uint6
 }
 
 func newRaftRuntimeConfigurationAnchored(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, anchored bool, options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
+	return newRaftRuntimeConfigurationTuned(t, isolated, prepare, config, anchored, nil, options...)
+}
+
+func newRaftRuntimeConfigurationTuned(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, anchored bool, tune func(*clusterstore.RaftActorOptions), options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
 	t.Helper()
-	n := &raftRuntimeNetwork{addresses: make(map[string]uint64), isolated: make(map[uint64]bool), links: make(map[*raftRuntimeLink]bool), systems: make(map[uint64]*System), refs: make(map[uint64]vivid.ActorRef), paths: make(map[uint64]string), backends: make(map[uint64]string), budgets: make(map[uint64]*clusterstore.SnapshotTransferBudget)}
+	n := &raftRuntimeNetwork{addresses: make(map[string]uint64), isolated: make(map[uint64]bool), links: make(map[*raftRuntimeLink]bool), systems: make(map[uint64]*System), refs: make(map[uint64]vivid.ActorRef), paths: make(map[uint64]string), backends: make(map[uint64]string), backendReservations: make(map[uint64]net.Listener), budgets: make(map[uint64]*clusterstore.SnapshotTransferBudget)}
+	t.Cleanup(func() {
+		for _, listener := range n.backendReservations {
+			_ = listener.Close()
+		}
+	})
 	n.config = config
+	n.tuneRaft = tune
 	count := uint64(len(config.Voters) + len(config.Learners))
 	for id := uint64(1); id <= count; id++ {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -138,7 +174,11 @@ func newRaftRuntimeConfigurationAnchored(t *testing.T, isolated bool, prepare fu
 		n.addresses[listener.Addr().String()] = id
 		n.refs[id], err = NewRef(listener.Addr().String(), "/raft")
 		require.NoError(t, err)
-		n.backends[id] = admissionSystemAddress(t)
+		// 保留后端端口直到启动本节点，避免后续代理监听重复分配尚未启动的后端地址。
+		backend, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		n.backendReservations[id] = backend
+		n.backends[id] = backend.Addr().String()
 		n.paths[id] = filepath.Join(t.TempDir(), "node.wal")
 		if isolated {
 			n.isolated[id] = true
@@ -160,8 +200,7 @@ func newRaftRuntimeConfigurationAnchored(t *testing.T, isolated bool, prepare fu
 		n.mu.Lock()
 		n.closed = true
 		for link := range n.links {
-			_ = link.front.Close()
-			_ = link.back.Close()
+			link.close()
 		}
 		n.mu.Unlock()
 		for _, listener := range n.listeners {
@@ -187,6 +226,10 @@ func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool, options
 		vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingReconnect(2, 20*time.Millisecond, 40*time.Millisecond, 2, false)),
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false))),
 	}, options...)...)
+	if listener := n.backendReservations[id]; listener != nil {
+		require.NoError(t, listener.Close())
+		delete(n.backendReservations, id)
+	}
 	require.NoError(t, system.Start())
 	n.systems[id] = system
 	budget, err := clusterstore.NewSnapshotTransferBudget(clusterstore.SnapshotTransferLimits{})
@@ -194,10 +237,15 @@ func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool, options
 	n.budgets[id] = budget
 	config := n.config
 	config.NodeID = id
-	driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{
+	raftOptions := clusterstore.RaftActorOptions{
 		Path: n.paths[id], Config: config, Create: create, Routes: n.refs,
-		HeartbeatInterval: 20 * time.Millisecond, ElectionMin: 200 * time.Millisecond, ElectionMax: 400 * time.Millisecond, SnapshotBudget: budget,
-	})
+		// 真实 TCP、WAL Sync 与指针检查共用运行资源，竞选等待须容纳无故障时的调度及落盘抖动。
+		HeartbeatInterval: 20 * time.Millisecond, ElectionMin: time.Second, ElectionMax: 2 * time.Second, SnapshotBudget: budget,
+	}
+	if n.tuneRaft != nil {
+		n.tuneRaft(&raftOptions)
+	}
+	driver, err := clusterstore.NewRaftActor(raftOptions)
 	require.NoError(t, err)
 	ref, err := system.ActorOf(driver, vivid.WithActorName("raft"))
 	require.NoError(t, err)
@@ -221,7 +269,14 @@ func (n *raftRuntimeNetwork) leader(t *testing.T, ids ...uint64) uint64 {
 	require.Eventually(t, func() bool {
 		leader = 0
 		for _, id := range ids {
-			status := n.status(t, id)
+			result, err := n.systems[id].Ask(n.refs[id], clusterstore.RaftRuntimeStatusRequest{}, time.Second).Result()
+			if err != nil {
+				return false
+			}
+			status := result.(clusterstore.RaftRuntimeStatus)
+			if status.Err != nil {
+				return false
+			}
 			if status.Role == clusterstore.RaftLeader {
 				if leader != 0 {
 					return false
@@ -229,7 +284,12 @@ func (n *raftRuntimeNetwork) leader(t *testing.T, ids ...uint64) uint64 {
 				leader = id
 			}
 		}
-		return leader != 0
+		if leader == 0 {
+			return false
+		}
+		// 当选状态可能早于本任空操作提交；先确认一次多数派读取，再开始后续业务场景。
+		result, err := n.systems[leader].Ask(n.refs[leader], clusterstore.RaftRuntimeGet{Key: "runtime-ready", Timeout: 500 * time.Millisecond}, time.Second).Result()
+		return err == nil && result.(clusterstore.RaftRuntimeRecord).Err == nil
 	}, 8*time.Second, 20*time.Millisecond)
 	return leader
 }

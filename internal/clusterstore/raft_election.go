@@ -11,7 +11,7 @@ func (n *RaftNode) campaignUpdate() (RaftHardState, uint64, uint64, []RaftEntry,
 	if err := n.available(); err != nil {
 		return RaftHardState{}, 0, 0, nil, err
 	}
-	if !n.quorum().voter(n.config.NodeID) {
+	if !n.canCampaign() {
 		return RaftHardState{}, 0, 0, nil, ErrRaftNotVoter
 	}
 	if n.pending != nil {

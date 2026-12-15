@@ -16,10 +16,14 @@ import (
 func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	address, targetAddress := admissionSystemAddress(t), admissionSystemAddress(t)
 	o := coordinationTestOptions(filepath.Join(t.TempDir(), "source.wal"), address)
-	o.ElectionMin, o.ElectionMax = 500*time.Millisecond, time.Second
+	// 保留后继更快竞选的顺序，同时为带指针检查的真实 WAL 刷盘预留调度空间。
+	o.ElectionMin, o.ElectionMax = 2*time.Second, 3*time.Second
 	source := coordinationTestSystem(t, o, vivid.WithActorSystemDefaultAskTimeout(time.Nanosecond))
 	require.NoError(t, source.Start())
-	waitCoordinationLeader(t, source)
+	require.Eventually(t, func() bool {
+		status, err := source.CoordinationStatus(time.Second).Result()
+		return err == nil && status.Role == vivid.CoordinationLeader
+	}, 6*time.Second, 5*time.Millisecond)
 	prepared, err := source.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{ID: 4, Address: targetAddress}).Result()
 	require.NoError(t, err)
 	request := vivid.CoordinationLearnerAdmission{ID: 4, ReservationRevision: prepared.ReservationRevision, ExpectedVersion: 1, Timeout: 5 * time.Second}
@@ -27,7 +31,7 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	pending := source.AdmitCoordinationLearner(request)
 	targetOptions := o
 	targetOptions.NodeID, targetOptions.Path, targetOptions.Bootstrap = 4, filepath.Join(t.TempDir(), "target.wal"), prepared.Bootstrap
-	targetOptions.ElectionMin, targetOptions.ElectionMax = 100*time.Millisecond, 150*time.Millisecond
+	targetOptions.ElectionMin, targetOptions.ElectionMax = 800*time.Millisecond, 1200*time.Millisecond
 	target := coordinationTestSystem(t, targetOptions, vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(true)))
 	require.NoError(t, target.Start())
 	result, err := pending.Result()

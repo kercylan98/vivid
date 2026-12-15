@@ -17,8 +17,9 @@ type virtualOwnershipBackend interface {
 
 // virtualOwnershipClient 通过已登记成员联络共识入口，不将 Leader 线索当作归属授权。
 type virtualOwnershipClient struct {
-	control *raftControlClient
-	owner   clusterstore.VirtualOwner
+	control      *raftControlClient
+	session      *virtualSessionKeeper
+	observations virtualSessionObservations
 }
 
 func newVirtualOwnershipClient(system *System, config clusterstore.RaftConfig, routes map[uint64]vivid.ActorRef, owner clusterstore.VirtualOwner) (*virtualOwnershipClient, error) {
@@ -29,7 +30,10 @@ func newVirtualOwnershipClient(system *System, config clusterstore.RaftConfig, r
 	if err != nil {
 		return nil, err
 	}
-	return &virtualOwnershipClient{control: control, owner: owner}, nil
+	client := &virtualOwnershipClient{control: control}
+	client.session = newVirtualSessionKeeper(client, owner)
+	client.observations.limit = 4096
+	return client, nil
 }
 
 func ownershipTimeout(ctx context.Context) time.Duration {
@@ -45,7 +49,10 @@ func ownershipTimeout(ctx context.Context) time.Duration {
 }
 
 func (c *virtualOwnershipClient) claim(ctx context.Context, key virtualKey) (clusterstore.VirtualOwnership, error) {
-	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, c.owner, 0)
+	if err := c.session.ensure(ctx); err != nil {
+		return clusterstore.VirtualOwnership{}, err
+	}
+	change, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, c.currentOwner(), 0)
 	if err != nil {
 		return clusterstore.VirtualOwnership{}, err
 	}
@@ -57,6 +64,13 @@ func (c *virtualOwnershipClient) claim(ctx context.Context, key virtualKey) (clu
 }
 
 func (c *virtualOwnershipClient) validate(ctx context.Context, ownership clusterstore.VirtualOwnership) error {
+	session, exists, err := c.readSession(ctx, ownership.Owner)
+	if err != nil {
+		return err
+	}
+	if !exists || session.Fenced {
+		return clusterstore.ErrVirtualOwnershipConflict
+	}
 	key, err := clusterstore.VirtualOwnershipKey(ownership.Kind, ownership.Name)
 	if err != nil {
 		return err
@@ -86,18 +100,20 @@ func (c *virtualOwnershipClient) release(ctx context.Context, ownership clusters
 }
 
 type virtualOwnershipGate struct {
-	backend  virtualOwnershipBackend
-	timeout  time.Duration
-	ctx      context.Context
-	cancel   context.CancelFunc
-	deadline time.Time // 停止时所有释放任务共用此预算，不逐任务延长
-	done     chan struct{}
-	finished bool
-	group    [32]byte
-	owner    clusterstore.VirtualOwner
+	backend   virtualOwnershipBackend
+	timeout   time.Duration
+	ctx       context.Context
+	cancel    context.CancelFunc
+	deadline  time.Time // 停止时所有释放任务共用此预算，不逐任务延长
+	done      chan struct{}
+	finished  bool
+	group     [32]byte
+	owner     clusterstore.VirtualOwner
+	executing chan struct{} // 执行前复核单独限流，不占用激活与最终归属释放的名额
 }
 
 type virtualOwnershipState struct {
+	move       *virtualMove
 	value      clusterstore.VirtualOwnership
 	deadline   time.Time
 	retiring   bool
@@ -117,14 +133,18 @@ func (v *virtualCoordinator) configureOwnership(backend virtualOwnershipBackend,
 	defer v.mu.Unlock()
 	v.system.statusLock.Lock()
 	defer v.system.statusLock.Unlock()
-	if backend == nil || timeout < 0 || v.system.status != ready || v.gate != nil {
+	if backend == nil || timeout < 0 || v.options.ActivationConcurrency <= 0 || v.system.status != ready || v.gate != nil {
 		return vivid.ErrorIllegalArgument
 	}
 	if timeout == 0 {
 		timeout = 5 * time.Second
 	}
+	if client, ok := backend.(*virtualOwnershipClient); ok {
+		client.session.timeout = timeout
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	v.gate = &virtualOwnershipGate{backend: backend, timeout: timeout, ctx: ctx, cancel: cancel, done: make(chan struct{}), group: group, owner: owner}
+	v.gate = &virtualOwnershipGate{backend: backend, timeout: timeout, ctx: ctx, cancel: cancel, done: make(chan struct{}), group: group, owner: owner,
+		executing: make(chan struct{}, v.options.ActivationConcurrency)}
 	return nil
 }
 
@@ -173,6 +193,9 @@ func (v *virtualCoordinator) releaseOwnership(entry *virtualActivation) {
 	cancel()
 	v.mu.Lock()
 	v.failDrainLocked(err)
+	if state.move != nil {
+		state.move.done <- err == nil && !v.closed && v.drain == nil
+	}
 	entry.ownership = nil
 	after := state.after
 	var queued []virtualDelivery

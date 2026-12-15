@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,6 +28,37 @@ func (*counterMessage) Decode(r *vivid.Reader, message any) error {
 	return r.Read(&m.Delta, &m.Total, &m.Generation)
 }
 
+type counter struct {
+	total int
+	save  vivid.VirtualStateSaver
+}
+
+func (c *counter) OnRestoreVirtualState(data []byte, save vivid.VirtualStateSaver) error {
+	if data != nil {
+		if len(data) != 8 {
+			return errors.New("invalid counter state")
+		}
+		c.total = int(binary.LittleEndian.Uint64(data))
+	}
+	c.save = save
+	return nil
+}
+
+func (c *counter) OnReceive(ctx vivid.ActorContext) {
+	message, ok := ctx.Message().(*counterMessage)
+	if !ok {
+		return
+	}
+	total := c.total + message.Delta
+	if err := c.save(binary.LittleEndian.AppendUint64(nil, uint64(total))); err != nil {
+		ctx.Reply(err)
+		return
+	}
+	c.total = total
+	activation, _ := ctx.VirtualActivation()
+	ctx.Reply(&counterMessage{Total: total, Generation: activation.Generation})
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
@@ -49,14 +81,7 @@ func run() (err error) {
 			vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: 1, Path: *path, Create: *create}),
 			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{})),
 		vivid.WithActorSystemVirtualActorProvider("counter", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
-			var total int
-			return vivid.ActorFN(func(ctx vivid.ActorContext) {
-				if message, ok := ctx.Message().(*counterMessage); ok {
-					total += message.Delta
-					activation, _ := ctx.VirtualActivation()
-					ctx.Reply(&counterMessage{Total: total, Generation: activation.Generation})
-				}
-			})
+			return new(counter)
 		})))
 	if err = owner.Start(); err != nil {
 		return err
@@ -96,7 +121,13 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	reply := result.(*counterMessage)
+	if failure, ok := result.(error); ok {
+		return failure
+	}
+	reply, ok := result.(*counterMessage)
+	if !ok || reply == nil {
+		return fmt.Errorf("计数器返回异常消息：%T", result)
+	}
 	fmt.Printf("counter/one: %d (generation=%d)\n", reply.Total, reply.Generation)
 	ownership, err := client.LookupVirtualActorOwnership("counter", "one").Result()
 	if err != nil {

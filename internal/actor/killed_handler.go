@@ -178,8 +178,13 @@ func (h *killedHandler) handleRestart() {
 
 	// 如果提供了提供者，则使用提供者提供新的 Actor 实例
 	var success = true
-	if virtual, ok := h.ctx.mailbox.(*virtualMailbox); ok && virtual.entry.ownership != nil {
+	virtual, _ := h.ctx.mailbox.(*virtualMailbox)
+	if virtual != nil && virtual.entry.ownership != nil {
+		virtual.state.setActive(false)
 		success = h.ctx.restarting.recoverExec(h.ctx.Logger(), "validate virtual ownership", true, func() error {
+			if virtual.state != nil && virtual.state.invalid.Load() {
+				return vivid.ErrorVirtualStateConflict
+			}
 			return virtual.coordinator.validateOwnership(virtual.entry)
 		})
 	}
@@ -196,6 +201,13 @@ func (h *killedHandler) handleRestart() {
 				if value.IsNil() {
 					return vivid.ErrorIllegalArgument.WithMessage("actor provider returned nil")
 				}
+			}
+			if virtual != nil {
+				state, err := virtual.coordinator.restoreVirtualState(virtual.entry, actor)
+				if err != nil {
+					return err
+				}
+				virtual.state = state
 			}
 			h.ctx.actor = actor
 			return nil
@@ -222,7 +234,7 @@ func (h *killedHandler) handleRestart() {
 			return preLaunchActor.OnPrelaunch(h.ctx)
 		})
 	}
-	if virtual, ok := h.ctx.mailbox.(*virtualMailbox); ok && virtual.entry.ownership != nil && success {
+	if virtual != nil && virtual.entry.ownership != nil && success {
 		success = h.ctx.restarting.recoverExec(h.ctx.Logger(), "validate restarted virtual ownership", true, func() error {
 			return virtual.coordinator.validateOwnership(virtual.entry)
 		})
@@ -234,6 +246,14 @@ func (h *killedHandler) handleRestart() {
 		h.ctx.scheduler.Load().close()
 		// 释放不可用实例的事件订阅，包含失败钩子中新建的登记。
 		h.ctx.closeEventStream()
+		// 虚拟实例不能以僵尸状态占据逻辑身份，后续激活必须重新取得归属。
+		if virtual != nil && virtual.entry.ownership != nil {
+			h.ctx.restarting = nil
+			h.restarting = false
+			h.cleanupIfNotRestarting()
+			h.ctx.mailbox.Resume()
+			return
+		}
 		// 记录错误并释放资源
 		h.ctx.Logger().Error("restart failed; actor is now in zombie state", log.String("path", h.ctx.ref.GetPath()))
 		h.ctx.zombie = true

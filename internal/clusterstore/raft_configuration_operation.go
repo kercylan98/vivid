@@ -81,7 +81,7 @@ func (a *RaftActor) configuration(ctx raftRuntimeContext, public bool) {
 		ctx.Reply(vivid.ErrorCoordinationUnavailable.With(result.Err))
 		return
 	}
-	response := vivid.CoordinationConfiguration{ClusterName: result.Stable.GroupID, NodeID: result.Stable.NodeID, Applied: result.Applied,
+	response := vivid.CoordinationConfiguration{Replacement: a.replacementStatus(), ClusterName: result.Stable.GroupID, NodeID: result.Stable.NodeID, Applied: result.Applied,
 		Stable: vivid.CoordinationMembers{Version: result.Stable.Version, Voters: result.Stable.Voters, Learners: result.Stable.Learners}}
 	if result.Pending != nil {
 		response.Pending = &vivid.CoordinationMembers{Version: result.Pending.Version, Voters: result.Pending.Voters, Learners: result.Pending.Learners}

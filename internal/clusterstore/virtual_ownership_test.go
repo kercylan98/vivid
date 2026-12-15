@@ -44,9 +44,11 @@ func TestVirtualOwnership_CompetitionReleaseAndReacquire(t *testing.T) {
 	competitor, err := ClaimVirtualOwnership("counter", "one", restarted, 0)
 	require.NoError(t, err)
 	var store Store
+	applyVirtualSession(t, &store, VirtualSession{Owner: owner, FailureTimeout: time.Second})
+	applyVirtualSession(t, &store, VirtualSession{Owner: restarted, FailureTimeout: time.Second})
 	claimed, err := applyVirtualOwnership(t, &store, first)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, claimed.Generation)
+	require.EqualValues(t, 3, claimed.Generation)
 	loser, err := applyVirtualOwnership(t, &store, competitor)
 	require.ErrorIs(t, err, ErrVirtualOwnershipConflict)
 	require.Zero(t, loser)
@@ -83,6 +85,8 @@ func TestVirtualOwnership_TransferAndSnapshot(t *testing.T) {
 	claim, err := ClaimVirtualOwnership("a/b", "订单", owner, 0)
 	require.NoError(t, err)
 	var store Store
+	applyVirtualSession(t, &store, VirtualSession{Owner: owner, FailureTimeout: time.Second})
+	applyVirtualSession(t, &store, VirtualSession{Owner: nextOwner, FailureTimeout: time.Second})
 	first, err := applyVirtualOwnership(t, &store, claim)
 	require.NoError(t, err)
 	transfer, err := ClaimVirtualOwnership(first.Kind, first.Name, nextOwner, first.Generation)
@@ -120,6 +124,7 @@ func TestVirtualOwnership_IndependentRequestAndReturnedValue(t *testing.T) {
 	require.Equal(t, time.Second, request.Timeout)
 	clear(request.Command.Value)
 	var store Store
+	applyVirtualSession(t, &store, VirtualSession{Owner: owner, FailureTimeout: time.Second})
 	ownership, err := applyVirtualOwnership(t, &store, claim)
 	require.NoError(t, err, "外部修改一次发送负载不能改变后续构造的请求")
 	record, _ := store.Get(claim.key)

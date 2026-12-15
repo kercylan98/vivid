@@ -191,6 +191,7 @@ func TestVirtualActivationContext_TCPGenerationAndDelayedFencedWrite(t *testing.
 	// 内部 CAS 模拟归属已被重新分配；旧物理实例仍存活时也不能读到新代次。
 	replacementOwner, err := clusterstore.NewVirtualOwner(address)
 	require.NoError(t, err)
+	openOwnershipSession(t, owner, owner.coordinationRef, replacementOwner)
 	change, err := clusterstore.ClaimVirtualOwnership("worker", "one", replacementOwner, second.activation.Generation)
 	require.NoError(t, err)
 	result, err := owner.Ask(owner.coordinationRef, change.Request(time.Second), time.Second).Result()
@@ -201,11 +202,8 @@ func TestVirtualActivationContext_TCPGenerationAndDelayedFencedWrite(t *testing.
 	newActivation.Generation = replacement.Generation
 	require.True(t, store.write(newActivation, "replacement"))
 	_, err = caller.Ask(secondRef.(vivid.ActorRef), caller.Ref(), 3*time.Second).Result()
-	require.NoError(t, err, "物理引用不经过逻辑归属准入，不代表持续唯一执行")
-	stale := receiveRetryResult(t, observed)
-	require.Equal(t, second.activation, stale.activation)
-	require.False(t, store.write(stale.activation, "stale physical write"))
-	owner.Kill(secondRef.(vivid.ActorRef), false)
+	require.ErrorIs(t, err, vivid.ErrorVirtualOwnershipConflict, "物理引用也须在执行前确认原代次")
+	require.False(t, store.write(second.activation, "stale physical write"))
 	for _, phase := range []string{"kill", "killed"} {
 		observation := receiveRetryResult(t, observed)
 		require.Equal(t, phase, observation.phase)

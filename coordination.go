@@ -2,6 +2,7 @@ package vivid
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kercylan98/vivid/internal/utils"
@@ -121,7 +122,7 @@ type CoordinationStatus struct {
 	ConfigurationVersion uint64 // 本地持久化的投票配置版本，不表示当前具有多数派
 	RegistrationRevision uint64 // 本地已提交、应用并构造联络引用的登记版本，0 表示尚未完成
 	Learner              bool   // 当前配置中的非投票成员，不包含尚未接纳的引导副本
-	Joint                bool   // 正在联合阶段，提交仍需新旧两组多数派
+	Joint                bool   // 配置尚未稳定完成，最终记录持久化前需要新旧两组多数派
 	Removed              bool   // 已从当前配置移除
 	Bootstrapping        bool   // 已预留的接收副本，尚未正式接纳为 Learner
 }
@@ -140,9 +141,72 @@ type CoordinationConfiguration struct {
 	Stable      CoordinationMembers
 	Pending     *CoordinationMembers
 	Applied     uint64
+	Replacement *CoordinationMemberReplacementStatus // 本地已应用的替换意图，成功声明不表示替换完成
 }
 
-// CoordinationConfigurationChange 提交完整目标，成员编号必须已经登记。
+// ReplaceMember 用已接纳的 Learner 替换一个现有成员，保留其他成员及其角色。
+// 返回独立的变更请求；由 ChangeCoordinationConfiguration 复核版本及晋升所需的复制进度。
+func (c CoordinationConfiguration) ReplaceMember(oldID, learnerID uint64) (CoordinationConfigurationChange, error) {
+	if c.Pending != nil {
+		return CoordinationConfigurationChange{}, ErrorCoordinationChangeInProgress
+	}
+	if oldID == 0 || learnerID == 0 || oldID == learnerID {
+		return CoordinationConfigurationChange{}, ErrorIllegalArgument.WithMessage("replacement requires distinct nonzero member IDs")
+	}
+	change := CoordinationConfigurationChange{ExpectedVersion: c.Stable.Version, Voters: slices.Clone(c.Stable.Voters), Learners: slices.Clone(c.Stable.Learners)}
+	if err := change.Validate(); err != nil {
+		return CoordinationConfigurationChange{}, err
+	}
+	target := slices.Index(change.Learners, learnerID)
+	if target < 0 {
+		return CoordinationConfigurationChange{}, ErrorCoordinationConflict
+	}
+	if i := slices.Index(change.Voters, oldID); i >= 0 {
+		change.Voters[i] = learnerID
+		slices.Sort(change.Voters)
+		change.Learners = slices.Delete(change.Learners, target, target+1)
+	} else if i := slices.Index(change.Learners, oldID); i >= 0 {
+		change.Learners = slices.Delete(change.Learners, i, i+1)
+	} else {
+		return CoordinationConfigurationChange{}, ErrorCoordinationConflict
+	}
+	return change, nil
+}
+
+// CoordinationMemberReplacement 声明或修正一次持久化替换意图；目标须先完成 Learner 预留。
+// ExpectedRevision 首次为0，后续使用查询版本；Cancel 取消未进入联合阶段的意图。
+// Timeout 默认5秒，仅等待意图提交，不等待接纳、追平或最终替换。
+type CoordinationMemberReplacement struct {
+	OldID, LearnerID, ExpectedRevision uint64
+	Cancel                             bool
+	Timeout                            time.Duration
+}
+
+func (r CoordinationMemberReplacement) Validate() error {
+	if r.Timeout < 0 || r.Cancel && (r.ExpectedRevision == 0 || r.OldID != 0 || r.LearnerID != 0) || !r.Cancel && (r.OldID == 0 || r.LearnerID == 0 || r.OldID == r.LearnerID) {
+		return ErrorIllegalArgument.WithMessage("replacement requires distinct member IDs or a cancellation revision, and nonnegative timeout")
+	}
+	return nil
+}
+
+type CoordinationReplacementPhase uint8
+
+const (
+	CoordinationReplacementWaitingAdmission CoordinationReplacementPhase = iota
+	CoordinationReplacementWaitingCatchup
+	CoordinationReplacementChanging
+	CoordinationReplacementCompleted
+	CoordinationReplacementStale
+	CoordinationReplacementCancelled
+)
+
+// CoordinationMemberReplacementStatus 是本地观察；Revision 标识意图，不是配置版本或多数派授权。
+type CoordinationMemberReplacementStatus struct {
+	OldID, LearnerID, Revision uint64
+	Phase                      CoordinationReplacementPhase
+}
+
+// CoordinationConfigurationChange 提交完整目标，移除的成员编号不得重新加入。
 // ExpectedVersion 比较当前稳定版本；Timeout 默认 5 秒，负值无效，预算包含内部排队。
 type CoordinationConfigurationChange struct {
 	ExpectedVersion  uint64

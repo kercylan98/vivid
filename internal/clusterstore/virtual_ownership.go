@@ -25,8 +25,8 @@ var (
 	ErrVirtualOwnershipConflict = errors.New("virtual actor ownership comparison failed")
 )
 
-// VirtualOwner 标识一次所有者启动，地址只用于联系，不能代替启动身份。
-// 同一次启动的所有虚拟 Actor 共用此值；同地址重启须重新生成，不随 Raft Leader 切换而更换。
+// VirtualOwner 标识一次所有者会话，地址只用于联系，不能代替会话身份。
+// 同一托管会话共用此值；重启或封禁后重新开放须重新生成，不随 Raft Leader 切换而更换。
 type VirtualOwner struct {
 	InstanceID [16]byte
 	Address    string

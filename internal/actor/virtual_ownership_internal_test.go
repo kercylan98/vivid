@@ -10,7 +10,6 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
-	"github.com/kercylan98/vivid/internal/messages"
 	"github.com/kercylan98/vivid/pkg/log"
 	"github.com/kercylan98/vivid/pkg/ves"
 	"github.com/stretchr/testify/require"
@@ -149,29 +148,53 @@ func TestOwnedVirtual_FailedInitializationReleasesOwnership(t *testing.T) {
 func TestOwnedVirtual_RechecksBeforeProviderAndAfterPrelaunch(t *testing.T) {
 	for _, stage := range []string{"claim", "prelaunch"} {
 		t.Run(stage, func(t *testing.T) {
-			n := newRaftRuntimeNetwork(t, false, nil)
-			leader := n.leader(t, 1, 2, 3)
-			client := newOwnershipClient(t, n, leader)
+			owner, err := clusterstore.NewVirtualOwner("owner.example:9000")
+			require.NoError(t, err)
+			initial := clusterstore.VirtualOwnership{Kind: "worker", Name: "one", Owner: owner, Generation: 1}
+			var ownershipMu sync.Mutex
+			current := initial
 			entered, release := make(chan clusterstore.VirtualOwnership, 1), make(chan struct{})
+			released := make(chan clusterstore.VirtualOwnership, 1)
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			defer unblock()
-			backend := &ownershipTestBackend{virtualOwnershipBackend: client}
-			backend.claimFn = func(ctx context.Context, key virtualKey) (clusterstore.VirtualOwnership, error) {
-				ownership, err := client.claim(ctx, key)
-				if err == nil {
-					entered <- ownership
+			var validations atomic.Int32
+			// 固定领取返回和预启动结束的交错，真实归属 CAS 由集成用例覆盖。
+			backend := &ownershipTestBackend{
+				claimFn: func(_ context.Context, key virtualKey) (clusterstore.VirtualOwnership, error) {
+					require.Equal(t, virtualKey{kind: initial.Kind, name: initial.Name}, key)
 					if stage == "claim" {
+						entered <- initial
 						<-release
 					}
-				}
-				return ownership, err
+					return initial, nil
+				},
+				validateFn: func(_ context.Context, ownership clusterstore.VirtualOwnership) error {
+					validations.Add(1)
+					ownershipMu.Lock()
+					defer ownershipMu.Unlock()
+					if current != ownership {
+						return clusterstore.ErrVirtualOwnershipConflict
+					}
+					return nil
+				},
+				releaseFn: func(_ context.Context, ownership clusterstore.VirtualOwnership) error {
+					released <- ownership
+					ownershipMu.Lock()
+					defer ownershipMu.Unlock()
+					if current != ownership {
+						return clusterstore.ErrVirtualOwnershipConflict
+					}
+					current = clusterstore.VirtualOwnership{}
+					return nil
+				},
 			}
 			var providers, launches atomic.Int32
 			system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
 				providers.Add(1)
 				return vivid.NewPrelaunchActor(func(vivid.PrelaunchContext) error {
 					if stage == "prelaunch" {
+						entered <- initial
 						<-release
 					}
 					return nil
@@ -186,20 +209,28 @@ func TestOwnedVirtual_RechecksBeforeProviderAndAfterPrelaunch(t *testing.T) {
 			claimed := receiveRetryResult(t, entered)
 			nextOwner, err := clusterstore.NewVirtualOwner("next.example:9000")
 			require.NoError(t, err)
-			change, err := clusterstore.ClaimVirtualOwnership("worker", "one", nextOwner, claimed.Generation)
-			require.NoError(t, err)
-			next, _, err := n.changeOwnership(t, leader, change)
-			require.NoError(t, err)
+			next := claimed
+			next.Owner, next.Generation = nextOwner, claimed.Generation+1
+			ownershipMu.Lock()
+			require.Equal(t, claimed, current)
+			current = next
+			ownershipMu.Unlock()
 			unblock()
 			require.ErrorIs(t, pending.Wait(), clusterstore.ErrVirtualOwnershipConflict)
 			if stage == "claim" {
 				require.Zero(t, providers.Load())
+				require.EqualValues(t, 1, validations.Load())
+			} else {
+				require.EqualValues(t, 1, providers.Load())
+				require.EqualValues(t, 2, validations.Load())
 			}
 			require.Zero(t, launches.Load(), "失去归属后不能开启业务邮箱")
 			require.NoError(t, system.Stop(time.Second))
-			current, exists := n.ownership(t, leader, "worker", "one")
-			require.True(t, exists)
-			require.Equal(t, next, current)
+			require.Equal(t, claimed, receiveRetryResult(t, released), "清理仍应使用原领取代次")
+			ownershipMu.Lock()
+			remaining := current
+			ownershipMu.Unlock()
+			require.Equal(t, next, remaining, "旧实例清理不得删除新归属")
 		})
 	}
 }
@@ -228,6 +259,7 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 			leader := n.leader(t, 1, 2, 3)
 			client := newOwnershipClient(t, n, leader)
 			entered, release := make(chan struct{}), make(chan struct{})
+			claimed := make(chan error, 1)
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			defer unblock()
@@ -239,6 +271,7 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 					return clusterstore.VirtualOwnership{}, ctx.Err()
 				}
 				ownership, err := client.claim(ctx, key)
+				claimed <- err
 				close(entered)
 				<-release
 				return ownership, err
@@ -251,12 +284,15 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 			pending := system.Ask(system.VirtualRef("worker", "one"), 1, 0)
 			receiveRetryResult(t, entered)
 			if late {
+				require.NoError(t, receiveRetryResult(t, claimed), "先确认领取成功，再验证停止后的迟到返回")
 				require.ErrorIs(t, system.Stop(time.Millisecond), vivid.ErrorActorSystemStopFailed)
 				unblock()
 			}
 			require.NoError(t, system.Stop(2*time.Second))
 			require.ErrorIs(t, pending.Wait(), vivid.ErrorActorSystemStopped)
 			require.Zero(t, calls.Load())
+			// 停止与迟到释放期间可能重新选举，使用当前已完成多数派读取的 Leader 验证归属。
+			leader = n.leader(t, 1, 2, 3)
 			_, exists := n.ownership(t, leader, "worker", "one")
 			require.False(t, exists)
 		})
@@ -321,15 +357,36 @@ func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
 func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		t.Run(fmt.Sprint(failed), func(t *testing.T) {
-			n := newRaftRuntimeNetwork(t, false, nil)
-			leader := n.leader(t, 1, 2, 3)
-			client := newOwnershipClient(t, n, leader)
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			defer unblock()
 			var releases, providers atomic.Int32
-			backend := &ownershipTestBackend{virtualOwnershipBackend: client, releaseFn: func(ctx context.Context, o clusterstore.VirtualOwnership) error {
+			var ownershipMu sync.Mutex
+			var ownership clusterstore.VirtualOwnership
+			var generation uint64
+			// 此处固定释放结果与排队投递的交接，真实 Raft CAS 由归属集成用例覆盖。
+			backend := &ownershipTestBackend{
+				claimFn: func(_ context.Context, key virtualKey) (clusterstore.VirtualOwnership, error) {
+					ownershipMu.Lock()
+					defer ownershipMu.Unlock()
+					if ownership.Generation != 0 {
+						return clusterstore.VirtualOwnership{}, clusterstore.ErrVirtualOwnershipConflict
+					}
+					generation++
+					ownership = clusterstore.VirtualOwnership{Kind: key.kind, Name: key.name, Generation: generation}
+					return ownership, nil
+				},
+				validateFn: func(_ context.Context, o clusterstore.VirtualOwnership) error {
+					ownershipMu.Lock()
+					defer ownershipMu.Unlock()
+					if ownership != o {
+						return clusterstore.ErrVirtualOwnershipConflict
+					}
+					return nil
+				},
+			}
+			backend.releaseFn = func(_ context.Context, o clusterstore.VirtualOwnership) error {
 				if releases.Add(1) == 1 {
 					close(entered)
 					<-release
@@ -337,15 +394,23 @@ func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
 						return clusterstore.ErrRaftOutcomeUnknown
 					}
 				}
-				return client.release(ctx, o)
-			}}
+				ownershipMu.Lock()
+				defer ownershipMu.Unlock()
+				if ownership != o {
+					return clusterstore.ErrVirtualOwnershipConflict
+				}
+				ownership = clusterstore.VirtualOwnership{}
+				return nil
+			}
 			system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
 				providers.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
 			ref := system.VirtualRef("worker", "one")
-			require.NoError(t, system.Ask(ref, 1).Wait())
-			expireVirtualMailbox(waitVirtualMailbox(t, system, "one"))
+			physical, err := system.Ask(ref, 1).Result()
+			require.NoError(t, err)
+			old := waitVirtualMailbox(t, system, "one")
+			expireVirtualMailbox(old)
 			receiveRetryResult(t, entered)
 			pending := system.Ask(ref, 2)
 			system.virtualCoordinator.mu.Lock()
@@ -357,9 +422,16 @@ func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
 			if failed {
 				require.ErrorIs(t, pending.Wait(), clusterstore.ErrRaftOutcomeUnknown)
 				require.EqualValues(t, 1, providers.Load(), "释放结果未知时不能恢复本地创建")
+				ownershipMu.Lock()
+				current := ownership
+				ownershipMu.Unlock()
+				require.Equal(t, old.generation, current.Generation, "未知释放结果不得取得新代次")
 			} else {
-				require.NoError(t, pending.Wait())
+				next, err := pending.Result()
+				require.NoError(t, err)
 				require.EqualValues(t, 2, providers.Load())
+				require.NotSame(t, physical, next, "释放成功后应创建新实例")
+				require.Greater(t, waitVirtualMailbox(t, system, "one").generation, old.generation)
 			}
 		})
 	}
@@ -439,6 +511,7 @@ func TestOwnedVirtual_RestartValidatesOwnership(t *testing.T) {
 			transfer := func() clusterstore.VirtualOwnership {
 				owner, err := clusterstore.NewVirtualOwner("next.example:9000")
 				require.NoError(t, err)
+				openOwnershipSession(t, n.systems[leader], n.refs[leader], owner)
 				change, err := clusterstore.ClaimVirtualOwnership("worker", "one", owner, first.Generation)
 				require.NoError(t, err)
 				next, _, err := n.changeOwnership(t, leader, change)
@@ -462,8 +535,12 @@ func TestOwnedVirtual_RestartValidatesOwnership(t *testing.T) {
 				require.True(t, exists)
 				require.Equal(t, first, current, "原地重启保留同一归属代次")
 			} else {
-				// 框架 Ping 在同一邮箱中越过重启收尾，业务不得恢复。
-				require.NoError(t, system.Ask(physical.(vivid.ActorRef), new(messages.PingMessage), time.Second).Wait())
+				require.Eventually(t, func() bool {
+					v := system.virtualCoordinator
+					v.mu.Lock()
+					defer v.mu.Unlock()
+					return v.entries[virtualKey{"worker", "one"}] == nil
+				}, time.Second, time.Millisecond, "重启前或预启动后确认失权，完整终止旧实例并释放逻辑身份")
 				require.Empty(t, launched)
 				require.False(t, system.HeartbeatProbe(physical.(vivid.ActorRef)).Available)
 			}

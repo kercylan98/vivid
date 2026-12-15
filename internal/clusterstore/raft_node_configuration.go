@@ -11,16 +11,29 @@ func (s *RaftStorage) configurationProgress() *raftConfigurationProgress {
 	return s.state.configuration
 }
 
-// configurationQuorum 在联合记录持久化后使用双多数派，完成记录提交后才回到稳定配置。
-// 不以准备中的状态授予投票权，也不根据 Gossip 成员推导配置。
+// configurationQuorum 使用最新持久化记录：联合记录要求双多数派，完成记录改用新多数派。
+// 稳定版本仍等完成记录提交后发布；否则退役 Leader 丢失最后一次提交通知会卡住旧多数派。
 func configurationQuorum(initial RaftConfig, progress *raftConfigurationProgress) raftQuorum {
 	if progress == nil {
 		return raftQuorum{incoming: initial.Voters}
 	}
 	if progress.jointIndex != 0 {
+		if progress.finalIndex != 0 {
+			return raftQuorum{incoming: progress.pending.Voters}
+		}
 		return raftQuorum{incoming: progress.pending.Voters, outgoing: progress.stable.Voters}
 	}
 	return raftQuorum{incoming: progress.stable.Voters}
+}
+
+// configurationCampaignVoter 允许持有未提交完成记录的旧 voter 恢复复制，仍须新组多数派选票。
+// 完成记录提交后旧组即消失，不能继续竞选；候选者自己的票也不能计入新组。
+func configurationCampaignVoter(initial RaftConfig, progress *raftConfigurationProgress, id uint64) bool {
+	return configurationQuorum(initial, progress).voter(id) || progress != nil && progress.finalIndex != 0 && progress.stable.voter(id)
+}
+
+func (n *RaftNode) canCampaign() bool {
+	return configurationCampaignVoter(n.config, n.configuration, n.config.NodeID)
 }
 
 // configurationMember 查询已发布配置中的通信成员，不能用它代替投票多数派判据。
@@ -82,7 +95,9 @@ func (n *RaftNode) refreshConfiguration() error {
 	}
 	n.refreshReplicationTargets()
 	n.read = nil
-	if n.role == RaftCandidate || !n.quorum().voter(n.config.NodeID) {
+	// 持有未提交完成记录的旧 Leader 继续复制，提交后退位；恢复竞选仍须新组多数派。
+	finishing := n.role == RaftLeader && progress != nil && progress.finalIndex > n.hard.Commit
+	if n.role == RaftCandidate || !n.quorum().voter(n.config.NodeID) && !finishing {
 		n.follow(0)
 	}
 	if n.role == RaftLeader {
@@ -140,6 +155,12 @@ func (n *RaftNode) configurationData(voters, learners []uint64) ([]byte, error) 
 	}
 	if !n.supportsConfiguration(voters, learners) {
 		return nil, ErrRaftConfigurationUnsupported
+	}
+	// 退役编号仍保留登记和接纳历史，仅供校验旧日志。不能借普通角色变更恢复其复制资格。
+	for _, id := range learners {
+		if !current.member(id) {
+			return nil, ErrRaftConfigurationConflict
+		}
 	}
 	if err := n.checkLearnerPromotion(current, voters); err != nil {
 		return nil, err

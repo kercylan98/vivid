@@ -22,7 +22,7 @@ type virtualRoutingIdentity interface {
 }
 
 func (c *virtualOwnershipClient) routingIdentity() ([32]byte, clusterstore.VirtualOwner) {
-	return c.control.group, c.owner
+	return c.control.group, c.currentOwner()
 }
 
 func (c *virtualOwnershipClient) lookup(ctx context.Context, key virtualKey) (clusterstore.VirtualOwnership, bool, error) {
@@ -178,7 +178,7 @@ func (v *virtualCoordinator) checkRoute(batch *virtualRouteBatch) {
 		status = virtual.DeliveryStale
 		if v.entries[batch.entry.key] == batch.entry && batch.entry.ownership == batch.state && batch.entry.mailbox != nil {
 			stopping = batch.entry.mailbox
-			stopping.closing = true
+			stopping.fenced, stopping.closing = true, true
 		}
 	} else if available && err == nil && v.routeAvailable(batch) {
 		status = virtual.DeliveryAccepted

@@ -17,7 +17,7 @@ type VirtualActorOwnership struct {
 	VirtualActorActivation
 	Exists          bool
 	OwnerAddress    string
-	OwnerInstanceID [16]byte // 区分同地址的不同启动实例，不用于判断新旧
+	OwnerInstanceID [16]byte // 区分同地址的不同托管会话，不用于判断新旧
 }
 
 // VirtualActorProvider 按逻辑身份创建虚拟 Actor；首次激活、钝化后激活及重启均调用此接口。
@@ -25,6 +25,17 @@ type VirtualActorOwnership struct {
 type VirtualActorProvider interface {
 	Provide(kind, name string) Actor
 }
+
+// StatefulVirtualActor 在集群激活和监督重启时恢复最近一次提交的快照，失败时不接收消息。
+// 首次激活时 data 为 nil，save 仅供当前实例串行处理消息时使用。
+type StatefulVirtualActor interface {
+	Actor
+	OnRestoreVirtualState(data []byte, save VirtualStateSaver) error
+}
+
+// VirtualStateSaver 同步提交当前逻辑身份的完整快照，单份最多 64 KiB。
+// 返回 ErrorVirtualOutcomeUnknown 时写入可能已经生效，应重新激活并核对业务结果。
+type VirtualStateSaver func(data []byte) error
 
 // VirtualActorProviderFN 以函数实现 VirtualActorProvider。
 type VirtualActorProviderFN func(kind, name string) Actor
@@ -34,7 +45,7 @@ func (fn VirtualActorProviderFN) Provide(kind, name string) Actor { return fn(ki
 // VirtualActorOptions 配置本系统内的按需激活与空闲钝化。
 type VirtualActorOptions struct {
 	IdleTimeout           time.Duration // 空闲钝化时间；0 使用 10 分钟，负值关闭自动钝化
-	ActivationConcurrency int           // 并行初始化数；0 使用 16
+	ActivationConcurrency int           // 初始化与入队复核共用上限，执行复核另用同值上限；0 使用 16
 	PendingMessageLimit   int           // 等待激活或钝化结束的消息总上限；0 使用 4096
 }
 

@@ -84,7 +84,7 @@ func decodeLearnerReservation(data []byte) (LearnerReservation, error) {
 }
 
 func reservedCoordinationKey(key string) bool {
-	return key == memberRegistrationKey || strings.HasPrefix(key, learnerReservationPrefix)
+	return key == memberReplacementKey || key == memberRegistrationKey || strings.HasPrefix(key, learnerReservationPrefix) || strings.HasPrefix(key, virtualSessionPrefix) || strings.HasPrefix(key, virtualStatePrefix)
 }
 
 // checkRegistration 在首次应用时要求原登记版本、摘要及目标完全匹配。

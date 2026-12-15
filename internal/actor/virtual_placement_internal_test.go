@@ -48,17 +48,17 @@ func TestVirtualPlacement_CandidatesAreOnlyContactHints(t *testing.T) {
 		{Address: "0.0.0.0:9006", Status: vivid.ClusterMemberStatusUp},
 	}
 	before := slices.Clone(members)
-	candidates := virtualCandidates(key, members)
+	candidates := virtualCandidates(key, members, "")
 	require.Len(t, candidates, 2)
 	require.Equal(t, before, members, "不修改或重排共享成员快照")
 	slices.Reverse(members)
-	require.Equal(t, candidates, virtualCandidates(key, members), "相同成员视图不依赖输入顺序或重复实例")
+	require.Equal(t, candidates, virtualCandidates(key, members, ""), "相同成员视图不依赖输入顺序或重复实例")
 	var contacted []string
 	owner, err := clusterstore.NewVirtualOwner(candidates[1].address)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	selected, err := selectVirtualOwner(ctx, key, members, func(ctx context.Context, address, kind string) (clusterstore.VirtualOwner, error) {
+	selected, err := selectVirtualOwner(ctx, key, members, "", func(ctx context.Context, address, kind string) (clusterstore.VirtualOwner, error) {
 		contacted = append(contacted, address)
 		require.Equal(t, "worker", kind)
 		if address != owner.Address {
@@ -72,19 +72,81 @@ func TestVirtualPlacement_CandidatesAreOnlyContactHints(t *testing.T) {
 	require.Equal(t, []string{candidates[0].address, candidates[1].address}, contacted)
 }
 
+func TestVirtualPlacement_DataCenterPreferenceAndFallback(t *testing.T) {
+	key := virtualKey{"worker", "one"}
+	members := []vivid.ClusterMember{{Address: "127.0.0.1:9001", Status: vivid.ClusterMemberStatusUp}, {Address: "127.0.0.1:9002", Status: vivid.ClusterMemberStatusUp}}
+	order := virtualCandidates(key, members, "")
+	for i := range members {
+		if members[i].Address == order[1].address {
+			members[i].DataCenter = "east"
+		}
+	}
+	var contacted []string
+	selected, err := selectVirtualOwner(context.Background(), key, members, "east", func(_ context.Context, address, _ string) (clusterstore.VirtualOwner, error) {
+		contacted = append(contacted, address)
+		if address == order[1].address {
+			return clusterstore.VirtualOwner{}, errVirtualActivationNotReady
+		}
+		return clusterstore.NewVirtualOwner(address)
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{order[1].address, order[0].address}, contacted)
+	require.Equal(t, order[0].address, selected.Address)
+}
+
+func TestVirtualPlacement_TCPRebalanceAfterPreferredCenterJoins(t *testing.T) {
+	address := admissionSystemAddress(t)
+	o := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), address)
+	control := publicVirtualSystem(t, address, testCoordinationOption(o))
+	waitCoordinationLeader(t, control)
+	opts := func(dc string) vivid.ActorSystemOption {
+		return vivid.WithActorSystemClusterOptions(
+			vivid.WithActorSystemClusterName(o.GroupID), vivid.WithActorSystemClusterDataCenter(dc),
+			vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(5*time.Millisecond),
+			vivid.WithActorSystemClusterGracefulShutdownTimeout(300*time.Millisecond),
+			vivid.WithActorSystemClusterCoordinationMembers(o.Members),
+			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{PreferredDataCenters: map[string]string{"worker": "east"}, RebalanceInterval: 40 * time.Millisecond}))
+	}
+	provider := vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) }))
+	west := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"), provider)
+	caller := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"))
+	waitPlacementMembers(t, caller, west.Ref().GetAddress())
+	ref := caller.VirtualRef("worker", "one")
+	first, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
+	require.NoError(t, err)
+	require.Equal(t, west.Ref().GetAddress(), first.(vivid.ActorRef).GetAddress())
+	before, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	require.NoError(t, err)
+	saved := make(chan error, 1)
+	require.NoError(t, west.Ask(first.(vivid.ActorRef), func(w *snapshotWorker) { saved <- w.save([]byte("west")) }, 2*time.Second).Wait())
+	require.NoError(t, <-saved)
+	east := publicVirtualSystem(t, admissionSystemAddress(t), opts("east"), provider)
+	waitPlacementMembers(t, west, east.Ref().GetAddress())
+	require.Eventually(t, func() bool {
+		after, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+		return err == nil && after.OwnerAddress == east.Ref().GetAddress() && after.Generation > before.Generation
+	}, 5*time.Second, 20*time.Millisecond)
+	next, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
+	require.NoError(t, err)
+	require.Equal(t, east.Ref().GetAddress(), next.(vivid.ActorRef).GetAddress())
+	restored := make(chan string, 1)
+	require.NoError(t, east.Ask(next.(vivid.ActorRef), func(w *snapshotWorker) { restored <- string(w.data) }, 2*time.Second).Wait())
+	require.Equal(t, "west", <-restored)
+}
+
 func TestVirtualPlacement_ReadOnlyTimeoutAndTotalCancellation(t *testing.T) {
 	members := []vivid.ClusterMember{
 		{Address: "127.0.0.1:9001", Status: vivid.ClusterMemberStatusUp},
 		{Address: "127.0.0.1:9002", Status: vivid.ClusterMemberStatusUp},
 	}
 	key := virtualKey{"worker", "one"}
-	order := virtualCandidates(key, members)
+	order := virtualCandidates(key, members, "")
 	owner, err := clusterstore.NewVirtualOwner(order[1].address)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	var calls int
-	selected, err := selectVirtualOwner(ctx, key, members, func(ctx context.Context, address, _ string) (clusterstore.VirtualOwner, error) {
+	selected, err := selectVirtualOwner(ctx, key, members, "", func(ctx context.Context, address, _ string) (clusterstore.VirtualOwner, error) {
 		calls++
 		if address == order[0].address {
 			<-ctx.Done()
@@ -96,7 +158,7 @@ func TestVirtualPlacement_ReadOnlyTimeoutAndTotalCancellation(t *testing.T) {
 	require.Equal(t, owner, selected)
 	require.Equal(t, 2, calls, "只读发现超时仍给下一候选保留预算")
 	cancel()
-	_, err = selectVirtualOwner(ctx, key, members, func(context.Context, string, string) (clusterstore.VirtualOwner, error) {
+	_, err = selectVirtualOwner(ctx, key, members, "", func(context.Context, string, string) (clusterstore.VirtualOwner, error) {
 		t.Fatal("总预算取消后不得继续发现")
 		return owner, nil
 	})

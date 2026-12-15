@@ -9,7 +9,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 | 项目 | 条件 |
 | --- | --- |
-| 测量日期 | 2026-11-28 |
+| 测量日期 | 见各组说明与数据文件 |
 | 工具链 | Go 1.27.0 |
 | 平台 | Windows / amd64 |
 | CPU | Intel Core i5-10400F @ 2.90GHz，12 个逻辑处理器 |
@@ -50,6 +50,12 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 `BenchmarkSnapshotPacket_EncodeDecode` 测量一个 64 KiB 或 256 KiB 块的编码、完整性校验和解码，包含独立输出缓冲分配，不包含重组、网络或 WAL。联合配置项只验证快照格式的成本，不测量成员变更。
 
 <BenchmarkResults group="chunks" />
+
+## 虚拟 Actor 候选节点排序
+
+<BenchmarkResults group="placement" />
+
+只测量首次选址时的成员过滤与排序，不含网络请求。优先机房组有一半成员位于目标机房。采集于 2026-12-15，每组 3 次，每次 200 ms。[查看原始数据](/benchmarks/placement.json)
 
 ## 多数派判据
 
@@ -123,7 +129,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 ## Actor 写入与冷激活
 
-`BenchmarkSystem_RaftExecute` 包含单投票协调节点的 Ask、持久化与状态机结果。`BenchmarkVirtualPlacementTCP` 使用本机 TCP，包含首次路由、归属查询与认领、激活、业务准入和应答；自动与显式入口分别测量。它们不代表跨地域延迟，也不等于稳定路由命中后的调用成本。
+`BenchmarkSystem_RaftExecute` 包含单投票协调节点的 Ask、持久化与状态机结果。`BenchmarkVirtualPlacementTCP` 使用本机 TCP，包含首次路由、归属查询与认领、激活、入队及执行前归属复核和应答；自动与显式入口分别测量。测于 2026-12-11，同机同工具链、每项 300 次操作、3 次采样；[完整数据与源码指纹](/benchmarks/control-routing.json) 单独记录。它们不代表跨地域延迟，也不等于稳定路由命中后的调用成本。
 
 <BenchmarkResults group="actor" />
 
@@ -135,15 +141,31 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 `BenchmarkSystem_RaftLocalGet` 与 `BenchmarkSystem_RaftConsistentGet` 均包含 Ask 与 64 字节值的返回副本。本地读取只检查已应用状态，一致性读取在单投票节点上检查当前任期的提交边界；本地读取不能替代一致性读取。此处没有测量真实跨节点多数派读确认。
 
+测于 2026-12-11，每项 300ms、3 次采样；[当前样本与源码指纹](/benchmarks/control-routing.json) 包含全部结果。
+
 <BenchmarkResults group="reads" />
 
-`BenchmarkVirtualClusterTCPAsk` 包含命中路由后的公开 Ask、归属复核、本机 TCP 和业务应答；单投票协调、首次激活与连接预热在计时外。下列结果同时展示单投票 `BenchmarkSystem_RaftConsistentGet`，测于 2026-12-11，同机同工具链、每项 300ms、3 次采样；[完整数据与源码指纹](/benchmarks/control-routing.json) 单独记录。稳定调用不执行联络发现；这些结果不代表首次发现、新 Leader 切换耗时或跨机房多数派延迟。
+`BenchmarkVirtualClusterTCPAsk` 包含命中路由后的公开 Ask、入队及执行前归属复核、本机 TCP 和业务应答；单投票协调、首次激活与连接预热在计时外。下列结果同时展示单投票 `BenchmarkSystem_RaftConsistentGet`，测于 2026-12-11，同机同工具链、每项 300ms、3 次采样；[完整数据与源码指纹](/benchmarks/control-routing.json) 单独记录。稳定调用不执行联络发现；这些结果不代表首次发现、新 Leader 切换耗时或跨机房多数派延迟。
 
 <BenchmarkResults group="control-routing" />
+
+## 托管会话续约
+
+`BenchmarkVirtualSessionRenewTCP` 测量单次节点会话续约，包含 Leader 定位、本机 TCP、CAS 和单投票节点 WAL 刷盘；会话创建与连接预热在计时外，不同时启动周期续约。每个托管系统共用一次续约，不随 Actor 数量重复。测于 2026-12-11，每项 300ms、3 次采样；[完整数据与源码指纹](/benchmarks/control-routing.json) 包含全部样本。它不代表故障发现、完整接管或跨机房多数派延迟。
+
+<BenchmarkResults group="owner-session" />
+
+## 本地虚拟 Actor 调用
+
+`BenchmarkVirtualTell` 测量已激活本地虚拟 Actor 的异步投递，`BenchmarkVirtualAsk` 包含业务应答；首次激活在计时外，没有启用集群路由或协调存储。两者计时范围不同，不能直接按耗时比推导业务吞吐。测于 2026-12-11，每项 300ms、3 次采样，数据见[完整样本](/benchmarks/control-routing.json)。
+
+<BenchmarkResults group="local-virtual" />
 
 ## Tell 投递
 
 `BenchmarkContext_Tell` 测量异步投递，消息为空结构体，接收行为为空。计时结束不等于所有业务处理完成，不能据此计算业务请求吞吐。信封按组分配，显示为 `0 allocs/op` 时仍可能发生摊销分配与共享存活期。
+
+测于 2026-12-11，每项 300ms、3 次采样；[当前样本与源码指纹](/benchmarks/control-routing.json) 包含全部结果。
 
 <BenchmarkResults group="tell" />
 
@@ -178,11 +200,14 @@ go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftRead_Quorum$' -b
 
 go test ./internal/clusterstore '-run=^$' '-bench=^BenchmarkRaftPacket_EncodeDecode$' -benchmem '-benchtime=300ms' '-count=3'
 
+go test ./internal/actor '-run=^$' '-bench=^BenchmarkVirtualPlacement(Preferred|Candidates)$' -benchmem '-benchtime=200ms' '-count=3'
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkSystem_RaftExecute|BenchmarkVirtualPlacementTCP)$' -benchmem '-benchtime=300x' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^BenchmarkSystem_CoordinationStartStop$' -benchmem '-benchtime=30x' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkContext_Tell|BenchmarkSystem_Raft(LocalGet|ConsistentGet))$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/actor '-run=^$' '-bench=^(BenchmarkVirtualTell|BenchmarkVirtualAsk|BenchmarkVirtualClusterTCPAsk|BenchmarkVirtualSessionRenewTCP)$' -benchmem '-benchtime=300ms' '-count=3'
 ```
 
 原始数据包含当前实现的全部样本、命令参数与源码指纹；图表和数值表由同一份数据生成。

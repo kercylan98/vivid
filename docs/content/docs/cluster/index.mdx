@@ -15,9 +15,9 @@ description: 统一配置成员发现、协调存储与虚拟 Actor 路由
 
 当前实现提供成员发现、成员视图同步、退出状态传播，以及初始加入结果等待。通过 `system.ClusterSnapshot()` 查询本地成员、实例声明的机房与直接往返观察，通过成员事件和可达性事件订阅变化。连接认证使用 Remoting 的 TLS/mTLS。
 
-成员状态、版本向量和本地视图稳定都不能作为实时健康或写入资格的依据。在同一集群配置中启用[协调节点](/docs/cluster/coordination)与[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)，共用集群名称和协调成员表；无需另外建立虚拟 Actor 集群。当前不自动故障接管，跨机房业务仍需约束数据一致性与独占写入。
+成员状态、版本向量和本地视图稳定都不能作为实时健康或写入资格的依据。在同一集群配置中启用[协调节点](/docs/cluster/coordination)与[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)，共用集群名称和协调成员表；无需另外建立虚拟 Actor 集群。失效会话可按需自动接管，跨机房业务仍需持久状态与资源端代次校验。
 
-虚拟 Actor 尚无归属时，可从本地 Up 成员中[发现首次激活入口](/docs/basics/virtual-actor#首次激活入口)，无需逐 kind 配置地址。正常下线可先[排空虚拟 Actor](/docs/basics/virtual-actor#节点下线前排空)，保留协调服务直至业务收尾与归属释放，后续调用再发现其他托管节点。异常退出遗留归属可在可靠隔离旧所有者后[显式恢复](/docs/basics/virtual-actor#异常退出后的显式恢复)，按归属快照条件撤销，不从成员视图自动推导接管资格。
+虚拟 Actor 尚无归属时，可从本地 Up 成员中[发现首次激活入口](/docs/basics/virtual-actor#首次激活入口)，无需逐 kind 配置地址。正常下线可先[排空虚拟 Actor](/docs/basics/virtual-actor#节点下线前排空)，保留协调服务直至业务收尾与归属释放。异常退出或分区后，由后续逻辑调用观察会话并[自动接管](/docs/basics/virtual-actor#自动故障接管)；人工维护仍可使用[条件撤销](/docs/basics/virtual-actor#异常退出后的显式恢复)。
 
 ## 入门与配置
 

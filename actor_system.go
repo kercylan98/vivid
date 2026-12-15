@@ -68,7 +68,7 @@ type ActorSystem interface {
 
 	// VirtualRef 创建以 (kind, name) 标识的逻辑引用，首次投递时按需激活。
 	// 默认仅本地；通过 WithActorSystemClusterVirtualActors 启用后 Tell/Ask 按集群归属路由。
-	// 引用不绑定位置，不提供自动故障接管、业务状态恢复或持续唯一执行。
+	// 引用不绑定位置，失效托管会话可按需接管；业务状态恢复与外部写入隔离由业务实现。
 	VirtualRef(kind string, name string) ActorRef
 
 	// DrainVirtualActors 永久关闭本节点的虚拟激活与业务准入，按普通邮箱顺序终止已有实例并等待归属释放。
@@ -119,6 +119,10 @@ type ActorSystem interface {
 	// AdmitCoordinationLearner 在本地Leader等待预留确认并正式接纳，不改变投票集合。
 	// 预算沿用 admission.Timeout；结果未知后查询 CoordinationLearner 与 CoordinationConfiguration。
 	AdmitCoordinationLearner(admission CoordinationLearnerAdmission) Future[CoordinationConfigurationResult]
+
+	// ReplaceCoordinationMember 在本地Leader保存一次替换意图，正式接纳并追平后自动完成联合变更。
+	// 成功仅表示意图已提交；通过 CoordinationConfiguration 查询进展，超时不撤销意图。
+	ReplaceCoordinationMember(request CoordinationMemberReplacement) Future[CoordinationMemberReplacementStatus]
 
 	// ChangeCoordinationConfiguration 在本地托管 Leader 上提交一次完整目标，不自动转发或重试。
 	// 成功等待稳定并应用；变更预算由 change.Timeout 控制，不套用默认 Ask 超时。

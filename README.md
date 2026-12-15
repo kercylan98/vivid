@@ -41,7 +41,7 @@
 go get github.com/kercylan98/vivid
 ```
 
-核心依赖：`github.com/google/uuid`、`github.com/reugn/go-quartz`、`golang.org/x/sync`（测试含 `testify`）。
+核心依赖：`github.com/google/uuid`、`github.com/robfig/cron/v3`、`golang.org/x/sync`、`golang.org/x/sys`（测试含 `testify`）。
 
 ## 架构概览
 
@@ -101,7 +101,7 @@ sequenceDiagram
 ## 安全与贡献
 
 - **安全**：请通过 [GitHub Security Advisories](https://github.com/kercylan98/vivid/security/advisories) 报告漏洞；非敏感问题可提 Issue。
-- **贡献**：Fork → 特性分支 → 提交（建议 [Conventional Commits](https://www.conventionalcommits.org/)）→ 发起 PR。请保持测试通过（`go test ./...`）与代码规范。
+- **贡献**：Fork → 特性分支 → 提交（建议 [Conventional Commits](https://www.conventionalcommits.org/)）→ 发起 PR。正式包验证使用 `go test -p=1 . ./internal/... ./pkg/... ./examples/...`，实验目录独立验证。CI 配置覆盖 Linux、Windows、指针检查及 Linux 竞争检查。
 
 ## 许可证与资源
 

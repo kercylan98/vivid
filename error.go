@@ -80,6 +80,8 @@ var (
 	ErrorVirtualOutcomeUnknown        = RegisterError(160005, "virtual operation outcome unknown")               // 激活、投递或归属写入结果未知，不能自动重试
 	ErrorVirtualOwnershipConflict     = RegisterError(160006, "virtual ownership conflict")                      // 归属比较失败
 	ErrorVirtualActorsDraining        = RegisterError(160007, "virtual actors are draining")                     // 本节点不再接纳虚拟激活或业务
+	ErrorVirtualStateConflict         = RegisterError(160008, "virtual state conflict")                          // 状态版本或写入实例已失效
+	ErrorVirtualStateCapacity         = RegisterError(160009, "virtual state capacity exceeded")                 // 快照或协调存储容量不足
 )
 
 // Gossip 相关错误。

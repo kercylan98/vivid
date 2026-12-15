@@ -71,24 +71,29 @@ func TestContext_Supervision(t *testing.T) {
 			assert.NoError(t, system.Stop())
 		}()
 
-		var childCount atomic.Int32
-		childCount.Store(10)
+		const childTotal = 10
+		var remaining atomic.Int32
+		remaining.Store(childTotal)
+		var restartCounts [childTotal]atomic.Int32
 		var wait = make(chan struct{})
 		ref, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch ctx.Message().(type) {
 			case *vivid.OnLaunch:
-				for i := 0; i < int(childCount.Load()); i++ {
+				for i := 0; i < childTotal; i++ {
+					var restarted bool
 					child, err := ctx.ActorOf(vivid.NewRestartedActor(func(ctx vivid.RestartContext) error {
-						childCount.Add(-1)
-						if childCount.Load() == 0 {
-							close(wait)
-						}
+						restarted = true
+						restartCounts[i].Add(1)
 						return nil
 					}, vivid.ActorFN(func(ctx vivid.ActorContext) {
 						switch ctx.Message().(type) {
 						case *vivid.OnLaunch:
-							if i == int(childCount.Load())-1 {
+							// 只让最后一个子级在首次启动时失败，重启计数不能参与故障条件。
+							if !restarted && i == childTotal-1 {
 								ctx.Failed("test error")
+							}
+							if restarted && remaining.Add(-1) == 0 {
+								close(wait)
 							}
 						}
 					})))
@@ -104,7 +109,10 @@ func TestContext_Supervision(t *testing.T) {
 
 		select {
 		case <-wait:
-			assert.Equal(t, int32(0), childCount.Load())
+			assert.Equal(t, int32(0), remaining.Load())
+			for i := range childTotal {
+				assert.Equal(t, int32(1), restartCounts[i].Load(), "child %d should restart once", i)
+			}
 		case <-time.After(time.Second):
 			assert.Fail(t, "timeout")
 		}

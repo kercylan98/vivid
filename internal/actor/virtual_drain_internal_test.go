@@ -284,7 +284,7 @@ func TestVirtualDrain_TCPLostReleaseReply(t *testing.T) {
 	client := owner.virtualCoordinator.cluster.client
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, err := client.activate(ctx, virtualKey{"worker", "one"}, client.owner, 0)
+	_, err := client.activate(ctx, virtualKey{"worker", "one"}, client.currentOwner(), 0)
 	require.NoError(t, err)
 	hold.Store(true)
 	drained := make(chan error, 1)

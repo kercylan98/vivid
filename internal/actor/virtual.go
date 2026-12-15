@@ -115,6 +115,9 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 	if v.drain != nil {
 		return vivid.ErrorVirtualActorsDraining
 	}
+	if v.gate != nil && v.ownerSessionFenced() {
+		return vivid.ErrorVirtualOwnershipConflict
+	}
 	if delivery.request != nil && delivery.request.IsCompleted() {
 		return nil
 	}
@@ -201,6 +204,10 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 			return
 		}
 	}
+	state, err := v.restoreVirtualState(entry, actor)
+	if err != nil {
+		return
+	}
 	_, err = parent.actorOf(actor, func(initializer *contextInitializer) {
 		if v.gate != nil {
 			initializer.beforeMailbox = func() error { return v.validateOwnership(entry) }
@@ -211,7 +218,7 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 			vivid.WithActorProvider(entry.provider),
 		)
 		initializer.mailboxFactory = func(ctx *Context) vivid.Mailbox {
-			m := &virtualMailbox{coordinator: v, entry: entry, ctx: ctx, lastActivity: time.Now()}
+			m := &virtualMailbox{coordinator: v, entry: entry, ctx: ctx, state: state, lastActivity: time.Now()}
 			if entry.ownership != nil {
 				m.generation = entry.ownership.value.Generation
 			}
@@ -249,6 +256,7 @@ func (v *virtualCoordinator) complete(entry *virtualActivation, err error) {
 		err = vivid.ErrorActorDeaded
 	}
 	if err == nil {
+		v.startRebalanceLocked(entry)
 		if len(activating) > 0 {
 			v.queueRouteLocked(entry, activating...)
 		}
@@ -367,11 +375,13 @@ type virtualMailbox struct {
 	coordinator  *virtualCoordinator
 	entry        *virtualActivation
 	ctx          *Context
-	generation   uint64 // 构造期固定，释放或复用激活登记不得改变已发布的代次
+	state        *virtualState // 仅由邮箱消费者切换；保存句柄绑定当前实例
+	generation   uint64        // 构造期固定，释放或复用激活登记不得改变已发布的代次
 	pending      int
 	lastActivity time.Time
 	closing      bool
 	released     bool
+	fenced       bool // 确认失权后永久拒绝业务，与正常排空的 closing 分开
 	timer        *scheduler.Timer
 	check        *virtualIdleCheck
 }
@@ -417,6 +427,10 @@ func (m *virtualMailbox) Enqueue(envelope vivid.Envelop) {
 }
 
 func (m *virtualMailbox) HandleEnvelop(envelope vivid.Envelop) {
+	if check, ok := envelope.Message().(*virtualMove); ok {
+		m.prepareMove(check)
+		return
+	}
 	if check, ok := envelope.Message().(*virtualIdleCheck); ok {
 		m.onIdle(check)
 		return
@@ -427,7 +441,22 @@ func (m *virtualMailbox) HandleEnvelop(envelope vivid.Envelop) {
 		m.closing = true
 		m.coordinator.mu.Unlock()
 	}
-	m.ctx.HandleEnvelop(envelope)
+	if m.generation == 0 || m.allowExecution(envelope) {
+		if _, launch := envelope.Message().(*vivid.OnLaunch); launch {
+			m.state.setActive(true)
+		}
+		m.ctx.HandleEnvelop(envelope)
+		if m.state != nil && m.state.invalid.Load() {
+			v := m.coordinator
+			v.mu.Lock()
+			stop := !m.fenced && !m.released
+			m.fenced, m.closing = true, true
+			v.mu.Unlock()
+			if stop {
+				v.system.Kill(m.ctx.ref, false, "virtual actor state unavailable")
+			}
+		}
+	}
 	v := m.coordinator
 	v.mu.Lock()
 	if !envelope.System() {
@@ -482,6 +511,7 @@ func (m *virtualMailbox) release() {
 }
 
 func (m *virtualMailbox) releaseThen(after func()) {
+	m.state.setActive(false)
 	v := m.coordinator
 	defer v.finishDrain()
 	v.mu.Lock()
