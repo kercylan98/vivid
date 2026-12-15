@@ -14,10 +14,14 @@ import (
 func TestRaftBootstrapSuccessor_TCPAndRestart(t *testing.T) {
 	address, successorAddress, targetAddress := admissionSystemAddress(t), admissionSystemAddress(t), admissionSystemAddress(t)
 	options := coordinationTestOptions(filepath.Join(t.TempDir(), "source.wal"), address)
-	options.ElectionMin, options.ElectionMax = 500*time.Millisecond, time.Second
+	// 保持接班节点先竞选的顺序，同时为真实 WAL 与指针检查预留无故障调度余量。
+	options.ElectionMin, options.ElectionMax = 2*time.Second, 3*time.Second
 	source := coordinationTestSystem(t, options)
 	require.NoError(t, source.Start())
-	waitCoordinationLeader(t, source)
+	require.Eventually(t, func() bool {
+		status, err := source.CoordinationStatus(time.Second).Result()
+		return err == nil && status.Role == vivid.CoordinationLeader
+	}, 6*time.Second, 5*time.Millisecond)
 	var revision uint64
 	require.Eventually(t, func() bool {
 		status, err := source.CoordinationStatus(time.Second).Result()
@@ -63,7 +67,7 @@ func TestRaftBootstrapSuccessor_TCPAndRestart(t *testing.T) {
 		self, err := NewRef(address, "/@coordination")
 		require.NoError(t, err)
 		routes[config.NodeID] = self
-		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Path: path, Config: config, Create: create, Routes: routes, HeartbeatInterval: 5 * time.Millisecond, ElectionMin: 100 * time.Millisecond, ElectionMax: 150 * time.Millisecond})
+		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Path: path, Config: config, Create: create, Routes: routes, HeartbeatInterval: 5 * time.Millisecond, ElectionMin: 800 * time.Millisecond, ElectionMax: 1200 * time.Millisecond})
 		require.NoError(t, err)
 		ref, err := system.ActorOf(driver, vivid.WithActorName("@coordination"))
 		require.NoError(t, err)

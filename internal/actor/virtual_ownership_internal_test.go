@@ -228,6 +228,7 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 			leader := n.leader(t, 1, 2, 3)
 			client := newOwnershipClient(t, n, leader)
 			entered, release := make(chan struct{}), make(chan struct{})
+			claimed := make(chan error, 1)
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			defer unblock()
@@ -239,6 +240,7 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 					return clusterstore.VirtualOwnership{}, ctx.Err()
 				}
 				ownership, err := client.claim(ctx, key)
+				claimed <- err
 				close(entered)
 				<-release
 				return ownership, err
@@ -251,12 +253,15 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 			pending := system.Ask(system.VirtualRef("worker", "one"), 1, 0)
 			receiveRetryResult(t, entered)
 			if late {
+				require.NoError(t, receiveRetryResult(t, claimed), "先确认领取成功，再验证停止后的迟到返回")
 				require.ErrorIs(t, system.Stop(time.Millisecond), vivid.ErrorActorSystemStopFailed)
 				unblock()
 			}
 			require.NoError(t, system.Stop(2*time.Second))
 			require.ErrorIs(t, pending.Wait(), vivid.ErrorActorSystemStopped)
 			require.Zero(t, calls.Load())
+			// 停止与迟到释放期间可能重新选举，使用当前已完成多数派读取的 Leader 验证归属。
+			leader = n.leader(t, 1, 2, 3)
 			_, exists := n.ownership(t, leader, "worker", "one")
 			require.False(t, exists)
 		})

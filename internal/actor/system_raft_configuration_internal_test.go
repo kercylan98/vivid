@@ -43,7 +43,7 @@ func TestSystem_RaftConfigurationPromotedLeaderRecovery(t *testing.T) {
 		t.Run(fmt.Sprint(compact), func(t *testing.T) {
 			initial := clusterstore.RaftConfig{GroupID: "runtime-configuration", Voters: []uint64{1, 2}, Learners: []uint64{3}}
 			record := runtimeConfigurationRecord(initial, []uint64{3}, []uint64{1, 2})
-			n := newRaftRuntimeConfiguration(t, false, func(id uint64, path string) {
+			n := newRaftRuntimeConfigurationTuned(t, false, func(id uint64, path string) {
 				config := initial
 				config.NodeID = id
 				storage, err := clusterstore.CreateRaftStorage(path, config)
@@ -86,7 +86,7 @@ func TestSystem_RaftConfigurationPromotedLeaderRecovery(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, node.Compact(store.Snapshot()))
 				}
-			}, initial)
+			}, initial, false, tuneFastRaftRuntime)
 			t.Cleanup(func() {
 				if t.Failed() {
 					for id := uint64(1); id <= 3; id++ {

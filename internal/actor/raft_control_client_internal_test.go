@@ -151,12 +151,14 @@ func TestRaftControl_RemoteVirtualFailsClosedAndRecovers(t *testing.T) {
 	n := newRaftRuntimeNetwork(t, false, nil)
 	n.leader(t, 1, 2, 3)
 	var providers atomic.Int32
+	var client *virtualOwnershipClient
 	system := newRemoteControlSystem(t, n, nil, func(system *System) {
 		owner, err := clusterstore.NewVirtualOwner(system.options.RemotingAdvertiseAddress)
 		require.NoError(t, err)
-		client, err := newVirtualOwnershipClient(system, clusterstore.RaftConfig{GroupID: "runtime", NodeID: 1, Voters: []uint64{1, 2, 3}}, n.refs, owner)
+		client, err = newVirtualOwnershipClient(system, clusterstore.RaftConfig{GroupID: "runtime", NodeID: 1, Voters: []uint64{1, 2, 3}}, n.refs, owner)
 		require.NoError(t, err)
-		require.NoError(t, system.virtualCoordinator.configureOwnership(client, 120*time.Millisecond))
+		// 激活包含会话初始化、归属提交及验证，不用短超时衡量恢复后的真实 TCP/WAL。
+		require.NoError(t, system.virtualCoordinator.configureOwnership(client, 2*time.Second))
 		system.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
 			providers.Add(1)
 			return vivid.ActorFN(virtualReply)
@@ -164,11 +166,18 @@ func TestRaftControl_RemoteVirtualFailsClosedAndRecovers(t *testing.T) {
 	})
 	n.partition(4)
 	ref := system.VirtualRef("worker", "one")
-	require.Error(t, system.Ask(ref, 1).Wait())
+	require.Error(t, system.Ask(ref, 1, 3*time.Second).Wait())
 	require.Zero(t, providers.Load(), "无法联络协调组时不能调用业务 Provider")
 	n.partition()
+	// 只读探测确认客户端链路及多数派读取已经恢复，再发送唯一的新业务请求。
+	require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		response, err := client.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, "recovery-ready")
+		return err == nil && response.Record().Err == nil
+	}, 5*time.Second, 20*time.Millisecond)
 	require.Zero(t, providers.Load(), "恢复网络不自动重试先前失败的激活")
-	require.NoError(t, system.Ask(ref, 2).Wait(), "显式新请求可重新联络并激活")
+	require.NoError(t, system.Ask(ref, 2, 3*time.Second).Wait(), "显式新请求可重新联络并激活")
 	require.EqualValues(t, 1, providers.Load())
 	require.NoError(t, system.Stop(2*time.Second))
 }

@@ -9,7 +9,7 @@ import (
 )
 
 func TestSystem_RaftLearnerRecoveryAndQuorum(t *testing.T) {
-	n := newRaftRuntimeConfiguration(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2}, Learners: []uint64{3}})
+	n := newRaftRuntimeConfigurationTuned(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2}, Learners: []uint64{3}}, false, tuneFastRaftRuntime)
 	leader := n.leader(t, 1, 2)
 	index := n.propose(t, leader, "initial")
 	n.committed(t, index, 1, 2, 3)

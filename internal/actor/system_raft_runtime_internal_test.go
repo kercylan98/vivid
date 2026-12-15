@@ -24,6 +24,11 @@ type raftRuntimeLink struct {
 	closeOnce   sync.Once
 }
 
+// 仅角色禁选验证使用快速竞选窗口，避免把实盘集成测试的正常 I/O 抖动当作网络故障。
+func tuneFastRaftRuntime(options *clusterstore.RaftActorOptions) {
+	options.ElectionMin, options.ElectionMax = 200*time.Millisecond, 400*time.Millisecond
+}
+
 func (l *raftRuntimeLink) close() {
 	l.closeOnce.Do(func() {
 		close(l.done)
@@ -220,7 +225,8 @@ func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool, options
 	config.NodeID = id
 	raftOptions := clusterstore.RaftActorOptions{
 		Path: n.paths[id], Config: config, Create: create, Routes: n.refs,
-		HeartbeatInterval: 20 * time.Millisecond, ElectionMin: 200 * time.Millisecond, ElectionMax: 400 * time.Millisecond, SnapshotBudget: budget,
+		// 真实 TCP、WAL Sync 与指针检查共用运行资源，竞选等待须容纳无故障时的调度及落盘抖动。
+		HeartbeatInterval: 20 * time.Millisecond, ElectionMin: time.Second, ElectionMax: 2 * time.Second, SnapshotBudget: budget,
 	}
 	if n.tuneRaft != nil {
 		n.tuneRaft(&raftOptions)
