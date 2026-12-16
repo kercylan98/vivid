@@ -468,3 +468,66 @@ func TestVirtualFailover_DrainDoesNotReopenFencedHost(t *testing.T) {
 	}
 	require.ErrorIs(t, c.session.ensure(context.Background()), vivid.ErrorActorSystemStopped)
 }
+
+func TestVirtualFailover_TCPFencedSessionClearsQuiescentRecovery(t *testing.T) {
+	n := newRaftRuntimeNetwork(t, false, nil)
+	n.leader(t, 1, 2, 3)
+	var drop atomic.Bool
+	lost := make(chan struct{}, 1)
+	var client *virtualOwnershipClient
+	s := newRemoteControlSystem(t, n, func(request probeRequest) bool {
+		if response, ok := request.message.(*clusterstore.RaftControlResponse); ok && drop.Load() && response.Operation == clusterstore.RaftControlExecute {
+			select {
+			case lost <- struct{}{}:
+			default:
+			}
+			return true
+		}
+		return false
+	}, func(s *System) {
+		owner, err := clusterstore.NewVirtualOwner(s.options.RemotingAdvertiseAddress)
+		require.NoError(t, err)
+		client, err = newVirtualOwnershipClient(s, clusterstore.RaftConfig{GroupID: "runtime", NodeID: 1, Voters: []uint64{1, 2, 3}}, n.refs, owner)
+		require.NoError(t, err)
+		require.NoError(t, s.virtualCoordinator.configureOwnership(client, 2*time.Second))
+		client.session.interval = time.Hour
+		s.virtualCoordinator.options.IdleTimeout = time.Hour
+		s.virtualCoordinator.options.ActivationLimit = 1
+		s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+			return vivid.ActorFN(virtualReply)
+		})}
+	})
+	require.NoError(t, s.Ask(s.VirtualRef("worker", "one"), 1, 3*time.Second).Wait())
+	owner := client.currentOwner()
+	drop.Store(true)
+	expireVirtualMailbox(waitVirtualMailbox(t, s, "one"))
+	receiveRetryResult(t, lost)
+	require.Eventually(t, func() bool {
+		v := s.virtualCoordinator
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		entry := v.entries[virtualKey{"worker", "one"}]
+		return v.running == 0 && entry != nil && entry.ownership != nil && entry.ownership.recovering
+	}, 4*time.Second, 10*time.Millisecond)
+	drop.Store(false)
+	require.False(t, client.session.rotateOwner(), "仅结果未知不能删除证据或轮换健康会话")
+	require.ErrorIs(t, s.Ask(s.VirtualRef("worker", "two"), 1).Wait(), vivid.ErrorVirtualActivationLimitReached)
+	session, exists, err := client.readSession(context.Background(), owner)
+	require.NoError(t, err)
+	require.True(t, exists)
+	session.Fenced = true
+	_, err = client.writeSession(context.Background(), session)
+	require.NoError(t, err)
+	client.session.wake <- struct{}{}
+	require.Eventually(t, func() bool { return client.session.fenced.Load() }, 3*time.Second, 10*time.Millisecond)
+	client.session.wake <- struct{}{}
+	require.Eventually(t, func() bool {
+		result := client.session.result.Load()
+		return client.currentOwner() != owner && !client.session.fenced.Load() && result != nil && result.err == nil
+	}, 3*time.Second, 10*time.Millisecond, "永久封禁后无在途工作的恢复登记不能阻止新会话")
+	require.NoError(t, s.Ask(s.VirtualRef("worker", "two"), 1, 3*time.Second).Wait())
+	session, exists, err = client.readSession(context.Background(), owner)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.True(t, session.Fenced, "轮换不能复活旧会话")
+}

@@ -64,6 +64,8 @@ func (c *virtualOwnershipClient) activate(ctx context.Context, key virtualKey, t
 		err = clusterstore.ErrVirtualOwnershipConflict
 	case virtual.ActivationOverloaded:
 		err = vivid.ErrorVirtualPendingMessagesFull
+	case virtual.ActivationLimitReached:
+		err = vivid.ErrorVirtualActivationLimitReached
 	case virtual.ActivationStopped:
 		err = vivid.ErrorActorSystemStopped
 	case virtual.ActivationInvalid:
@@ -109,6 +111,8 @@ func (m *virtualIngressMailbox) activate(envelope vivid.Envelop, request *virtua
 		status = virtual.ActivationUnavailable
 	case v.pending >= v.options.PendingMessageLimit:
 		status = virtual.ActivationOverloaded
+	case entry == nil && len(v.entries) >= v.options.ActivationLimit:
+		status = virtual.ActivationLimitReached
 	case entry == nil && request.Generation != 0:
 		// 已有归属不授权重建本地实例，更不能把进程重启当作接管资格。
 		status = virtual.ActivationUnavailable

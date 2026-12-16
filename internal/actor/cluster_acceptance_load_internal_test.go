@@ -150,6 +150,7 @@ type acceptanceLoadReport struct {
 	CoordinatorRestarts int                             `json:"coordinator_restarts"`
 	Phases              map[string]acceptanceLoadCounts `json:"phases"`
 	Samples             []acceptanceLoadSample          `json:"samples"`
+	LastErrors          []string                        `json:"last_errors"`
 }
 
 type acceptanceLoadMetrics struct {
@@ -227,7 +228,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 	waitPlacementMembers(t, caller, hosts[0].Ref().GetAddress(), hosts[1].Ref().GetAddress())
 	metrics := &acceptanceLoadMetrics{phase: "baseline", report: acceptanceLoadReport{
 		DurationSeconds: duration.Seconds(), Actors: actorCount, Workers: workers, Seed: seed,
-		Phases: make(map[string]acceptanceLoadCounts),
+		Phases: make(map[string]acceptanceLoadCounts), LastErrors: make([]string, workers),
 	}}
 	started := time.Now()
 	defer func() {
@@ -270,6 +271,11 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 		err = json.Unmarshal(data, &reply)
 		return reply, err
 	}
+	rememberFailure := func(worker, actor int, operation string, err error, reply acceptanceLoadReply) {
+		metrics.mu.Lock()
+		metrics.report.LastErrors[worker] = fmt.Sprintf("actor=%d operation=%s error=%v reply=%s", actor, operation, err, reply.Error)
+		metrics.mu.Unlock()
+	}
 	for worker := 0; worker < workers; worker++ {
 		worker := worker
 		group.Go(func() {
@@ -298,6 +304,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 						metrics.add(phase, func(c *acceptanceLoadCounts) { c.ReadAttempts++ })
 						reply, err := request(m.ref, "read")
 						if err != nil || reply.Error != "" {
+							rememberFailure(worker, i, "read", err, reply)
 							metrics.add(phase, func(c *acceptanceLoadCounts) { c.Failures++ })
 							continue
 						}
@@ -317,6 +324,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 					// 每个 ID 只发送一次，错误以后仅用只读请求确定旧或新状态。
 					reply, err := request(m.ref, "write:"+id)
 					if err != nil || reply.Error != "" {
+						rememberFailure(worker, i, "write", err, reply)
 						if strings.HasPrefix(reply.Error, "protocol:") {
 							failures <- fmt.Errorf("actor %d: %s", i, reply.Error)
 							return
@@ -383,7 +391,33 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 			if after.Acked > before.Acked && after.ReadChecks > before.ReadChecks {
 				return
 			}
-			require.True(t, time.Now().Before(deadline), "故障恢复后业务必须继续确认写入并核对读取")
+			if !time.Now().Before(deadline) {
+				metrics.mu.Lock()
+				t.Logf("load progress diagnosis errors=%v", metrics.report.LastErrors)
+				metrics.mu.Unlock()
+				for h, host := range hosts {
+					v := host.virtualCoordinator
+					v.mu.Lock()
+					recovering, creating, active := 0, 0, 0
+					for _, entry := range v.entries {
+						if entry.ownership != nil && entry.ownership.recovering {
+							recovering++
+						}
+						if entry.creating {
+							creating++
+						}
+						if entry.mailbox != nil {
+							active++
+						}
+					}
+					t.Logf("load progress diagnosis host=%d entries=%d recovering=%d creating=%d active=%d running=%d pending=%d fenced=%v session=%+v", h, len(v.entries), recovering, creating, active, v.running, v.pending, v.cluster.client.session.fenced.Load(), v.cluster.client.session.result.Load())
+					v.mu.Unlock()
+				}
+				for id := uint64(1); id <= 3; id++ {
+					t.Logf("load progress diagnosis coordinator=%d status=%+v", id, n.status(t, id))
+				}
+				t.Fatal("故障恢复后业务必须继续确认写入并核对读取")
+			}
 			wait(100 * time.Millisecond)
 		}
 	}

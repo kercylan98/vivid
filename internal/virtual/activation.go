@@ -17,6 +17,7 @@ const (
 	ActivationConflict
 	ActivationUnavailable
 	ActivationOverloaded
+	ActivationLimitReached
 	ActivationStopped
 	ActivationInvalid
 	ActivationFailed

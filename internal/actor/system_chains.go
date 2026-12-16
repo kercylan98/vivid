@@ -180,8 +180,8 @@ func (c *systemChains) initializeRemoting(system *System) chain.Chain {
 func (c *systemChains) validateVirtualActors(system *System) chain.Chain {
 	return chain.ChainFN(func() error {
 		options := system.virtualCoordinator.options
-		if options.ActivationConcurrency < 0 || options.PendingMessageLimit < 0 {
-			return vivid.ErrorIllegalArgument.WithMessage("virtual activation concurrency and pending message limit must not be negative")
+		if options.ActivationConcurrency < 0 || options.PendingMessageLimit < 0 || options.ActivationLimit < 0 {
+			return vivid.ErrorIllegalArgument.WithMessage("virtual activation concurrency, pending message limit and activation limit must not be negative")
 		}
 		return nil
 	})

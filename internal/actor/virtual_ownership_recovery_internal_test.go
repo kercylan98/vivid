@@ -106,7 +106,7 @@ func TestOwnedVirtual_UnknownOwnershipRecoversOnlyOnNewRequest(t *testing.T) {
 				system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
 					providers.Add(1)
 					return vivid.ActorFN(virtualReply)
-				}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
+				}), vivid.VirtualActorOptions{IdleTimeout: time.Hour, ActivationLimit: 1})
 				ref := system.VirtualRef("worker", "one")
 				var old *virtualMailbox
 				if operation == "claim" {
@@ -117,6 +117,7 @@ func TestOwnedVirtual_UnknownOwnershipRecoversOnlyOnNewRequest(t *testing.T) {
 					expireVirtualMailbox(old)
 				}
 				waitOwnershipRecovery(t, system, "one")
+				require.ErrorIs(t, system.Ask(system.VirtualRef("worker", "two"), 1).Wait(), vivid.ErrorVirtualActivationLimitReached, "待恢复证据仍占用身份额度")
 				before := providers.Load()
 				require.EqualValues(t, 1, claims.Load())
 				require.Zero(t, reclaims.Load(), "不能自动重放未知操作或恢复业务")

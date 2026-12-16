@@ -76,12 +76,15 @@ vivid.WithActorSystemVirtualActorOptions(vivid.VirtualActorOptions{
     IdleTimeout:           10 * time.Minute,
     ActivationConcurrency: 16,
     PendingMessageLimit:   4096,
+    ActivationLimit:       65536,
 })
 ```
 
-示例中的 `time` 来自标准库。各字段为 0 时使用上述默认值；`IdleTimeout < 0` 关闭自动钝化。并发数和等待上限不能为负，配置无效时 `Start` 返回错误。
+示例中的 `time` 来自标准库。各字段为 0 时使用上述默认值；`IdleTimeout < 0` 关闭自动钝化。并发数、等待上限和身份登记上限不能为负，配置无效时 `Start` 返回错误。
 
 等待上限统计全系统等待激活或钝化结束的消息，不限制活跃 Actor 的邮箱长度或消息字节数。超限时 Ask 返回 `ErrorVirtualPendingMessagesFull`；Provider 或预启动失败会结束本次等待，后续投递可以重新尝试。Tell 没有确认回执，失败通过日志报告；已经接纳后异步失败的 Tell 同时进入死信。
+
+`ActivationLimit` 限制本系统同时保留的逻辑身份登记，包含创建中、活跃、释放中和等待恢复的身份；达到上限后新身份返回 `ErrorVirtualActivationLimitReached`，已有身份仍可恢复。结果未知的归属不能按超时直接删除；会话永久封禁且本地实例与在途工作全部收尾后，框架可清理其恢复登记并更换会话。该上限用于防止故障期间登记无限增长，不等于进程总内存上限，也不限制 Actor 邮箱、应用异步任务或外部资源。
 
 Ask 超时包含排队和初始化等待，并沿用发起 Actor 的默认超时。尚未投递就已结束的 Ask 会跳过；超时不强制中断 Provider，也不能撤回已经投递的业务消息。阻塞初始化仍占用并发名额及等待登记，初始化和收尾中不要同步等待自身身份，也不要形成循环依赖；并发名额耗尽时，等待另一未激活身份同样可能互相阻塞。
 

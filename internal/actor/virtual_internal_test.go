@@ -402,7 +402,7 @@ func TestVirtual_NativeLifecycleAndRestart(t *testing.T) {
 }
 
 func TestVirtual_InvalidConfiguration(t *testing.T) {
-	for _, options := range []vivid.VirtualActorOptions{{ActivationConcurrency: -1}, {PendingMessageLimit: -1}} {
+	for _, options := range []vivid.VirtualActorOptions{{ActivationConcurrency: -1}, {PendingMessageLimit: -1}, {ActivationLimit: -1}} {
 		system := NewSystem(
 			vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
 			vivid.WithActorSystemVirtualActorOptions(options),
@@ -414,6 +414,30 @@ func TestVirtual_InvalidConfiguration(t *testing.T) {
 			t.Fatal("配置失败须完成启动回滚")
 		}
 	}
+}
+
+func TestVirtual_ActivationLimitRetainsExistingIdentity(t *testing.T) {
+	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		return vivid.ActorFN(virtualReply)
+	}), vivid.VirtualActorOptions{ActivationLimit: 1, IdleTimeout: time.Hour})
+	require.NoError(t, system.Ask(system.VirtualRef("worker", "one"), 1).Wait())
+	require.ErrorIs(t, system.Ask(system.VirtualRef("worker", "two"), 1).Wait(), vivid.ErrorVirtualActivationLimitReached)
+	require.NoError(t, system.Ask(system.VirtualRef("worker", "one"), 2).Wait())
+}
+
+func TestVirtual_ActivationLimitReleasesAfterPassivation(t *testing.T) {
+	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		return vivid.ActorFN(virtualReply)
+	}), vivid.VirtualActorOptions{ActivationLimit: 1, IdleTimeout: time.Hour})
+	ref := system.VirtualRef("worker", "one")
+	require.NoError(t, system.Ask(ref, 1).Wait())
+	expireVirtualMailbox(waitVirtualMailbox(t, system.System, "one"))
+	require.Eventually(t, func() bool {
+		system.virtualCoordinator.mu.Lock()
+		defer system.virtualCoordinator.mu.Unlock()
+		return len(system.virtualCoordinator.entries) == 0
+	}, time.Second, time.Millisecond)
+	require.NoError(t, system.Ask(system.VirtualRef("worker", "two"), 1).Wait())
 }
 
 func TestVirtual_StopWaitsForFinalRelease(t *testing.T) {
