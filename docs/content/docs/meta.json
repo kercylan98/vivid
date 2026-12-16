@@ -46,6 +46,7 @@
         "config/ping",
         "---集成---",
         "integrations/vivid-proto",
-        "integrations/nexus"
+        "integrations/nexus",
+        "integrations/console"
     ]
 }

@@ -1,0 +1,100 @@
+---
+title: 快速接入
+description: 基于 pkg/clusteradmin、ObserverActor 与 gateway 参考包将 Vivid 集群接入官方控制台
+---
+
+Vivid Console 通过开放的 **Admin Gateway Protocol v1** 连接真实集群。你可以直接使用 `vivid-console` 仓库中提供的零外部依赖 Go 参考包 `gateway/`，也可以对照[开放网关协议](/docs/integrations/console/protocol)将接口挂载到你现有的 HTTP 服务（Gin / Fiber / Echo / 标准库 `net/http`）中。
+
+## 前置条件
+
+- **Go**：1.27+，已按[集群快速开始](/docs/cluster/quick-start)启用 Remoting 与 Cluster。
+- **权限与安全边界**：生产环境建议将 Gateway 绑定在内网或 `127.0.0.1`，由 Caddy / Nginx / Cloudflare Access 提供 HTTPS 终结与外层访问控制。
+
+## 1. 在节点挂载 ObserverActor 与 HTTP Gateway
+
+每个节点均可本地创建 `clusteradmin.New(system)`；通常只需在集群的 1 个协调节点或独立 Observer 节点上挂载 Gateway：
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+
+	"github.com/kercylan98/vivid"
+	"github.com/kercylan98/vivid/pkg/bootstrap"
+	"github.com/kercylan98/vivid/pkg/clusteradmin"
+	"github.com/kercylan98/vivid-console/gateway"
+)
+
+func main() {
+	system := bootstrap.NewActorSystem(
+		vivid.WithActorSystemRemoting("0.0.0.0:9100", "10.16.1.11:9100"),
+		vivid.WithActorSystemClusterOptions(
+			vivid.WithActorSystemClusterName("vivid-cluster-01"),
+			vivid.WithActorSystemClusterDataCenter("dc-east"),
+			vivid.WithActorSystemClusterBootstrap(true),
+		),
+	)
+	if err := system.Start(); err != nil {
+		log.Fatal(err)
+	}
+	defer system.Stop()
+
+	admin, err := clusteradmin.New(system)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// ObserverActor 严格按 LocalID + 单调 Revision 订阅 ves 成员与可达性事件
+	observer := gateway.NewObserverActor()
+	if _, err := system.ActorOf(observer, vivid.WithActorName("console-observer")); err != nil {
+		log.Fatal(err)
+	}
+
+	handler := gateway.NewHandler(gateway.Config{
+		ClusterName: "vivid-cluster-01",
+		System:      system,
+		Admin:       admin,
+		Observer:    observer,
+		AccessMode:  gateway.AccessModeAdmin, // 对外公开展示请使用 gateway.AccessModeReadOnly
+		Tokens: map[string]gateway.Principal{
+			"vvd_adm_replace_me": {
+				Username:      "admin",
+				Role:          gateway.RoleSuperAdmin,
+				ClusterScopes: []string{"*"},
+			},
+			"vvd_ro_public_demo": {
+				Username:      "viewer",
+				Role:          gateway.RoleViewer,
+				ClusterScopes: []string{"vivid-cluster-01"},
+			},
+		},
+		AllowOrigin: "*",
+	})
+
+	log.Println("Vivid Console Gateway listening on 127.0.0.1:9443")
+	log.Fatal(http.ListenAndServe("127.0.0.1:9443", handler))
+}
+```
+
+<Callout type="info" title="事件订阅顺序契约">
+`gateway.NewObserverActor()` 会先订阅 `ves.ClusterMembersChangedEvent` 与 `ves.ClusterReachabilityChangedEvent`，再调用 `admin.Snapshot()` 异步 `PipeTo` 自身，并在相同 `LocalID` 下保留 `Revision` 最大的视图，与[成员事件](/docs/cluster/events/events)文档的顺序约束保持一致。
+</Callout>
+
+## 2. 在控制台接入集群
+
+1. 打开部署好的 Vivid Console（或本地运行 `pnpm dev` / 在线体验页）。
+2. 点击顶部导航栏的 **「+ 接入集群」**，选择 **实时网关 (Live Gateway)**。
+3. 填入逻辑集群名（需与 `WithActorSystemClusterName` 一致）、Gateway HTTP 地址（如 `https://admin.example.com/api/v1`）、可选的 WebSocket 地址与 Bearer Token。
+4. 点击 **「测试连接」** 校验 `GET /api/v1/health`，确认协议版本与权限模式后保存接入。
+
+## 3. 两种前端托管方式
+
+- **独立静态托管（推荐多集群）**：执行 `pnpm build` 生成纯静态 `dist/` 目录，托管至 Cloudflare Pages / Nginx / Caddy，通过浏览器连接任意多个远程集群 Gateway。
+- **单二进制内嵌（开箱即用）**：使用 Go `//go:embed dist/*` 将控制台静态文件与 `gateway.Handler` 挂载到同一 `http.ServeMux`，零额外前端部署即可访问本地控制台。
+
+## 下一步
+
+- [开放网关协议 (v1)](/docs/integrations/console/protocol) — 自行基于 `pkg/clusteradmin` 实现完整 HTTP / WS 后端
+- [权限管理与多机房部署](/docs/integrations/console/rbac-and-deploy) — 配置 RBAC 令牌、只读大屏与 Docker 多机房隔离演练
