@@ -150,7 +150,7 @@ func (s *Store) applyMemberReplacement(command Command) Result {
 	if !exists {
 		cost += len(memberReplacementKey)
 	}
-	if cost > maxStateBytes || !exists && len(s.records) >= maxEntries {
+	if !s.hasCapacity(memberReplacementKey, len(command.Value)) {
 		result.Err = ErrCapacity
 		return result
 	}

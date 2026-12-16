@@ -73,7 +73,7 @@ type ActorSystem interface {
 	Probe(ref ActorRef, timeout ...time.Duration) Future[*Heartbeat]
 
 	// Cluster 返回本系统固定的集群入口，可在启动前取得并保留。
-	// 通过逻辑身份使用虚拟 Actor，不需要预先查询成员或等待加入；也可用于单进程运行。
+	// 提供逻辑虚拟引用与命名空间存储，不需要预先查询成员或等待加入。
 	Cluster() Cluster
 }
 

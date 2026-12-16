@@ -106,7 +106,7 @@ func controlError(err error) raftControlError {
 		return controlNotLeader
 	case errors.Is(err, ErrRaftRuntimeClosed):
 		return controlClosed
-	case errors.Is(err, ErrRaftExecutionCapacity):
+	case errors.Is(err, ErrRaftExecutionCapacity), errors.Is(err, ErrRaftOperationCapacity):
 		return controlExecutionCapacity
 	case errors.Is(err, ErrRaftReadCapacity):
 		return controlReadCapacity

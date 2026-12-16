@@ -2,6 +2,7 @@ import rawResults from '../../public/benchmarks/results.json';
 import learnerResults from '../../public/benchmarks/learner-query.json';
 import controlResults from '../../public/benchmarks/control-routing.json';
 import placementResults from '../../public/benchmarks/placement.json';
+import storeResults from '../../public/benchmarks/cluster-store.json';
 
 // JSON 样本依次为 ns/op、B/op、allocs/op；绘图脚本校验列数。
 type Sample = number[];
@@ -19,7 +20,7 @@ type BenchmarkGroup = {
 };
 
 const results: { groups: Record<string, BenchmarkGroup> } = {
-  groups: { ...rawResults.groups, ...learnerResults.groups, ...controlResults.groups, ...placementResults.groups },
+  groups: { ...rawResults.groups, ...learnerResults.groups, ...controlResults.groups, ...placementResults.groups, ...storeResults.groups },
 };
 
 export function BenchmarkDataLink() {
@@ -29,6 +30,7 @@ export function BenchmarkDataLink() {
     ['learner-query', 'Learner 查询'],
     ['control-routing', '虚拟路由与会话'],
     ['placement', '候选节点排序'],
+    ['cluster-store', '集群 KV'],
   ];
   return (
     <span>

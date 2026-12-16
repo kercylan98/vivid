@@ -13,7 +13,7 @@ description: 统一配置成员发现、协调存储与虚拟 Actor 路由
 
 ## 当前能力范围
 
-当前实现提供成员发现、成员视图同步、退出状态传播和虚拟 Actor 路由。业务使用 `system.Cluster().VirtualRef(kind, name)` 取得逻辑引用；需要成员诊断与运维时，显式引入 `pkg/clusteradmin`，见[本地成员查询](/docs/cluster/runtime/context)。连接认证使用 Remoting 的 TLS/mTLS。
+当前实现提供成员发现、成员视图同步、退出状态传播、虚拟 Actor 路由和强一致 KV 存储。业务使用 `system.Cluster().VirtualRef(kind, name)` 取得逻辑引用，通过 `system.Cluster().Store(namespace)` 读写[集群 KV](/docs/cluster/store)；需要成员诊断与运维时，显式引入 `pkg/clusteradmin`，见[本地成员查询](/docs/cluster/runtime/context)。连接认证使用 Remoting 的 TLS/mTLS。
 
 成员状态、版本向量和本地视图稳定都不能作为实时健康或写入资格的依据。在同一集群配置中启用[协调节点](/docs/cluster/coordination)与[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)，共用集群名称和协调成员表；无需另外建立虚拟 Actor 集群。失效会话可按需自动接管，跨机房业务仍需持久状态与资源端代次校验。
 
@@ -22,6 +22,7 @@ description: 统一配置成员发现、协调存储与虚拟 Actor 路由
 ## 入门与配置
 
 - [快速开始](/docs/cluster/quick-start)：可运行的单节点示例、种子加入与退出。
+- [集群 KV 存储](/docs/cluster/store)：跨节点强一致读取、创建、CAS 更新和条件删除。
 - [集群部署](/docs/cluster/deployment)：地址与网络要求、启动顺序和恢复验证。
 - [版本与恢复契约](/docs/cluster/releases)：同版本滚动重启、跨版本部署与备份格式的适用边界。
 - [协调节点](/docs/cluster/coordination)：新副本准备与接纳、成员角色变更、本地存储创建与恢复及状态查询。

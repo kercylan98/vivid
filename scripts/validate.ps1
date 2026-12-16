@@ -119,7 +119,7 @@ try {
             'Race' { $goArguments += '-race' }
             'Acceptance' {
                 $packages = @('./internal/actor', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin')
-                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestVirtualBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualActorBackup_.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestVirtualBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualActorBackup_.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -183,6 +183,12 @@ try {
             $required = @(
                 '^TestClient_NodeLifecycle$',
                 '^TestSystem_ClusterFacade$',
+                '^TestClusterStore_PublicTCPAndRecovery$',
+                '^TestClusterStore_TCPLostReplyNeverRetries$',
+                '^TestClusterStore_TCPPartitionAndLeaderRecovery$',
+                '^TestClusterStore_TCPStateCapacity$',
+                '^TestBusinessStore_CapacityIsolation$',
+                '^TestBusinessStore_EntryIsolation$',
                 '^TestClusterNodeAdmission_BindsCurrentConfiguration$',
                 '^TestClusterNodeAdmission_DoesNotFollowChangedConfiguration$',
                 '^TestMembership_ReclaimsAndRevalidates$',

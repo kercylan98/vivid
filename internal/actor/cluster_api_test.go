@@ -13,7 +13,7 @@ func TestSystem_ClusterFacade(t *testing.T) {
 	system := NewSystem()
 	cluster := system.Cluster()
 	require.Same(t, cluster, system.Cluster(), "入口绑定系统，不按次创建代理或独立生命周期")
-	require.Equal(t, 1, reflect.TypeOf(cluster).NumMethod(), "业务集群入口只保留逻辑引用")
+	require.Equal(t, 2, reflect.TypeOf(cluster).NumMethod(), "业务集群入口仅提供逻辑引用和业务存储")
 	for _, method := range []string{"VirtualRef", "ClusterReady", "ClusterSnapshot", "CoordinationStatus", "PrepareCoordinationLearner", "AdmitCoordinationLearner", "ChangeCoordinationConfiguration", "RevokeVirtualActorOwnership", "DrainVirtualActors"} {
 		_, exists := reflect.TypeOf(system).MethodByName(method)
 		require.False(t, exists, "不能通过具体系统重新暴露管理入口: %s", method)

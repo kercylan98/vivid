@@ -84,7 +84,7 @@ func decodeLearnerReservation(data []byte) (LearnerReservation, error) {
 }
 
 func reservedCoordinationKey(key string) bool {
-	return key == memberReplacementKey || key == memberRegistrationKey || strings.HasPrefix(key, learnerReservationPrefix) || strings.HasPrefix(key, virtualSessionPrefix) || strings.HasPrefix(key, virtualStatePrefix)
+	return key == memberReplacementKey || key == memberRegistrationKey || strings.HasPrefix(key, learnerReservationPrefix) || strings.HasPrefix(key, virtualSessionPrefix) || strings.HasPrefix(key, virtualStatePrefix) || strings.HasPrefix(key, businessPrefix)
 }
 
 // checkRegistration 在首次应用时要求原登记版本、摘要及目标完全匹配。
@@ -143,7 +143,7 @@ func (s *Store) applyLearnerReservation(command Command) Result {
 		return result
 	}
 	newBytes := s.bytes + len(command.Key) + len(command.Value)
-	if newBytes > maxStateBytes || len(s.records) >= maxEntries {
+	if !s.hasCapacity(command.Key, len(command.Value)) {
 		result.Err = ErrCapacity
 		return result
 	}
