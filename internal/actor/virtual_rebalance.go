@@ -35,6 +35,7 @@ func (v *virtualCoordinator) rebalance(interval time.Duration) {
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	var previous map[*virtualMailbox]clusterstore.VirtualOwner
+	var pending *virtualKey // 每节点至多一个未完成交接，不随 Actor 数量增长
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -42,10 +43,21 @@ func (v *virtualCoordinator) rebalance(interval time.Duration) {
 		case <-timer.C:
 		}
 		v.mu.Lock()
-		if v.closed || v.drain != nil || len(v.entries) == 0 {
+		if v.closed || v.drain != nil || len(v.entries) == 0 && pending == nil {
 			c.balancing = false
 			v.mu.Unlock()
 			return
+		}
+		if pending != nil {
+			v.mu.Unlock()
+			ctx, cancel := context.WithTimeout(c.ctx, v.gate.timeout)
+			_, _, err := c.router.resolveFresh(ctx, *pending)
+			cancel()
+			if err == nil {
+				pending = nil
+			}
+			timer.Reset(interval)
+			continue
 		}
 		// 先复查上一轮的候选，再从本地登记中随机抽取有限数量，避免扫描阻塞准入。
 		var batch []*virtualMailbox
@@ -83,6 +95,8 @@ func (v *virtualCoordinator) rebalance(interval time.Duration) {
 				continue
 			}
 			if v.move(ctx, m, target) {
+				key := m.entry.key
+				pending = &key
 				break
 			}
 		}

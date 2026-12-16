@@ -5,7 +5,32 @@ description: 跨机房连接、网络分区恢复与当前能力边界
 
 节点可通过可达的 Remoting 广告地址跨机房通信，使用 `WithActorSystemClusterDataCenter` 声明所属机房。多个机房可同时接入业务，共享同一集群中的虚拟 Actor 身份、持久化状态与强一致 KV；入口流量由应用的网关或负载均衡分配。
 
-虚拟 Actor 可通过 `VirtualActorRoutingOptions.PreferredDataCenters` 按种类优先放置在指定机房，配置方式见[虚拟 Actor](/docs/basics/virtual-actor)。这会影响托管位置，不会自动调整超时，也不保证业务请求始终在本机房完成。
+虚拟 Actor 可通过 `VirtualActorRoutingOptions.PreferredDataCenters` 按种类指定优先机房，或用 `PreferredDataCenter(kind, name)` 按用户、租户等业务身份选址，配置方式见[虚拟 Actor](/docs/basics/virtual-actor#首次激活入口)。主地域不可用时可接管到其他机房，恢复后由再平衡逐步回迁。这会影响托管位置，不会自动调整超时，也不保证业务请求始终在本机房完成。
+
+## 从任意地域访问同一业务身份
+
+`examples/multi-region` 提供三个进程的 HTTP 用户资料示例。每个进程同时托管一个协调投票副本与业务 Actor，身份稳定散列到三个主地域；任意入口均通过 `Cluster().VirtualRef("profile", id)` 访问同一份已提交状态。
+
+在三个终端分别运行：
+
+```sh
+go run ./examples/multi-region -node 1 -http 127.0.0.1:8101 -path east.wal -create
+go run ./examples/multi-region -node 2 -http 127.0.0.1:8102 -path west.wal -create
+go run ./examples/multi-region -node 3 -http 127.0.0.1:8103 -path north.wal -create
+```
+
+三个进程启动后，从一个入口更新，再从另一个入口读取：
+
+```sh
+curl -X PUT http://127.0.0.1:8101/profiles/alice -H 'Content-Type: application/json' -d '{"display_name":"Alice","expected_version":0,"operation_id":"update-001"}'
+curl http://127.0.0.1:8103/profiles/alice
+```
+
+响应包含资料版本、最后成功操作编号与实际托管机房。并发更新须提供读取到的 `expected_version`，版本冲突返回 HTTP 409；失败或结果未知返回 503，不自动重发更新。超时后通过其他可用入口读取核对；最后操作编号仅说明当前版本，后续更新可能覆盖它，不能当作完整操作审计或通用幂等服务。
+
+重启时保留各节点原 WAL 并省略 `-create`。停止一个节点后，其余两个仍有多数派，后续调用可按会话窗口推进接管；恢复节点后默认再平衡会逐步回迁。这个示例无需先调用 Ready 或执行人工归属撤销。
+
+默认 Remoting 地址为 `127.0.0.1:9101`、`:9102`、`:9103`。跨主机运行时，所有节点用相同的 `-members host1:9101,host2:9102,host3:9103`，地址须可监听且互相可达。示例不包含入口自动切流；网关应将新请求切到存活入口，不能因超时自动重放有副作用的请求。
 
 ## 声明与观察机房
 
@@ -74,7 +99,7 @@ Gossip 成员视图本身不提供多数派授权或业务数据合并。集群 
 ./scripts/validate.ps1 -Mode MultiRegion -RegionDelayMilliseconds 50 -OutputDirectory ./validation/multiregion
 ```
 
-演练持续发送虚拟 Actor 状态写入和 KV 创建、CAS，跨地域每帧施加 50 ms 延迟与 ±20 ms 周期抖动。随后隔离当前 Leader 所在地域，保留该地域内部通信，检查多数派业务进展、少数派拒绝一致性读写，以及原地域 Actor 的自动接管和状态恢复；恢复连接后，再停止并从原 WAL 重启一个协调副本。
+演练使用同一个 kind、按业务身份选择主地域，核对各入口访问同一状态，并持续发送虚拟 Actor 状态写入和 KV 创建、CAS。跨地域每帧施加 50 ms 延迟与 ±20 ms 周期抖动，随后隔离当前 Leader 所在地域，保留该地域内部通信，检查多数派业务进展、少数派拒绝一致性读写，以及原地域 Actor 的自动接管和状态恢复；接管后续写原身份，恢复连接后核对自动回迁携带新状态，并从其他地域再次续写，最后停止并从原 WAL 重启一个协调副本。
 
 演练的路由预算随延迟增加，默认延迟下为 21 秒，Ask 为 26 秒，会话每 2 秒续约、失效窗口为 12 秒。新身份激活需要多个一致性往返，这些是测试配置，部署时应结合实际链路和业务响应要求选择。
 

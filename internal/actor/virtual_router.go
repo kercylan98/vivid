@@ -180,6 +180,26 @@ func (r *virtualRouter) resolve(ctx context.Context, key virtualKey) (*virtualRo
 	}
 	r.mu.Unlock()
 	// 冷查询也受 route 的并发名额限制。不共享调用方的取消预算，避免一个慢查询阻塞其他调用。
+	ownership, initialized, err := r.resolveFresh(ctx, key)
+	if err != nil {
+		r.invalidate(hint)
+		return nil, err
+	}
+	resolved := &virtualRouteHint{key: key, ownership: ownership, ready: initialized}
+	r.mu.Lock()
+	// 槽位已被淘汰、失效或被另一查询更新时，迟到结果只供本次使用，不覆盖新缓存。
+	if r.cache[key] == hint && ctx.Err() == nil && r.ctx.Err() == nil {
+		resolved.element = hint.element
+		resolved.element.Value = resolved
+		r.cache[key] = resolved
+		r.recent.MoveToFront(resolved.element)
+	}
+	r.mu.Unlock()
+	return resolved, nil
+}
+
+// resolveFresh 每次重新读取归属和会话，用于冷路由及未完成迁移；不发送业务消息。
+func (r *virtualRouter) resolveFresh(ctx context.Context, key virtualKey) (clusterstore.VirtualOwnership, bool, error) {
 	ownership, exists, err := r.backend.lookup(ctx, key)
 	if err == nil {
 		err = ctx.Err()
@@ -237,21 +257,7 @@ func (r *virtualRouter) resolve(ctx context.Context, key virtualKey) (*virtualRo
 	if err == nil {
 		err = ctx.Err()
 	}
-	if err != nil {
-		r.invalidate(hint)
-		return nil, err
-	}
-	resolved := &virtualRouteHint{key: key, ownership: ownership, ready: initialized}
-	r.mu.Lock()
-	// 槽位已被淘汰、失效或被另一查询更新时，迟到结果只供本次使用，不覆盖新缓存。
-	if r.cache[key] == hint && ctx.Err() == nil && r.ctx.Err() == nil {
-		resolved.element = hint.element
-		resolved.element.Value = resolved
-		r.cache[key] = resolved
-		r.recent.MoveToFront(resolved.element)
-	}
-	r.mu.Unlock()
-	return resolved, nil
+	return ownership, initialized, err
 }
 
 func (r *virtualRouter) invalidate(hint *virtualRouteHint) {

@@ -210,6 +210,7 @@ try {
             $expectedPhases = @('all_regions', 'region_partition', 'region_recovery', 'coordinator_restart', 'coordinator_recovery')
             if (($report.phases.name -join ',') -ne ($expectedPhases -join ',') -or
                 $report.isolated_region -notin @(0, 1, 2) -or $report.restarts -ne 1 -or $report.takeovers -ne 1 -or
+                $report.failbacks -ne 1 -or $report.cross_region_reads -ne 6 -or $report.continued_writes -ne 2 -or
                 $report.intraregion_checks -ne 1 -or $report.minority_rejections -ne 2 -or
                 $report.audited -lt 3 -or $report.kv_records -lt 3 -or $report.rejected_connections -le 0 -or
                 ($RegionDelayMilliseconds -gt 0 -and $report.delayed_frames -le 0)) {

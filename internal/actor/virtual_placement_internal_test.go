@@ -72,6 +72,35 @@ func TestVirtualPlacement_CandidatesAreOnlyContactHints(t *testing.T) {
 	require.Equal(t, []string{candidates[0].address, candidates[1].address}, contacted)
 }
 
+func TestVirtualPlacement_IdentityDataCenter(t *testing.T) {
+	policy := vivid.VirtualActorRoutingOptions{PreferredDataCenters: map[string]string{"worker": "default"},
+		PreferredDataCenter: func(kind, name string) string {
+			require.Equal(t, "worker", kind)
+			switch name {
+			case "alice":
+				return "east"
+			case "bob":
+				return "west"
+			case "invalid":
+				return "bad dc"
+			case "panic":
+				panic("policy failure")
+			}
+			return ""
+		}}
+	s := &System{options: vivid.NewActorSystemOptions(vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterVirtualActors(policy)))}
+	c := &virtualOwnershipClient{control: &raftControlClient{system: s}}
+	for name, want := range map[string]string{"alice": "east", "bob": "west", "other": "default"} {
+		dc, err := c.preferredDataCenter(virtualKey{"worker", name})
+		require.NoError(t, err)
+		require.Equal(t, want, dc)
+	}
+	for _, name := range []string{"invalid", "panic"} {
+		_, err := c.preferredDataCenter(virtualKey{"worker", name})
+		require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
+	}
+}
+
 func TestVirtualPlacement_DataCenterPreferenceAndFallback(t *testing.T) {
 	key := virtualKey{"worker", "one"}
 	members := []vivid.ClusterMember{{Address: "127.0.0.1:9001", Status: vivid.ClusterMemberStatusUp}, {Address: "127.0.0.1:9002", Status: vivid.ClusterMemberStatusUp}}
@@ -132,6 +161,64 @@ func TestVirtualPlacement_TCPRebalanceAfterPreferredCenterJoins(t *testing.T) {
 	restored := make(chan string, 1)
 	require.NoError(t, east.Ask(next.(vivid.ActorRef), func(w *snapshotWorker) { restored <- string(w.data) }, 2*time.Second).Wait())
 	require.Equal(t, "west", <-restored)
+}
+
+func TestVirtualPlacement_TCPRebalanceContinuesAfterActivationLoss(t *testing.T) {
+	address := admissionSystemAddress(t)
+	o := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), address)
+	control := publicVirtualSystem(t, address, testCoordinationOption(o))
+	waitCoordinationLeader(t, control)
+	opts := func(dc string) vivid.ActorSystemOption {
+		return vivid.WithActorSystemClusterOptions(
+			vivid.WithActorSystemClusterName(o.GroupID), vivid.WithActorSystemClusterDataCenter(dc),
+			vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(5*time.Millisecond),
+			vivid.WithActorSystemClusterCoordinationMembers(o.Members),
+			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{
+				Timeout: time.Second, PreferredDataCenters: map[string]string{"worker": "east"}, RebalanceInterval: 40 * time.Millisecond,
+			}))
+	}
+	var activated atomic.Int32
+	provider := vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		activated.Add(1)
+		return new(snapshotWorker)
+	}))
+	west := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"), provider)
+	caller := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"))
+	waitPlacementMembers(t, caller, west.Ref().GetAddress())
+	ref := caller.Cluster().VirtualRef("worker", "one")
+	physical, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
+	require.NoError(t, err)
+	saved := make(chan error, 1)
+	require.NoError(t, west.Ask(physical.(vivid.ActorRef), func(w *snapshotWorker) { saved <- w.save([]byte("before-move")) }, 2*time.Second).Wait())
+	require.NoError(t, <-saved)
+	before, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
+	require.NoError(t, err)
+	east := NewSystem(vivid.WithActorSystemRemoting(admissionSystemAddress(t)), vivid.WithActorSystemLogger(&loggerProbe{}), opts("east"), provider)
+	var dropped atomic.Bool
+	east.remotingEnvelopHandler = &controlEnvelopHandler{NetworkEnvelopHandler: east.remotingEnvelopHandler, hold: func(request probeRequest) bool {
+		_, activation := request.message.(*virtual.ActivationRequest)
+		return activation && dropped.CompareAndSwap(false, true)
+	}}
+	require.NoError(t, east.Start())
+	t.Cleanup(func() {
+		if !east.requestsStopped() {
+			require.NoError(t, east.Stop(5*time.Second))
+		}
+	})
+	waitPlacementMembers(t, west, east.Ref().GetAddress())
+	// 只查归属，不用业务访问触发激活；后台交接须自行继续。
+	require.Eventually(t, func() bool {
+		after, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
+		return err == nil && after.OwnerAddress == east.Ref().GetAddress() && after.Generation > before.Generation
+	}, 5*time.Second, 20*time.Millisecond)
+	require.True(t, dropped.Load())
+	require.Eventually(t, func() bool { return caller.Ask(ref, caller.Ref(), time.Second).Wait() == nil }, 3*time.Second, 20*time.Millisecond)
+	require.EqualValues(t, 2, activated.Load(), "丢失激活不能创建重复业务实例")
+	current, err := caller.Ask(ref, caller.Ref(), time.Second).Result()
+	require.NoError(t, err)
+	restored := make(chan string, 1)
+	require.NoError(t, east.Ask(current.(vivid.ActorRef), func(w *snapshotWorker) { restored <- string(w.data) }, time.Second).Wait())
+	require.Equal(t, "before-move", <-restored)
 }
 
 func TestVirtualPlacement_ReadOnlyTimeoutAndTotalCancellation(t *testing.T) {

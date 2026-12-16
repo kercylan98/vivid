@@ -93,9 +93,13 @@ func TestSystem_ClusterNameNextSeed(t *testing.T) {
 	assert.Equal(t, addresses[1], result.SeedAddress)
 	assert.False(t, result.Bootstrapped)
 	for _, system := range []vivid.ActorSystem{seed, joiner} {
-		snapshot, err := clusterSnapshot(system, time.Second).Result()
-		require.NoError(t, err)
-		assert.Equal(t, 2, snapshot.Len())
+		// 加入回执不等于种子端已处理后续成员变更，等待双方实际收敛。
+		require.EventuallyWithT(t, func(check *assert.CollectT) {
+			snapshot, err := clusterSnapshot(system, time.Second).Result()
+			if assert.NoError(check, err) {
+				assert.Equal(check, 2, snapshot.Len())
+			}
+		}, time.Second, 5*time.Millisecond)
 	}
 	snapshot, err := clusterSnapshot(wrong, time.Second).Result()
 	require.NoError(t, err)

@@ -17,8 +17,9 @@ var (
 // Timeout 为 0 时等待 5 秒，负值无效；外层 Ask 超时只结束调用方等待。
 // 每轮重新确认多数派，不提供可在后续操作中复用的租约或写入授权。
 type RaftRuntimeGet struct {
-	Key     string
-	Timeout time.Duration
+	Key        string
+	Timeout    time.Duration
+	validation *Command // 仅内部会话与归属联合复核
 }
 
 // RaftRuntimeLocalGet 只返回本地已应用状态，可在 Follower 上诊断落后情况。
@@ -38,19 +39,20 @@ func (a *RaftActor) localGet(ctx raftRuntimeContext, message RaftRuntimeLocalGet
 }
 
 type raftReadWait struct {
-	sender   vivid.ActorRef
-	key      string
-	term     uint64
-	round    uint64
-	deadline time.Time
-	control  bool
+	sender     vivid.ActorRef
+	key        string
+	term       uint64
+	round      uint64
+	deadline   time.Time
+	control    RaftControlOperation
+	validation *Command
 }
 
 func (a *RaftActor) get(ctx raftRuntimeContext, message RaftRuntimeGet, now time.Time) {
-	a.getRequest(ctx, message, now, false)
+	a.getRequest(ctx, message, now, 0)
 }
 
-func (a *RaftActor) getRequest(ctx raftRuntimeContext, message RaftRuntimeGet, now time.Time, control bool) {
+func (a *RaftActor) getRequest(ctx raftRuntimeContext, message RaftRuntimeGet, now time.Time, control RaftControlOperation) {
 	err := a.available()
 	if err == nil && (!validKey(message.Key) || message.Timeout < 0 || ctx.Sender() == nil) {
 		err = ErrInvalidRaftRead
@@ -72,7 +74,7 @@ func (a *RaftActor) getRequest(ctx raftRuntimeContext, message RaftRuntimeGet, n
 	if timeout == 0 {
 		timeout = 5 * time.Second
 	}
-	a.reads = append(a.reads, raftReadWait{sender: ctx.Sender(), key: message.Key, term: a.node.hard.Term, deadline: now.Add(timeout), control: control})
+	a.reads = append(a.reads, raftReadWait{sender: ctx.Sender(), key: message.Key, term: a.node.hard.Term, deadline: now.Add(timeout), control: control, validation: message.validation})
 }
 
 func (a *RaftActor) expireReads(ctx raftRuntimeContext, now time.Time) {
@@ -157,7 +159,14 @@ func (a *RaftActor) checkReads(ctx raftRuntimeContext) {
 				result := RaftRuntimeRecord{Err: ErrRaftReadTimeout}
 				if time.Now().Before(wait.deadline) {
 					result = RaftRuntimeRecord{Index: a.applied, Term: read.term}
-					result.Record, result.Exists = a.store.Get(wait.key)
+					if wait.validation != nil {
+						result.Exists = a.store.validateOwnership(*wait.validation)
+						if result.Exists {
+							result.Revision = wait.validation.ExpectedRevision
+						}
+					} else {
+						result.Record, result.Exists = a.store.Get(wait.key)
+					}
 				}
 				a.replyRead(ctx, wait.sender, result, wait.control)
 			} else {

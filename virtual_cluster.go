@@ -10,15 +10,17 @@ import (
 
 // VirtualActorRoutingOptions 配置本集群的虚拟 Actor 逻辑投递。
 // 复用集群名称和 CoordinationMembers，不建立另一套集群身份。
+// 优先机房只影响选址与再平衡，不改变逻辑身份或已有归属授权；所有节点应使用相同策略。
 type VirtualActorRoutingOptions struct {
-	PreferredDataCenters map[string]string // kind 优先机房；无可用入口时回退，不能与同 kind 的 FirstCandidates 并用
-	RebalanceInterval    time.Duration     // 托管节点再平衡巡检间隔；0 使用 30s，负值关闭
-	FirstCandidates      map[string]string // 可选的 kind 首次入口；未指定时从集群成员中只读发现
-	CacheCapacity        int               // 系统级位置缓存上限；0 使用 4096
-	RoutingConcurrency   int               // 在途逻辑投递上限；0 使用 16，满额立即拒绝
-	Timeout              time.Duration     // 一次解析、激活和准入的总预算；0 使用 5s
-	HeartbeatInterval    time.Duration     // 托管节点会话续约周期；0 使用 1s
-	FailureTimeout       time.Duration     // 观察同一续约版本的接管等待窗口；0 使用 10s
+	PreferredDataCenters map[string]string              // kind 优先机房；无可用入口时回退，不能与同 kind 的 FirstCandidates 并用
+	PreferredDataCenter  func(kind, name string) string // 按业务身份选择优先机房；空值沿用 kind 配置，须并发安全且不阻塞
+	RebalanceInterval    time.Duration                  // 托管节点再平衡巡检间隔；0 使用 30s，负值关闭
+	FirstCandidates      map[string]string              // 可选的 kind 首次入口；未指定时从集群成员中只读发现
+	CacheCapacity        int                            // 系统级位置缓存上限；0 使用 4096
+	RoutingConcurrency   int                            // 在途逻辑投递上限；0 使用 16，满额立即拒绝
+	Timeout              time.Duration                  // 一次解析、激活和准入的总预算；0 使用 5s
+	HeartbeatInterval    time.Duration                  // 托管节点会话续约周期；0 使用 1s
+	FailureTimeout       time.Duration                  // 观察同一续约版本的接管等待窗口；0 使用 10s
 }
 
 func cloneVirtualRoutingOptions(options *VirtualActorRoutingOptions) *VirtualActorRoutingOptions {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,6 +48,9 @@ type multiRegionReport struct {
 	Audited                    int                `json:"audited"`
 	KVRecords                  int                `json:"kv_records"`
 	Restarts                   int                `json:"restarts"`
+	Failbacks                  int                `json:"failbacks"`
+	CrossRegionReads           int                `json:"cross_region_reads"`
+	ContinuedWrites            int                `json:"continued_writes"`
 	Takeovers                  int                `json:"takeovers"`
 	IsolatedRegion             int                `json:"isolated_region"`
 	IntraregionChecks          int                `json:"intraregion_checks"`
@@ -87,13 +91,16 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 		n.refs[id], _ = NewRef(members[id], "/@coordination")
 	}
 	regions := [3]string{"east", "west", "north"}
-	kinds := [3]string{"worker-east", "worker-west", "worker-north"}
-	preferred := map[string]string{}
-	providers := map[string]vivid.VirtualActorProvider{}
-	for i, kind := range kinds {
-		preferred[kind] = regions[i]
-		providers[kind] = vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(acceptanceLoadActor) })
+	kinds := [3]string{"worker", "worker", "worker"}
+	preferred := func(kind, name string) string {
+		for i, region := range regions {
+			if name == "sentinel-"+region || strings.HasPrefix(name, fmt.Sprintf("region-%d-", i)) {
+				return region
+			}
+		}
+		return ""
 	}
+	providers := map[string]vivid.VirtualActorProvider{"worker": vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(acceptanceLoadActor) })}
 	coordinator := func(id uint64, create bool) {
 		o := coordinationTestConfig{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id], Create: create,
 			HeartbeatInterval: 200 * time.Millisecond, ElectionMin: 1500 * time.Millisecond, ElectionMax: 2500 * time.Millisecond}
@@ -118,7 +125,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 				HeartbeatInterval: 2 * time.Second, FailureTimeout: 12 * time.Second, GossipInterval: time.Second})(s.options)
 			vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterDataCenter(regions[i]),
 				vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{Timeout: routingTimeout,
-					HeartbeatInterval: 2 * time.Second, FailureTimeout: 12 * time.Second, RebalanceInterval: -1, PreferredDataCenters: preferred}))(s.options)
+					HeartbeatInterval: 2 * time.Second, FailureTimeout: 12 * time.Second, RebalanceInterval: 2 * time.Second, PreferredDataCenter: preferred}))(s.options)
 			s.options.RemotingCodec = acceptanceLoadCodec{}
 			s.options.VirtualActorProviders = providers
 			s.virtualCoordinator.clusterError = s.initializeVirtualCluster()
@@ -196,6 +203,17 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 		}
 		t.Fatalf("kind=%s name=%s read budget=%s error=%v", kind, name, budget, last)
 		return acceptanceLoadReply{}
+	}
+	for region, host := range hosts {
+		for home := range hosts {
+			if region == home {
+				continue
+			}
+			name := "sentinel-" + regions[home]
+			reply := readActor(host, "worker", name, 60*time.Second)
+			require.Equal(t, (acceptanceLoadState{}).next(name), reply.State)
+			report.CrossRegionReads++
+		}
 	}
 	var mu sync.Mutex
 	phase := &multiRegionPhase{Name: "all_regions"}
@@ -352,6 +370,16 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 	require.NotEqual(t, sentinels[isolated].OwnerAddress, after.OwnerAddress)
 	require.Greater(t, after.Generation, sentinels[isolated].Generation)
 	report.Takeovers++
+	// 接管后的同一身份继续写入；回迁必须携带这次新状态，不能只恢复故障前的副本。
+	continued := "takeover-" + regions[isolated]
+	value, err := caller.Ask(caller.Cluster().VirtualRef("worker", sentinelName), "write:"+continued, askTimeout).Result()
+	require.NoError(t, err)
+	var continuation acceptanceLoadReply
+	require.NoError(t, json.Unmarshal(value.([]byte), &continuation))
+	require.Empty(t, continuation.Error)
+	expectedSentinel := (acceptanceLoadState{}).next(sentinelName).next(continued)
+	require.Equal(t, expectedSentinel, continuation.State)
+	report.ContinuedWrites++
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_, err = hosts[isolated].Cluster().Store("multiregion").Create(ctx, "minority-forbidden", []byte("forbidden"))
 	cancel()
@@ -365,6 +393,34 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 	setNetwork(-1)
 	beginPhase("region_recovery")
 	finishPhase(0, 1, 2)
+	// 原地域重新开放后通过相同身份亲和策略回迁，不手工撤销归属或重放写入。
+	deadline := time.Now().Add(120 * time.Second)
+	for {
+		current, lookupErr := caller.lookupVirtualActorOwnership("worker", sentinelName, 6*time.Second).Result()
+		if lookupErr == nil && current.OwnerAddress == sentinels[isolated].OwnerAddress && current.Generation > after.Generation {
+			break
+		}
+		require.True(t, time.Now().Before(deadline), "回迁未完成 ownership=%+v error=%v", current, lookupErr)
+		time.Sleep(500 * time.Millisecond)
+	}
+	for _, host := range hosts {
+		reply := readActor(host, "worker", sentinelName, 60*time.Second)
+		require.Equal(t, expectedSentinel, reply.State)
+	}
+	report.Failbacks++
+	// 回迁后从另一个地域入口续写，所有入口须观察到相同的新版本。
+	continued = "failback-" + regions[isolated]
+	value, err = hosts[healthy[1]].Ask(hosts[healthy[1]].Cluster().VirtualRef("worker", sentinelName), "write:"+continued, askTimeout).Result()
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(value.([]byte), &continuation))
+	require.Empty(t, continuation.Error)
+	expectedSentinel = expectedSentinel.next(continued)
+	require.Equal(t, expectedSentinel, continuation.State)
+	report.ContinuedWrites++
+	for _, host := range hosts {
+		reply := readActor(host, "worker", sentinelName, 60*time.Second)
+		require.Equal(t, expectedSentinel, reply.State)
+	}
 	// 停止同一地域的协调副本，业务负载继续；恢复必须使用原 WAL，不重新创建存储。
 	require.NoError(t, n.systems[old].Stop(5*time.Second))
 	beginPhase("coordinator_restart")

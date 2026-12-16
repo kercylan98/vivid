@@ -102,26 +102,29 @@ func (c *virtualOwnershipClient) reclaim(ctx context.Context, witness clustersto
 }
 
 func (c *virtualOwnershipClient) validate(ctx context.Context, ownership clusterstore.VirtualOwnership) error {
-	session, exists, err := c.readSession(ctx, ownership.Owner)
+	guard, err := clusterstore.VirtualOwnershipValidation(ownership)
 	if err != nil {
 		return err
 	}
-	if !exists || session.Fenced {
+	result, err := c.control.call(ctx, clusterstore.RaftControlValidate, guard, "")
+	if err != nil {
+		return err
+	}
+	record := result.Record()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := record.Err; err != nil {
+		return err
+	}
+	if record.Term == 0 || record.Index == 0 || len(record.Value) != 0 || record.Revision > record.Index ||
+		record.Exists && record.Revision != ownership.Generation || !record.Exists && record.Revision != 0 {
+		return clusterstore.ErrInvalidRaftControl
+	}
+	if !record.Exists {
 		return clusterstore.ErrVirtualOwnershipConflict
 	}
-	key, err := clusterstore.VirtualOwnershipKey(ownership.Kind, ownership.Name)
-	if err != nil {
-		return err
-	}
-	result, err := c.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, key)
-	if err != nil {
-		return err
-	}
-	current, exists, err := clusterstore.ReadVirtualOwnership(ownership.Kind, ownership.Name, result.Record())
-	if err == nil && (!exists || current != ownership) {
-		err = clusterstore.ErrVirtualOwnershipConflict
-	}
-	return err
+	return nil
 }
 
 func (c *virtualOwnershipClient) release(ctx context.Context, ownership clusterstore.VirtualOwnership) error {
