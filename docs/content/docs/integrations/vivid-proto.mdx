@@ -1,42 +1,21 @@
 ---
 title: Protocol Buffers Codec
-description: 为 Vivid Remoting 提供 Proto 消息编解码的官方集成
+description: 为 Vivid Remoting 提供 Proto 消息体编解码
 ---
 
-**vivid-proto** 由 [Vivid](https://github.com/kercylan98/vivid) **官方维护**，为 Remoting 提供基于 **Protocol Buffers** 的远程消息编解码器（Codec），用于 [Remoting](/docs/config/remoting) 跨节点通信时的序列化与反序列化。使用本库后，无需自行实现 `vivid.Codec` 或为每种消息调用 `WithActorSystemMessageRegister`，即可用 Proto 消息进行跨节点 Tell/Ask。
+**vivid-proto** 是 [Vivid](/docs/introduction/what-is-vivid) 的可选集成，为 [Remoting](/docs/config/remoting) 提供 Protocol Buffers 消息体编解码。它实现当前 `vivid.Codec` 的 Reader/Writer 接口；Vivid 负责帧和外层路由，Codec 负责序列化业务消息并在解码时恢复具体消息类型。
 
-<Callout type="info" title="与 Vivid 主库的关系">
-vivid-proto 与主库**分库发布**（[github.com/kercylan98/vivid-proto](https://github.com/kercylan98/vivid-proto)），按需引入：仅在使用 Remoting 且希望采用 Proto 作为线缆格式时需要；未启用 Remoting 或使用其他 Codec/WithActorSystemMessageRegister 时无需依赖。
-</Callout>
+仅当应用启用 Remoting 并选择 Proto 作为业务消息格式时才需要该依赖。也可使用 Vivid 自带的消息注册接口或其他 Codec。
 
-<Callout type="warn" title="当前接口适配">
-当前 Vivid 使用 Go 1.27 的 Reader/Writer 接口，外部 Codec 只处理消息体，框架统一处理类型标识。本页的集成示例保留为历史参考；本轮未更新或验证独立发布的 vivid-proto 版本，不能直接视为与当前主库兼容。接入前请按[当前编解码接口](/docs/config/remoting#外部-codec)适配并验证跨节点往返。
-</Callout>
-
-## 特性
-
-- **实现 vivid.Codec**：适配当前接口后可作为 [WithActorSystemCodec](/docs/config/actor-system-config) 传入，与 Vivid Remoting 无缝配合。
-- **多消息类型**：通过「类型全名 + 二进制载荷」的包装格式，支持多种 Proto 消息类型，无需为每种消息单独注册。
-- **依赖精简**：仅依赖 `github.com/kercylan98/vivid` 与 `google.golang.org/protobuf`。
-
-## 安装与要求
-
-- **Go**：1.27+
-- **安装**：
+## 安装
 
 ```bash
 go get github.com/kercylan98/vivid-proto
 ```
 
-## 使用步骤
+## 使用
 
-### 1. 定义并注册 Proto 消息
-
-在业务中编写 `.proto` 并用 `protoc` 生成 Go 代码。生成的代码会在 `init` 中向 `protoregistry.GlobalTypes` 注册类型，反序列化时才能根据类型名解析。若使用自定义生成流程，需保证运行时已注册所有需跨节点传输的 Proto 类型。
-
-### 2. 创建 Codec 并注入 ActorSystem
-
-创建 Codec 实例，并通过 [WithActorSystemRemoting](/docs/config/remoting#启用-remoting) 与 **WithActorSystemCodec** 传入系统：
+使用 `protoc` 为业务 `.proto` 生成 Go 代码。标准生成代码会在初始化时向 `protoregistry.GlobalTypes` 注册消息类型。跨节点发送的业务消息必须实现 `proto.Message`，且接收节点必须注册对应的消息类型。
 
 ```go
 package main
@@ -48,102 +27,43 @@ import (
 )
 
 func main() {
-    c := codec.New()
     system := bootstrap.NewActorSystem(
         vivid.WithActorSystemRemoting("0.0.0.0:8080"),
-        vivid.WithActorSystemCodec(c),
+        vivid.WithActorSystemCodec(codec.New()),
     )
     if err := system.Start(); err != nil {
         panic(err)
     }
     defer system.Stop()
-
-    // 创建 Actor、Tell/Ask 等...
+    // 创建 Actor 并发送 Proto 消息。
 }
 ```
 
-### 3. 跨节点消息须为 proto.Message
+本地 Actor 投递不经过 Remoting Codec，因此仍可使用普通 Go 消息类型。双 ActorSystem 的完整 Tell/Ask 往返示例见 [vivid-proto 仓库](https://github.com/kercylan98/vivid-proto/tree/main/example)。
 
-经 Remoting 发送与接收的消息必须实现 **proto.Message**（即由 `protoc` 生成的 Go 类型）。本地同一进程内仍可使用任意类型；仅当消息经网络发送时才会经过本 Codec 编解码。
+## 类型注册表
 
-## 消息格式约定
+默认的 `codec.New()` 使用 protobuf 全局类型注册表。需要隔离类型集合时，可向 `codec.NewWithRegistry` 传入独立的 `*protoregistry.Types`；生成代码需注册到该注册表。两种方式都要求通信节点注册相同的 Proto 完整类型名。
 
-vivid-proto 在网络上使用**包装格式**：
+## 消息格式与限制
 
-- **message_type**：Proto 消息的完整类型名（如 `protobufs.Echo`），由 `proto.MessageName()` 得到。
-- **message_data**：该消息的二进制序列化结果。
+Codec 向 Vivid Writer 依次写入 Proto 完整类型名和二进制载荷，均由 Vivid Writer 以 uint32 长度前缀编码。本 Codec 不再维护单独的 protobuf wrapper schema。Vivid 负责 Remoting 分帧和外层消息路由；Proto 消息名仍须随消息体传输，以便 Codec 在接收端查找并创建正确类型。
 
-接收端根据 `message_type` 从 `protoregistry.GlobalTypes` 查找类型并反序列化 `message_data`，因此所有参与跨节点传输的 Proto 类型必须在两端均已完成注册（通常由生成代码的 `init` 完成）。
+非 Proto 消息、未注册类型、截断或无效载荷会返回错误；Remoting 读失败会关闭当前会话，见[远程连接读失败处理](/docs/config/remoting#远程连接读失败处理)。Proto 运行时的嵌套消息分配不由 Vivid Reader 的自定义解码预算完全计量，部署时仍应结合可信网络边界和消息尺寸限制评估资源消耗。
 
-## 完整示例
+不同节点应部署可互相理解的消息定义。本库不声明跨应用版本的兼容保证。
 
-以下示例演示两个远程节点：节点 1 上创建 Echo Actor，节点 2 通过 Ask 跨节点发送 `*protobufs.Echo` 并打印回复。
-
-```go
-package main
-
-import (
-    "fmt"
-
-    "github.com/kercylan98/vivid"
-    "github.com/kercylan98/vivid-proto/example/internal/protobufs"
-    "github.com/kercylan98/vivid-proto/pkg/codec"
-    "github.com/kercylan98/vivid/pkg/bootstrap"
-)
-
-func main() {
-    c := codec.New()
-    system1 := newRemoteSystem("127.0.0.1:3580", c)
-    system2 := newRemoteSystem("127.0.0.1:3581", c)
-    defer system1.Stop()
-    defer system2.Stop()
-
-    ref, _ := system1.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
-        if msg, ok := ctx.Message().(*protobufs.Echo); ok {
-            ctx.Reply(msg)
-        }
-    }))
-
-    future := system2.Ask(ref.Clone(), &protobufs.Echo{Message: "hello"})
-    result, _ := future.Result()
-    fmt.Println(result.(*protobufs.Echo).Message) // hello
-}
-
-func newRemoteSystem(bindAddr string, c *codec.Codec) vivid.ActorSystem {
-    system := bootstrap.NewActorSystem(
-        vivid.WithActorSystemRemoting(bindAddr),
-        vivid.WithActorSystemCodec(c),
-    )
-    if err := system.Start(); err != nil {
-        panic(err)
-    }
-    return system
-}
-```
-
-<Callout type="tip" title="为何这里用了 ref.Clone()？">
-
-**多数情况下用不到**：一个进程通常只运行一个 ActorSystem，ref 都来自本系统，直接 `Tell`/`Ask` 即可，无需 Clone。
-
-本示例比较特殊：**同一进程里起了两个 ActorSystem**（system1 与 system2）。ref 是从 system1 拿到的，却在 system2 上发起 Ask。框架会按 ActorRef 做本地解析与缓存；若把这份 ref 原样交给 system2，可能被当成 system2 的本地引用，从而走本地路径，消息发不到 system1。对 ref 做 **Clone()** 会得到地址与路径相同、但实例不同的新 ref，这样不会命中 system2 的本地缓存，能按地址正确走 Remoting 发往 system1。
-
-**小结**：只有当你「在 A 系统上拿到的 ref，要拿到 B 系统上去发消息」（同一进程多 ActorSystem 或跨进程传递 ref）时，才需要在 B 系统上使用 **ref.Clone()** 再发起发送。
-
-</Callout>
-
-更多细节与 proto 定义可参考 [vivid-proto 仓库 example](https://github.com/kercylan98/vivid-proto/tree/main/example)。
-
-## 与 WithActorSystemMessageRegister 的取舍
+## 与按类型注册的取舍
 
 | 方式 | 适用场景 |
-|------|----------|
-| **vivid-proto（统一 Codec）** | 希望统一用 Proto 作为 Remoting 线缆格式，消息种类较多，且可接受「跨节点消息均为 proto.Message」的约束。 |
-| **WithActorSystemMessageRegister** | 需要与既有二进制协议兼容、或仅少量消息类型且希望精细控制每类读写逻辑时使用。 |
+|---|---|
+| `vivid-proto` | 业务消息使用 Proto，希望自动按完整类型名恢复消息类型。 |
+| `WithActorSystemMessageRegister` | 使用自定义 Go 消息结构、精细控制字段布局，或需采用其他线缆格式。 |
 
-二者二选一：若已设置 **WithActorSystemCodec**，则不再使用 WithActorSystemMessageRegister 处理远程消息。详见 [远程通讯 - 编解码](/docs/config/remoting#编解码二选一)。
+两者都是远程业务消息编码方式。配置外部 Codec 时，未注册的消息由它处理；已由框架注册的消息仍按框架注册的编码器处理。详见[远程通讯](/docs/config/remoting#消息编解码)。
 
 ## 相关链接
 
-- [vivid-proto 仓库](https://github.com/kercylan98/vivid-proto)
+- [vivid-proto 源码与示例](https://github.com/kercylan98/vivid-proto/tree/main/example)
 - [远程通讯](/docs/config/remoting)
 - [Actor System 配置](/docs/config/actor-system-config)

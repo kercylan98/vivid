@@ -169,7 +169,7 @@ type Codec interface {
 }
 ```
 
-外部 Codec 负责消息体，框架负责消息分帧与注册类型路由。支持多种业务类型时，Codec 需自行区分并恢复对应的 Go 类型。
+外部 Codec 负责消息体，框架负责消息分帧与注册类型路由。支持多种未注册业务类型时，Codec 需自行携带类型标识并恢复对应的 Go 类型；Proto 集成示例见 [vivid-proto](/docs/integrations/vivid-proto)。
 
 未注册类型且没有外部 Codec 时，编码返回错误；对方无法识别的注册名称也返回错误，不会转交外部 Codec 猜测。codec 不能为 nil。第三方 Codec 需要匹配当前接口与分帧约定，接入前应验证双向消息往返。
 
