@@ -61,7 +61,7 @@ func benchmarkVirtualRouteTCPAdmission(b *testing.B, routed, cold bool) {
 	b.Cleanup(func() { require.NoError(b, business.Stop(5*time.Second)) })
 	var ownership clusterstore.VirtualOwnership
 	if !cold {
-		require.NoError(b, business.Ask(business.VirtualRef("worker", "one"), 1).Wait())
+		require.NoError(b, business.Ask(business.Cluster().VirtualRef("worker", "one"), 1).Wait())
 		var exists bool
 		ownership, exists, err = client.lookup(context.Background(), virtualKey{"worker", "one"})
 		require.NoError(b, err)
@@ -77,7 +77,7 @@ func benchmarkVirtualRouteTCPAdmission(b *testing.B, routed, cold bool) {
 			status, err := router.route(context.Background(), virtualKey{"worker", "one"}, control.Ref(), control.Ref())
 			require.NoError(b, err)
 			require.Equal(b, virtual.DeliveryAccepted, status)
-			require.NoError(b, business.Ask(business.VirtualRef("worker", "one"), 1).Wait())
+			require.NoError(b, business.Ask(business.Cluster().VirtualRef("worker", "one"), 1).Wait())
 			handled.Store(0)
 		}
 	}
@@ -104,7 +104,7 @@ func benchmarkVirtualRouteTCPAdmission(b *testing.B, routed, cold bool) {
 		require.Eventually(b, func() bool { return handled.Load() == int64(b.N) }, 5*time.Second, time.Millisecond)
 	} else {
 		// 同一业务队列的屏障确认已消费，避免将积压留到下一次采样。
-		require.NoError(b, business.Ask(business.VirtualRef("worker", "one"), 1).Wait())
+		require.NoError(b, business.Ask(business.Cluster().VirtualRef("worker", "one"), 1).Wait())
 	}
 	require.EqualValues(b, b.N, handled.Load())
 }

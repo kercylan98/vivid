@@ -37,7 +37,7 @@ func TestSystem_RequestsAfterStop(t *testing.T) {
 	require.NoError(t, err)
 	remote, err := system.CreateRef("127.0.0.1:1", "/peer")
 	require.NoError(t, err)
-	virtual := system.VirtualRef("worker", "one")
+	virtual := system.Cluster().VirtualRef("worker", "one")
 	require.NoError(t, system.Stop(time.Second))
 	var tasks atomic.Int32
 	for _, request := range []struct {

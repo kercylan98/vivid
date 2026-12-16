@@ -20,13 +20,13 @@ func BenchmarkVirtualDrain100(b *testing.B) {
 			b.Fatal(err)
 		}
 		for i := range 100 {
-			if err := s.Ask(s.VirtualRef("worker", strconv.Itoa(i)), 1).Wait(); err != nil {
+			if err := s.Ask(s.Cluster().VirtualRef("worker", strconv.Itoa(i)), 1).Wait(); err != nil {
 				_ = s.Stop(5 * time.Second)
 				b.Fatal(err)
 			}
 		}
 		b.StartTimer()
-		err := s.DrainVirtualActors(5 * time.Second)
+		err := s.drainVirtualActors(5 * time.Second)
 		b.StopTimer()
 		stopErr := s.Stop(5 * time.Second)
 		if err != nil || stopErr != nil {

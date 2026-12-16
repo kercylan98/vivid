@@ -9,6 +9,7 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/pkg/bootstrap"
+	"github.com/kercylan98/vivid/pkg/clusteradmin"
 )
 
 func main() {
@@ -30,12 +31,16 @@ func run() (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, system.Stop(5*time.Second)) }()
-	status, err := system.CoordinationStatus(time.Second).Result()
+	admin, err := clusteradmin.New(system)
+	if err != nil {
+		return err
+	}
+	status, err := admin.Status(time.Second).Result()
 	if err != nil {
 		return err
 	}
 	fmt.Printf("cluster=%s node=%d term=%d leader=%d applied=%d\n", status.ClusterName, status.NodeID, status.Term, status.Leader, status.Applied)
-	configuration, err := system.CoordinationConfiguration(time.Second).Result()
+	configuration, err := admin.Configuration(time.Second).Result()
 	if err != nil {
 		return err
 	}

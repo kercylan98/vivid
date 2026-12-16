@@ -106,7 +106,7 @@ func TestContext_ShutdownRequestsLifetime(t *testing.T) {
 			require.Zero(t, retained, "Actor 结束后两张索引均不能保留请求")
 			var tasks atomic.Int32
 			require.ErrorIs(t, ctx.Ask(target, "late request", 0).Wait(), vivid.ErrorActorDeaded)
-			require.ErrorIs(t, ctx.Ask(system.VirtualRef("worker", "late"), "late request", 0).Wait(), vivid.ErrorActorDeaded)
+			require.ErrorIs(t, ctx.Ask(system.Cluster().VirtualRef("worker", "late"), "late request", 0).Wait(), vivid.ErrorActorDeaded)
 			require.ErrorIs(t, ctx.Entrust(0, vivid.EntrustTaskFN(func() (vivid.Message, error) {
 				tasks.Add(1)
 				return nil, nil
@@ -218,7 +218,7 @@ func TestContext_VirtualShutdownRequestsLifetime(t *testing.T) {
 	pending := make(chan vivid.Future[vivid.Message], 1)
 	owner, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
 		if _, ok := ctx.Message().(*vivid.OnKill); ok {
-			pending <- ctx.Ask(system.VirtualRef("worker", "one"), "pending", 0)
+			pending <- ctx.Ask(system.Cluster().VirtualRef("worker", "one"), "pending", 0)
 		}
 	}))
 	require.NoError(t, err)
@@ -313,7 +313,7 @@ func TestContext_VirtualRequestAcrossRestart(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	ctx := receiveRetryResult(t, launched)
-	ref := system.VirtualRef("worker", "one")
+	ref := system.Cluster().VirtualRef("worker", "one")
 	request := ctx.Ask(ref, "pending", 0)
 	receiveRetryResult(t, entered)
 	ctx.mailbox.Enqueue(mailbox.NewEnvelop(true, owner, owner, &RestartMessage{Reason: "held virtual request"}))
@@ -337,7 +337,7 @@ func TestContext_VirtualRequestDefaultTimeout(t *testing.T) {
 	result := make(chan error, 1)
 	_, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
 		if _, ok := ctx.Message().(*vivid.OnLaunch); ok {
-			result <- ctx.Ask(system.VirtualRef("worker", "one"), "pending").Wait()
+			result <- ctx.Ask(system.Cluster().VirtualRef("worker", "one"), "pending").Wait()
 		}
 	}), vivid.WithActorDefaultAskTimeout(10*time.Millisecond))
 	require.NoError(t, err)

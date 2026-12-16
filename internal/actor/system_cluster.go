@@ -29,7 +29,7 @@ func (s *System) prepareClusterSeeds() {
 	slices.Sort(o.Seeds)
 }
 
-func (s *System) ClusterReady(timeout ...time.Duration) vivid.Future[vivid.ClusterJoinResult] {
+func (s *System) clusterReady(timeout ...time.Duration) vivid.Future[vivid.ClusterJoinResult] {
 	s.statusLock.Lock()
 	defer s.statusLock.Unlock()
 	switch s.status {
@@ -51,7 +51,7 @@ func (s *System) ClusterReady(timeout ...time.Duration) vivid.Future[vivid.Clust
 	return s.clusterReadiness.Wait(s, waitTimeout)
 }
 
-func (s *System) ClusterSnapshot(timeout ...time.Duration) vivid.Future[vivid.ClusterSnapshot] {
+func (s *System) clusterSnapshot(timeout ...time.Duration) vivid.Future[vivid.ClusterSnapshot] {
 	s.statusLock.Lock()
 	defer s.statusLock.Unlock()
 	switch s.status {

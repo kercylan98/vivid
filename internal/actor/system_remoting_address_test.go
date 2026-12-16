@@ -82,7 +82,7 @@ func TestSystem_RemotingAdvertiseCommunication(t *testing.T) {
 			)
 			require.NoError(t, server.Start())
 			defer func() { require.NoError(t, server.Stop(3*time.Second)) }()
-			result, err := server.ClusterReady(time.Second).Result()
+			result, err := server.Cluster().Ready(time.Second).Result()
 			require.NoError(t, err)
 			assert.True(t, result.Bootstrapped)
 			assert.Equal(t, advertised, server.Ref().GetAddress())

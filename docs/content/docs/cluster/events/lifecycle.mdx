@@ -16,7 +16,7 @@ description: 当前集群成员状态、退出与重新加入边界
 
 ## 启动与退出
 
-无种子或显式 Bootstrap 时独立启动；配置种子且未启用 Bootstrap 时，必须收到有效加入响应才会进入 Up，全部失败则停留在 Joining。通过 `ClusterReady()` 区分初始结果，见[启动与加入就绪](/docs/cluster/runtime/readiness)。Up 节点会继续联络配置的种子地址。
+无种子或显式 Bootstrap 时独立启动；配置种子且未启用 Bootstrap 时，必须收到有效加入响应才会进入 Up，全部失败则停留在 Joining。通过 `Cluster().Ready()` 区分初始结果，见[启动与加入就绪](/docs/cluster/runtime/readiness)。Up 节点会继续联络配置的种子地址。
 
 正常停止时，节点依次进入 Leaving、Exiting 和 Removed；退出过程受 `GracefulShutdownTimeout` 限制。已进入 Up 的节点依据当前成员视图的本地稳定观察推进退出；成员或阶段变化后重新观察，旧视图的稳定通知不推进新阶段。这不提供所有远端已确认退出的保证。
 

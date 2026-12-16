@@ -28,7 +28,7 @@ func (c *virtualOwnershipClient) selectOwner(ctx context.Context, key virtualKey
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	request := c.control.system.ClusterSnapshot(0)
+	request := c.control.system.Cluster().Snapshot(0)
 	stop := context.AfterFunc(ctx, func() { request.Close(ctx.Err()) })
 	defer stop()
 	snapshot, err := request.Result()

@@ -10,6 +10,7 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/kercylan98/vivid/pkg/clusteradmin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -98,14 +99,16 @@ func TestVirtualActorBackup_PublicStartRestoresBusiness(t *testing.T) {
 			}
 		})
 		require.Eventually(t, func() bool {
-			status, err := system.CoordinationStatus(time.Second).Result()
+			admin, adminErr := clusteradmin.New(system)
+			require.NoError(t, adminErr)
+			status, err := admin.Status(time.Second).Result()
 			return err == nil && status.Role == vivid.CoordinationLeader && status.RegistrationRevision != 0
 		}, 5*time.Second, 10*time.Millisecond)
 		return system
 	}
 	source := options("business-source", true)
 	system := start(source)
-	value, err := system.Ask(system.VirtualRef("worker", "one"), "saved-value", 5*time.Second).Result()
+	value, err := system.Ask(system.Cluster().VirtualRef("worker", "one"), "saved-value", 5*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, "saved-value", value)
 	require.NoError(t, system.Stop(5*time.Second))
@@ -114,10 +117,10 @@ func TestVirtualActorBackup_PublicStartRestoresBusiness(t *testing.T) {
 	target := options("business-recovered", false)
 	require.NoError(t, RestoreVirtualActorBackup(backup, target))
 	restored := start(target)
-	value, err = restored.Ask(restored.VirtualRef("worker", "one"), "read", 5*time.Second).Result()
+	value, err = restored.Ask(restored.Cluster().VirtualRef("worker", "one"), "read", 5*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, "saved-value", value)
-	value, err = restored.Ask(restored.VirtualRef("worker", "one"), "new-value", 5*time.Second).Result()
+	value, err = restored.Ask(restored.Cluster().VirtualRef("worker", "one"), "new-value", 5*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, "new-value", value)
 }

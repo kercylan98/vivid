@@ -25,13 +25,13 @@ func TestSystem_ClusterJoinMixedFailures(t *testing.T) {
 				wrongAddress = addresses[0]
 			}
 			wrong := pendingClusterSystem(t, wrongAddress, vivid.WithActorSystemClusterName("other-cluster"))
-			_, err := wrong.ClusterReady(time.Second).Result()
+			_, err := wrong.Cluster().Ready(time.Second).Result()
 			require.NoError(t, err)
 			joiner := pendingClusterSystem(t, clusterTestAddress(t),
 				vivid.WithActorSystemClusterSeeds(addresses[1], addresses[0], addresses[0]),
 				vivid.WithActorSystemClusterJoinTimeout(600*time.Millisecond),
 			)
-			_, err = joiner.ClusterReady(3 * time.Second).Result()
+			_, err = joiner.Cluster().Ready(3 * time.Second).Result()
 			require.ErrorIs(t, err, vivid.ErrorClusterJoinFailed)
 			require.ErrorIs(t, err, vivid.ErrorClusterNameMismatch)
 			require.ErrorIs(t, err, vivid.ErrorFutureTimeout)
@@ -40,9 +40,9 @@ func TestSystem_ClusterJoinMixedFailures(t *testing.T) {
 			}
 			assert.Contains(t, err.Error(), "other-cluster")
 			assert.Contains(t, err.Error(), "vivid-test")
-			_, repeated := joiner.ClusterReady(time.Second).Result()
+			_, repeated := joiner.Cluster().Ready(time.Second).Result()
 			assert.Same(t, err, repeated, "初始加入结果保持不变")
-			snapshot, err := joiner.ClusterSnapshot(time.Second).Result()
+			snapshot, err := joiner.Cluster().Snapshot(time.Second).Result()
 			require.NoError(t, err)
 			local, found := snapshot.Member(snapshot.LocalID())
 			require.True(t, found)
@@ -60,7 +60,7 @@ func TestSystem_ClusterNameMismatch(t *testing.T) {
 		vivid.WithActorSystemClusterSeeds(address),
 		vivid.WithActorSystemClusterJoinTimeout(3*time.Second),
 	)
-	_, err := joiner.ClusterReady(2 * time.Second).Result()
+	_, err := joiner.Cluster().Ready(2 * time.Second).Result()
 	require.ErrorIs(t, err, vivid.ErrorClusterJoinFailed)
 	require.ErrorIs(t, err, vivid.ErrorClusterNameMismatch, "错误种子应明确拒绝，不等待网络超时")
 	assert.NotErrorIs(t, err, vivid.ErrorFutureTimeout)
@@ -68,7 +68,7 @@ func TestSystem_ClusterNameMismatch(t *testing.T) {
 	assert.Contains(t, err.Error(), "vivid-test")
 	assert.Contains(t, err.Error(), address)
 	for _, system := range []vivid.ActorSystem{seed, joiner} {
-		snapshot, err := system.ClusterSnapshot(time.Second).Result()
+		snapshot, err := system.Cluster().Snapshot(time.Second).Result()
 		require.NoError(t, err)
 		assert.Equal(t, 1, snapshot.Len(), "拒绝时双方均不能合并成员")
 		local, _ := snapshot.Member(snapshot.LocalID())
@@ -76,7 +76,7 @@ func TestSystem_ClusterNameMismatch(t *testing.T) {
 			assert.Equal(t, vivid.ClusterMemberStatusJoining, local.Status)
 		}
 	}
-	_, err = joiner.ClusterReady(time.Second).Result()
+	_, err = joiner.Cluster().Ready(time.Second).Result()
 	assert.ErrorIs(t, err, vivid.ErrorClusterNameMismatch, "重复查询保留本轮初始失败原因")
 }
 
@@ -84,20 +84,20 @@ func TestSystem_ClusterNameNextSeed(t *testing.T) {
 	addresses := []string{clusterTestAddress(t), clusterTestAddress(t)}
 	slices.Sort(addresses)
 	wrong := pendingClusterSystem(t, addresses[0], vivid.WithActorSystemClusterName("other-cluster"))
-	_, err := wrong.ClusterReady(time.Second).Result()
+	_, err := wrong.Cluster().Ready(time.Second).Result()
 	require.NoError(t, err)
 	seed := startClusterTestSystem(t, addresses[1], 0)
 	joiner := pendingClusterSystem(t, clusterTestAddress(t), vivid.WithActorSystemClusterSeeds(addresses...))
-	result, err := joiner.ClusterReady(2 * time.Second).Result()
+	result, err := joiner.Cluster().Ready(2 * time.Second).Result()
 	require.NoError(t, err, "名称不匹配后仍应尝试下一种子")
 	assert.Equal(t, addresses[1], result.SeedAddress)
 	assert.False(t, result.Bootstrapped)
 	for _, system := range []vivid.ActorSystem{seed, joiner} {
-		snapshot, err := system.ClusterSnapshot(time.Second).Result()
+		snapshot, err := system.Cluster().Snapshot(time.Second).Result()
 		require.NoError(t, err)
 		assert.Equal(t, 2, snapshot.Len())
 	}
-	snapshot, err := wrong.ClusterSnapshot(time.Second).Result()
+	snapshot, err := wrong.Cluster().Snapshot(time.Second).Result()
 	require.NoError(t, err)
 	assert.Equal(t, 1, snapshot.Len(), "错误种子不能从加入或后续周期联络吸收其他组")
 }

@@ -154,6 +154,15 @@ func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool
 	}
 	message, requested := operation.request.message.(RaftRuntimeChangeConfiguration)
 	admission, admitting := operation.request.message.(RaftRuntimeAdmitLearner)
+	if admitting && admission.current && a.available() == nil {
+		prepared := a.learnerPreparationStatus(admission.ID)
+		if prepared.Err != nil {
+			replyConfiguration(&operation.context, operation.request.sender, RaftRuntimeConfigurationResult{Err: prepared.Err}, true)
+			return true
+		}
+		admission.ExpectedVersion = a.node.configurationVersion()
+		admission.reservationRevision = prepared.ReservationRevision
+	}
 	if admitting {
 		message = RaftRuntimeChangeConfiguration{ExpectedVersion: admission.ExpectedVersion, Timeout: admission.Timeout, public: admission.public}
 		requested = true

@@ -74,7 +74,7 @@ func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 	})
 }
 
-func (s *System) CoordinationStatus(timeout ...time.Duration) vivid.Future[vivid.CoordinationStatus] {
+func (s *System) coordinationStatus(timeout ...time.Duration) vivid.Future[vivid.CoordinationStatus] {
 	ref, err := s.coordinationTarget()
 	if err != nil {
 		return future.NewFutureFail[vivid.CoordinationStatus](err)
@@ -103,7 +103,7 @@ func (s *System) coordinationTarget() (vivid.ActorRef, error) {
 	return ref, nil
 }
 
-func (s *System) CoordinationConfiguration(timeout ...time.Duration) vivid.Future[vivid.CoordinationConfiguration] {
+func (s *System) coordinationConfiguration(timeout ...time.Duration) vivid.Future[vivid.CoordinationConfiguration] {
 	ref, err := s.coordinationTarget()
 	if err != nil {
 		return future.NewFutureFail[vivid.CoordinationConfiguration](err)
@@ -111,7 +111,7 @@ func (s *System) CoordinationConfiguration(timeout ...time.Duration) vivid.Futur
 	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationConfiguration](s.Ask(ref, clusterstore.CoordinationConfigurationRequest{}, timeout...))
 }
 
-func (s *System) ChangeCoordinationConfiguration(change vivid.CoordinationConfigurationChange) vivid.Future[vivid.CoordinationConfigurationResult] {
+func (s *System) changeCoordinationConfiguration(change vivid.CoordinationConfigurationChange) vivid.Future[vivid.CoordinationConfigurationResult] {
 	ref, err := s.coordinationTarget()
 	if err == nil {
 		err = change.Validate()
@@ -123,37 +123,26 @@ func (s *System) ChangeCoordinationConfiguration(change vivid.CoordinationConfig
 	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationConfigurationResult](s.Ask(ref, request, 0))
 }
 
-func (s *System) PrepareCoordinationLearner(request vivid.CoordinationLearnerRequest) vivid.Future[vivid.CoordinationLearnerPreparation] {
+func (s *System) prepareCoordinationLearner(request clusterstore.CoordinationLearnerRequest) vivid.Future[clusterstore.CoordinationLearnerPreparation] {
 	ref, err := s.coordinationTarget()
 	if err == nil {
 		err = request.Validate()
 	}
 	if err != nil {
-		return future.NewFutureFail[vivid.CoordinationLearnerPreparation](err)
+		return future.NewFutureFail[clusterstore.CoordinationLearnerPreparation](err)
 	}
-	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationLearnerPreparation](s.Ask(ref, clusterstore.NewCoordinationLearnerRequest(request), 0))
+	return vivid.NewTypedFuture[vivid.Message, clusterstore.CoordinationLearnerPreparation](s.Ask(ref, clusterstore.NewCoordinationLearnerRequest(request), 0))
 }
 
-func (s *System) CoordinationLearner(id uint64, timeout ...time.Duration) vivid.Future[vivid.CoordinationLearnerPreparation] {
+func (s *System) coordinationLearner(id uint64, timeout ...time.Duration) vivid.Future[clusterstore.CoordinationLearnerPreparation] {
 	ref, err := s.coordinationTarget()
 	if err == nil && id == 0 {
 		err = vivid.ErrorIllegalArgument
 	}
 	if err != nil {
-		return future.NewFutureFail[vivid.CoordinationLearnerPreparation](err)
+		return future.NewFutureFail[clusterstore.CoordinationLearnerPreparation](err)
 	}
-	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationLearnerPreparation](s.Ask(ref, clusterstore.NewCoordinationLearnerQuery(id), timeout...))
-}
-
-func (s *System) AdmitCoordinationLearner(admission vivid.CoordinationLearnerAdmission) vivid.Future[vivid.CoordinationConfigurationResult] {
-	ref, err := s.coordinationTarget()
-	if err == nil {
-		err = admission.Validate()
-	}
-	if err != nil {
-		return future.NewFutureFail[vivid.CoordinationConfigurationResult](err)
-	}
-	return vivid.NewTypedFuture[vivid.Message, vivid.CoordinationConfigurationResult](s.Ask(ref, clusterstore.NewCoordinationLearnerAdmission(admission), 0))
+	return vivid.NewTypedFuture[vivid.Message, clusterstore.CoordinationLearnerPreparation](s.Ask(ref, clusterstore.NewCoordinationLearnerQuery(id), timeout...))
 }
 
 // coordinationInitialConfig 为托管与虚拟客户端构造相同启动身份，不从发现视图推导投票权。
@@ -171,7 +160,7 @@ func coordinationInitialConfig(options *vivid.ActorSystemClusterOptions, id uint
 	return config
 }
 
-func (s *System) ReplaceCoordinationMember(request vivid.CoordinationMemberReplacement) vivid.Future[vivid.CoordinationMemberReplacementStatus] {
+func (s *System) replaceCoordinationMember(request vivid.CoordinationMemberReplacement) vivid.Future[vivid.CoordinationMemberReplacementStatus] {
 	ref, err := s.coordinationTarget()
 	if err == nil {
 		err = request.Validate()

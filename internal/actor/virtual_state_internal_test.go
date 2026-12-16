@@ -49,7 +49,7 @@ func TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite(t *testing.T) {
 	require.NoError(t, a.virtualCoordinator.cluster.client.session.ensure(context.Background()))
 	require.NoError(t, b.virtualCoordinator.cluster.client.session.ensure(context.Background()))
 	waitPlacementMembers(t, caller, a.Ref().GetAddress(), b.Ref().GetAddress())
-	ref := caller.VirtualRef("worker", "one")
+	ref := caller.Cluster().VirtualRef("worker", "one")
 	initial, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	physical := initial.(vivid.ActorRef)
@@ -150,7 +150,7 @@ func TestVirtualState_RestartAndPassivation(t *testing.T) {
 		return w
 	})
 	s := newOwnedVirtualSystem(t, client, time.Second, provider, vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-	ref := s.VirtualRef("worker", "one")
+	ref := s.Cluster().VirtualRef("worker", "one")
 	invoke := func(fn func(*snapshotWorker)) error { return s.Ask(ref, fn, 3*time.Second).Wait() }
 	var saveErr error
 	require.NoError(t, invoke(func(w *snapshotWorker) { saveErr = w.save([]byte("one")) }))
@@ -204,7 +204,7 @@ func TestVirtualState_UnknownCommitRetiresInstance(t *testing.T) {
 	// 仅丢失状态提交回执，测试期间不触发续约。
 	client.session.interval, client.session.failureTimeout = time.Minute, 5*time.Minute
 	s := newOwnedVirtualSystem(t, client, 400*time.Millisecond, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) }), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-	ref := s.VirtualRef("worker", "one")
+	ref := s.Cluster().VirtualRef("worker", "one")
 	var unknown, second error
 	require.NoError(t, s.Ask(ref, func(w *snapshotWorker) {
 		drop.Store(true)

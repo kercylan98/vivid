@@ -16,10 +16,10 @@ import (
 
 func waitPlacementMembers(t testing.TB, s *System, addresses ...string) []vivid.ClusterMember {
 	t.Helper()
-	require.NoError(t, s.ClusterReady(3*time.Second).Wait())
+	require.NoError(t, s.Cluster().Ready(3*time.Second).Wait())
 	var members []vivid.ClusterMember
 	require.Eventually(t, func() bool {
-		snapshot, err := s.ClusterSnapshot(time.Second).Result()
+		snapshot, err := s.Cluster().Snapshot(time.Second).Result()
 		if err != nil {
 			return false
 		}
@@ -111,11 +111,11 @@ func TestVirtualPlacement_TCPRebalanceAfterPreferredCenterJoins(t *testing.T) {
 	west := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"), provider)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"))
 	waitPlacementMembers(t, caller, west.Ref().GetAddress())
-	ref := caller.VirtualRef("worker", "one")
+	ref := caller.Cluster().VirtualRef("worker", "one")
 	first, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, west.Ref().GetAddress(), first.(vivid.ActorRef).GetAddress())
-	before, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	before, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	saved := make(chan error, 1)
 	require.NoError(t, west.Ask(first.(vivid.ActorRef), func(w *snapshotWorker) { saved <- w.save([]byte("west")) }, 2*time.Second).Wait())
@@ -123,7 +123,7 @@ func TestVirtualPlacement_TCPRebalanceAfterPreferredCenterJoins(t *testing.T) {
 	east := publicVirtualSystem(t, admissionSystemAddress(t), opts("east"), provider)
 	waitPlacementMembers(t, west, east.Ref().GetAddress())
 	require.Eventually(t, func() bool {
-		after, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+		after, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 		return err == nil && after.OwnerAddress == east.Ref().GetAddress() && after.Generation > before.Generation
 	}, 5*time.Second, 20*time.Millisecond)
 	next, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
@@ -239,27 +239,27 @@ func TestVirtualPlacement_TCPAutomaticActivationAndDrain(t *testing.T) {
 	b := publicVirtualSystem(t, admissionSystemAddress(t), options, provider)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), options)
 	waitPlacementMembers(t, caller, address, a.Ref().GetAddress(), b.Ref().GetAddress(), caller.Ref().GetAddress())
-	identity := caller.VirtualRef("worker", "one")
+	identity := caller.Cluster().VirtualRef("worker", "one")
 	physical, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	require.EqualValues(t, 1, provided.Load())
-	before, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	before, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	previous, next := a, b
 	if physical.(vivid.ActorRef).GetAddress() == b.Ref().GetAddress() {
 		previous, next = b, a
 	}
 	require.Equal(t, previous.Ref().GetAddress(), before.OwnerAddress)
-	require.NoError(t, previous.DrainVirtualActors(3*time.Second))
+	require.NoError(t, previous.drainVirtualActors(3*time.Second))
 	physical, err = caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err, "同一调用方无须修改候选配置，明确拒绝后的新解析可选择未排空节点")
 	require.Equal(t, next.Ref().GetAddress(), physical.(vivid.ActorRef).GetAddress())
-	after, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	after, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.Greater(t, after.Generation, before.Generation)
 	require.EqualValues(t, 2, provided.Load())
-	require.NoError(t, next.DrainVirtualActors(3*time.Second))
-	require.Error(t, caller.Ask(caller.VirtualRef("worker", "missing"), caller.Ref(), time.Second).Wait())
+	require.NoError(t, next.drainVirtualActors(3*time.Second))
+	require.Error(t, caller.Ask(caller.Cluster().VirtualRef("worker", "missing"), caller.Ref(), time.Second).Wait())
 	require.EqualValues(t, 2, provided.Load(), "无托管节点时不能降级本地或忽略排空")
 }
 
@@ -314,7 +314,7 @@ func TestVirtualPlacement_TCPLateDiscoveryAndUnknownActivation(t *testing.T) {
 			})
 			waitPlacementMembers(t, caller, address, a.Ref().GetAddress(), b.Ref().GetAddress())
 			client := caller.virtualCoordinator.cluster.client
-			request := caller.Ask(caller.VirtualRef("worker", "one"), caller.Ref(), 3*time.Second)
+			request := caller.Ask(caller.Cluster().VirtualRef("worker", "one"), caller.Ref(), 3*time.Second)
 			late := receiveRetryResult(t, held)
 			switch scenario {
 			case "close discovery":

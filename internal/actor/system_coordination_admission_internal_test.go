@@ -21,14 +21,14 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	source := coordinationTestSystem(t, o, vivid.WithActorSystemDefaultAskTimeout(time.Nanosecond))
 	require.NoError(t, source.Start())
 	require.Eventually(t, func() bool {
-		status, err := source.CoordinationStatus(time.Second).Result()
+		status, err := source.coordinationStatus(time.Second).Result()
 		return err == nil && status.Role == vivid.CoordinationLeader
 	}, 6*time.Second, 5*time.Millisecond)
-	prepared, err := source.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{ID: 4, Address: targetAddress}).Result()
+	prepared, err := source.prepareCoordinationLearner(clusterstore.CoordinationLearnerRequest{ID: 4, Address: targetAddress}).Result()
 	require.NoError(t, err)
-	request := vivid.CoordinationLearnerAdmission{ID: 4, ReservationRevision: prepared.ReservationRevision, ExpectedVersion: 1, Timeout: 5 * time.Second}
+	request := clusterstore.CoordinationLearnerAdmission{ID: 4, ReservationRevision: prepared.ReservationRevision, ExpectedVersion: 1, Timeout: 5 * time.Second}
 	// 目标尚未启动；同一请求等待复制及本任确认，不要求调用方轮询后重发写入。
-	pending := source.AdmitCoordinationLearner(request)
+	pending := source.admitCoordinationLearner(request)
 	targetOptions := o
 	targetOptions.NodeID, targetOptions.Path, targetOptions.Bootstrap = 4, filepath.Join(t.TempDir(), "target.wal"), prepared.Bootstrap
 	targetOptions.ElectionMin, targetOptions.ElectionMax = 800*time.Millisecond, 1200*time.Millisecond
@@ -39,19 +39,19 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	require.EqualValues(t, 2, result.Version)
 	require.Positive(t, result.Index)
 	require.Eventually(t, func() bool {
-		status, err := target.CoordinationStatus(time.Second).Result()
+		status, err := target.coordinationStatus(time.Second).Result()
 		return err == nil && status.Learner && !status.Bootstrapping && status.ConfigurationVersion == 2
 	}, 5*time.Second, 5*time.Millisecond)
-	state, err := source.CoordinationLearner(4, time.Second).Result()
+	state, err := source.coordinationLearner(4, time.Second).Result()
 	require.NoError(t, err)
-	require.Equal(t, vivid.CoordinationLearnerAdmitted, state.Phase)
+	require.Equal(t, clusterstore.CoordinationLearnerAdmitted, state.Phase)
 	require.Nil(t, state.Bootstrap)
-	_, err = source.AdmitCoordinationLearner(request).Result()
+	_, err = source.admitCoordinationLearner(request).Result()
 	require.ErrorIs(t, err, vivid.ErrorCoordinationConflict)
 	request.ExpectedVersion = 2
-	_, err = source.AdmitCoordinationLearner(request).Result()
+	_, err = source.admitCoordinationLearner(request).Result()
 	require.ErrorIs(t, err, vivid.ErrorCoordinationConflict, "已有身份不能再次接纳")
-	_, err = target.AdmitCoordinationLearner(request).Result()
+	_, err = target.admitCoordinationLearner(request).Result()
 	require.ErrorIs(t, err, vivid.ErrorCoordinationNotLeader)
 	// 接纳后的副本仍使用原始声明和凭据恢复，随后由公开配置变更晋升。
 	require.NoError(t, target.Stop(3*time.Second))
@@ -59,7 +59,7 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	target = coordinationTestSystem(t, targetOptions, vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(true)))
 	require.NoError(t, target.Start())
 	require.Eventually(t, func() bool {
-		_, err = source.ChangeCoordinationConfiguration(vivid.CoordinationConfigurationChange{ExpectedVersion: 2, Voters: []uint64{1, 4}}).Result()
+		_, err = source.changeCoordinationConfiguration(vivid.CoordinationConfigurationChange{ExpectedVersion: 2, Voters: []uint64{1, 4}}).Result()
 		if err != nil {
 			require.ErrorIs(t, err, vivid.ErrorCoordinationLearnerNotReady)
 		}
@@ -89,10 +89,10 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 		return system
 	}
 	caller := startCaller()
-	require.NoError(t, caller.ClusterReady(3*time.Second).Wait())
-	require.NoError(t, caller.Ask(caller.VirtualRef("worker", "before"), 1, 3*time.Second).Wait())
+	require.NoError(t, caller.Cluster().Ready(3*time.Second).Wait())
+	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "before"), 1, 3*time.Second).Wait())
 	require.Eventually(t, func() bool {
-		status, err := target.CoordinationStatus(time.Second).Result()
+		status, err := target.coordinationStatus(time.Second).Result()
 		return err == nil && status.ConfigurationVersion == 3 && !status.Joint
 	}, 5*time.Second, 5*time.Millisecond)
 	// 重启原Leader，由周期竞选选出新节点；不伪造投票或复制确认。
@@ -101,15 +101,15 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	source = coordinationTestSystem(t, o, vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(true)))
 	require.NoError(t, source.Start())
 	waitCoordinationLeader(t, target)
-	require.NoError(t, caller.Ask(caller.VirtualRef("worker", "after-election"), 2, 3*time.Second).Wait(), "旧入口须返回新增Leader的可信联络线索")
-	_, err = target.ChangeCoordinationConfiguration(vivid.CoordinationConfigurationChange{ExpectedVersion: 3, Voters: []uint64{4}}).Result()
+	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "after-election"), 2, 3*time.Second).Wait(), "旧入口须返回新增Leader的可信联络线索")
+	_, err = target.changeCoordinationConfiguration(vivid.CoordinationConfigurationChange{ExpectedVersion: 3, Voters: []uint64{4}}).Result()
 	require.NoError(t, err)
 	require.NoError(t, source.Stop(3*time.Second))
-	require.NoError(t, caller.Ask(caller.VirtualRef("worker", "after-removal"), 3, 3*time.Second).Wait(), "已发现入口在初始节点退出后继续有效")
+	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "after-removal"), 3, 3*time.Second).Wait(), "已发现入口在初始节点退出后继续有效")
 	require.NoError(t, caller.Stop(3*time.Second))
 	caller = startCaller()
-	require.NoError(t, caller.ClusterReady(3*time.Second).Wait())
-	require.NoError(t, caller.Ask(caller.VirtualRef("worker", "cold-client"), 4, 3*time.Second).Wait(), "新客户端须经成员视图寻找原始入口外的登记来源")
+	require.NoError(t, caller.Cluster().Ready(3*time.Second).Wait())
+	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "cold-client"), 4, 3*time.Second).Wait(), "新客户端须经成员视图寻找原始入口外的登记来源")
 	drop.Store(true)
 	lost, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	_, err = caller.virtualCoordinator.cluster.client.control.call(lost, clusterstore.RaftControlExecute, clusterstore.Command{Operation: clusterstore.Put, Key: "lost-after-discovery", Value: []byte("once")}, "")
@@ -123,16 +123,16 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	require.True(t, response.Record().Exists)
 	// 初始节点全部退出，新Leader仍可准备并接纳只知道初始锚点的新副本。
 	newAddress := admissionSystemAddress(t)
-	next, err := target.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{ID: 5, Address: newAddress}).Result()
+	next, err := target.prepareCoordinationLearner(clusterstore.CoordinationLearnerRequest{ID: 5, Address: newAddress}).Result()
 	require.NoError(t, err)
 	nextOptions := targetOptions
 	nextOptions.NodeID, nextOptions.Path, nextOptions.Create, nextOptions.Bootstrap = 5, filepath.Join(t.TempDir(), "next.wal"), true, next.Bootstrap
 	nextNode := coordinationTestSystem(t, nextOptions, vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(true)))
 	require.NoError(t, nextNode.Start())
-	_, err = target.AdmitCoordinationLearner(vivid.CoordinationLearnerAdmission{ID: 5, ReservationRevision: next.ReservationRevision, ExpectedVersion: 4}).Result()
+	_, err = target.admitCoordinationLearner(clusterstore.CoordinationLearnerAdmission{ID: 5, ReservationRevision: next.ReservationRevision, ExpectedVersion: 4}).Result()
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		status, err := nextNode.CoordinationStatus(time.Second).Result()
+		status, err := nextNode.coordinationStatus(time.Second).Result()
 		return err == nil && status.ConfigurationVersion == 5 && status.Learner && !status.Bootstrapping
 	}, 5*time.Second, 5*time.Millisecond)
 }
@@ -174,7 +174,7 @@ func TestSystem_CoordinationAdmissionPartitionRecovery(t *testing.T) {
 	systems = append(systems, source)
 	require.NoError(t, source.Start())
 	waitCoordinationLeader(t, source)
-	prepared, err := source.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{ID: 4, Address: addresses[4]}).Result()
+	prepared, err := source.prepareCoordinationLearner(clusterstore.CoordinationLearnerRequest{ID: 4, Address: addresses[4]}).Result()
 	require.NoError(t, err)
 	n.partition(4)
 	o.NodeID, o.Path, o.Bootstrap = 4, filepath.Join(t.TempDir(), "target.wal"), prepared.Bootstrap
@@ -182,25 +182,25 @@ func TestSystem_CoordinationAdmissionPartitionRecovery(t *testing.T) {
 		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(true)))
 	systems = append(systems, target)
 	require.NoError(t, target.Start())
-	r := vivid.CoordinationLearnerAdmission{ID: 4, ReservationRevision: prepared.ReservationRevision, ExpectedVersion: 1, Timeout: 100 * time.Millisecond}
-	_, err = source.AdmitCoordinationLearner(r).Result()
+	r := clusterstore.CoordinationLearnerAdmission{ID: 4, ReservationRevision: prepared.ReservationRevision, ExpectedVersion: 1, Timeout: 100 * time.Millisecond}
+	_, err = source.admitCoordinationLearner(r).Result()
 	require.ErrorIs(t, err, vivid.ErrorCoordinationTimeout)
 	require.NotErrorIs(t, err, vivid.ErrorCoordinationOutcomeUnknown)
 	require.Eventually(t, func() bool { n.mu.Lock(); defer n.mu.Unlock(); return n.rejected > 0 }, time.Second, 5*time.Millisecond)
-	state, err := source.CoordinationLearner(4, time.Second).Result()
+	state, err := source.coordinationLearner(4, time.Second).Result()
 	require.NoError(t, err)
-	require.Equal(t, vivid.CoordinationLearnerReserved, state.Phase)
-	configuration, err := source.CoordinationConfiguration(time.Second).Result()
+	require.Equal(t, clusterstore.CoordinationLearnerReserved, state.Phase)
+	configuration, err := source.coordinationConfiguration(time.Second).Result()
 	require.NoError(t, err)
 	require.EqualValues(t, 1, configuration.Stable.Version)
 	require.Empty(t, configuration.Stable.Learners)
 	n.partition()
 	r.Timeout = 5 * time.Second
-	result, err := source.AdmitCoordinationLearner(r).Result()
+	result, err := source.admitCoordinationLearner(r).Result()
 	require.NoError(t, err)
 	require.EqualValues(t, 2, result.Version)
 	require.Eventually(t, func() bool {
-		status, err := target.CoordinationStatus(time.Second).Result()
+		status, err := target.coordinationStatus(time.Second).Result()
 		return err == nil && status.Learner && !status.Bootstrapping
 	}, 3*time.Second, 5*time.Millisecond)
 }
@@ -208,31 +208,31 @@ func TestSystem_CoordinationAdmissionPartitionRecovery(t *testing.T) {
 func TestSystem_CoordinationAdmissionLifecycle(t *testing.T) {
 	o := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), admissionSystemAddress(t))
 	s := coordinationTestSystem(t, o)
-	r := vivid.CoordinationLearnerAdmission{ID: 2, ReservationRevision: 3, ExpectedVersion: 1}
-	_, err := s.AdmitCoordinationLearner(r).Result()
+	r := clusterstore.CoordinationLearnerAdmission{ID: 2, ReservationRevision: 3, ExpectedVersion: 1}
+	_, err := s.admitCoordinationLearner(r).Result()
 	require.ErrorIs(t, err, vivid.ErrorActorSystemNotStarted)
 	require.NoError(t, s.Start())
 	waitCoordinationLeader(t, s)
-	_, err = s.AdmitCoordinationLearner(vivid.CoordinationLearnerAdmission{}).Result()
+	_, err = s.admitCoordinationLearner(clusterstore.CoordinationLearnerAdmission{}).Result()
 	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
-	_, err = s.AdmitCoordinationLearner(r).Result()
+	_, err = s.admitCoordinationLearner(r).Result()
 	require.ErrorIs(t, err, vivid.ErrorCoordinationMemberNotRegistered)
-	prepared, err := s.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{ID: 2, Address: admissionSystemAddress(t)}).Result()
+	prepared, err := s.prepareCoordinationLearner(clusterstore.CoordinationLearnerRequest{ID: 2, Address: admissionSystemAddress(t)}).Result()
 	require.NoError(t, err)
 	r.ReservationRevision = prepared.ReservationRevision
-	pending := s.AdmitCoordinationLearner(r)
+	pending := s.admitCoordinationLearner(r)
 	// 同一发送入口后续配置请求确认前面的等待已经占住管理名额。
-	_, err = s.ChangeCoordinationConfiguration(vivid.CoordinationConfigurationChange{ExpectedVersion: 1, Voters: []uint64{1}}).Result()
+	_, err = s.changeCoordinationConfiguration(vivid.CoordinationConfigurationChange{ExpectedVersion: 1, Voters: []uint64{1}}).Result()
 	require.ErrorIs(t, err, vivid.ErrorCoordinationChangeInProgress)
 	require.NoError(t, s.Stop(3*time.Second))
 	_, err = pending.Result()
 	require.ErrorIs(t, err, vivid.ErrorCoordinationUnavailable)
 	require.NotErrorIs(t, err, vivid.ErrorCoordinationOutcomeUnknown)
-	_, err = s.AdmitCoordinationLearner(r).Result()
+	_, err = s.admitCoordinationLearner(r).Result()
 	require.ErrorIs(t, err, vivid.ErrorActorSystemStopped)
 	plain := NewSystem()
 	require.NoError(t, plain.Start())
 	defer plain.Stop(time.Second)
-	_, err = plain.AdmitCoordinationLearner(r).Result()
+	_, err = plain.admitCoordinationLearner(r).Result()
 	require.ErrorIs(t, err, vivid.ErrorCoordinationNotEnabled)
 }

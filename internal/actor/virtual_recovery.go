@@ -11,7 +11,7 @@ import (
 	"github.com/kercylan98/vivid/internal/utils"
 )
 
-func (s *System) LookupVirtualActorOwnership(kind, name string, timeout ...time.Duration) vivid.Future[vivid.VirtualActorOwnership] {
+func (s *System) lookupVirtualActorOwnership(kind, name string, timeout ...time.Duration) vivid.Future[vivid.VirtualActorOwnership] {
 	return virtualOwnershipOperation(s, timeout, func(ctx context.Context, c *virtualOwnershipClient) (vivid.VirtualActorOwnership, error) {
 		value, exists, err := c.lookup(ctx, virtualKey{kind, name})
 		if err != nil {
@@ -29,7 +29,7 @@ func (s *System) LookupVirtualActorOwnership(kind, name string, timeout ...time.
 	})
 }
 
-func (s *System) RevokeVirtualActorOwnership(expected vivid.VirtualActorOwnership, timeout ...time.Duration) vivid.Future[bool] {
+func (s *System) revokeVirtualActorOwnership(expected vivid.VirtualActorOwnership, timeout ...time.Duration) vivid.Future[bool] {
 	value := clusterstore.VirtualOwnership{Kind: expected.Kind, Name: expected.Name, Generation: expected.Generation,
 		Owner: clusterstore.VirtualOwner{Address: expected.OwnerAddress, InstanceID: expected.OwnerInstanceID}}
 	return virtualOwnershipOperation(s, timeout, func(ctx context.Context, c *virtualOwnershipClient) (bool, error) {

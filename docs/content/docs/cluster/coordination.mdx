@@ -38,25 +38,13 @@ NodeID 跨重启保持稳定，不是启动实例 ID。本成员地址须与 Rem
 
 ## 持久化与超时
 
-协调节点根据日志条数、负载大小和 WAL 占用自动压缩已应用的日志前缀。恢复时先加载快照，再回放后续已提交记录。保留整个节点目录，单独复制 WAL 可能缺少对应快照。
+协调节点自动压缩已应用日志，恢复时加载快照并回放后续已提交记录。保留整个节点目录，单独复制 WAL 可能缺少对应快照；跨版本部署见[版本与恢复契约](/docs/cluster/releases)。
 
-协调更新须先完成本地持久化，再按共识规则推进。提案、竞选、当选、授票、普通日志复制、Leader 提交位置与普通响应中的更高任期刷盘期间，本地诊断可读取此前已提交、已应用的状态；观察到有效的更高任期消息后，节点会先撤销旧角色，并停止发送旧任期的投票请求、授票、复制应答与 Leader 广播。已取得多数派确认的提交仍会在刷盘后应用。`CoordinationStatus` 的任期与提交位置只反映已完成的持久化，不能据此确认在途操作。心跳、授票、复制确认与一致性读取仍可能等待存储，部署时须同时评估存储尾延迟与网络延迟。
+协调更新须完成持久化并取得所需多数派后才能推进，业务回执还须等待状态机应用。成员变更可在换届或原 WAL 重启后继续；超时不撤销已经持久化的操作。
 
-恢复会保留尚未完成的成员变更，由取得所需多数派的 Leader 继续推进。请求超时或原节点退出不撤销已经持久化的变更。
+请求受条数、负载和排队预算约束，满额时拒绝新请求；这些额度不代表框架邮箱或系统总内存上限。存储阻塞不能被等待超时打断。发生结果未知时，应查询实际状态，不能盲目重发写入或有副作用的业务消息。
 
-单投票成员的竞选将自投票与空操作提交合并持久化，新日志追加也与提交位置合并；多投票成员仍须取得多数派确认。业务成功回执还须等待状态机实际应用，单成员配置不提供节点故障容错。
-
-落后副本所需的快照通过有界分块传输，完整校验并持久化成功后才确认安装。收发缓冲和在途编码帧分别受额度约束；这些额度不代表系统总内存上限，安装确认也不代表业务状态已经恢复。
-
-本机测量范围、图表与复现命令见[基准测试](/docs/benchmarks#协调存储)。
-
-运行期请求有独立的条数与负载额度，满额时拒绝新请求；该额度不限制框架邮箱或系统总内存。读取和写入的等待预算包含接纳后的内部排队，尚未开始的过期请求不会继续执行；外层 Ask 的超时不会撤销已经接纳的操作。
-
-等待超时不能打断正在执行的文件 I/O，也不表示认领、释放等写入未生效。`ErrorVirtualOutcomeUnknown` 或普通 Ask 超时后，应先查询实际归属，不能盲目重发写入或有副作用的业务消息；详见[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)。
-
-启用[指标](/docs/config/metrics#协调存储)后，可直接读取系统 Metrics 快照排查持久化等待，无须等待 `CoordinationStatus` 应答。指标描述存储调用，不证明多数派已提交或节点健康。
-
-存储 I/O 失败后，节点停止参与协调。排除故障并完成关闭后，须使用原 WAL 恢复（`Create: false`）；不能将错误或超时当作写入未生效的证明。
+启用[指标](/docs/config/metrics#协调存储)后可观察持久化等待；本机测量、图表与复现命令见[基准测试](/docs/benchmarks#协调存储)。存储 I/O 失败后节点停止参与协调，排除故障并完成关闭后，使用原 WAL 恢复，不能将错误或超时视为写入未生效的证明。
 
 ## 业务备份与灾难恢复
 
@@ -98,26 +86,34 @@ system := bootstrap.NewActorSystem(
 
 备份和恢复都校验格式、校验和、条数与容量。备份不覆盖已有文件；恢复先刷盘完整快照和候选 WAL，最后无覆盖发布最终 WAL 名称作为恢复入口。发布前中断可能留下未引用文件，发布后即能恢复完整初始状态；返回 I/O 错误时最终入口可能已经发布，应保留目录并检查，不能据此清空重建。校验和用于发现损坏，不提供认证；备份应通过可信通道保存和传递。这些边界不代替文件系统和存储设备的持久化承诺。
 
-## 启动、查询与停止
+## 运维工具
 
-`Start()` 确认本地监听和 WAL 初始化成功，失败会回滚组件；它不等待成员加入、选主或多数派。Leader 自动提交初始地址登记，`CoordinationStatus.RegistrationRevision` 非零表示本地已提交、应用并构造联络引用，0 表示尚未完成；构造引用不拨号，也不表示目标可达或已获准加入。该版本不授予投票、健康或业务授权。`ClusterReady()` 等待初始成员加入结果，不代表协调组已经可读写。
+业务使用 `system.Cluster()` 查询成员、等待加入和创建虚拟引用。协调副本的诊断、扩缩容与人工恢复由独立的 `pkg/clusteradmin` 工具提供，按需引入：
 
 ```go
-status, err := system.CoordinationStatus(time.Second).Result()
+import "github.com/kercylan98/vivid/pkg/clusteradmin"
+
+admin, err := clusteradmin.New(system)
 if err != nil {
     return err
 }
-fmt.Println(status.ClusterName, status.NodeID, status.Role, status.Leader, status.ConfigurationVersion)
+status, err := admin.Status(time.Second).Result()
+if err != nil {
+    return err
+}
+fmt.Println(status.NodeID, status.Role, status.Leader)
 ```
 
-角色为 `CoordinationFollower`、`CoordinationCandidate` 或 `CoordinationLeader`，Leader 为 0 表示未知。`Bootstrapping` 表示仅接收数据、尚未正式接纳的副本；`Learner` 表示已接纳的不投票成员，`Removed` 表示已移除，`Joint` 表示变更仍在联合阶段。`ConfigurationVersion` 是本地稳定配置版本，初始为 1。这些都是本地观察，不能作为实时健康、业务就绪或多数派授权。未托管时返回 `ErrorCoordinationNotEnabled`，初始化或运行失败返回 `ErrorCoordinationUnavailable`；错误可通过 `errors.Is` 检查，等待规则沿用 Ask。
+工具绑定本地 Vivid 系统，不负责远程部署进程或提供运维认证。变更操作在本地托管 Leader 上执行，不自动转发或重试。`Status`、`Configuration` 和 `Node` 是本地观察，不提供线性一致读、持续健康或多数派授权；等待规则与 Ask 相同。
 
-## 准备新接收副本
+`Start()` 只确认本地监听和 WAL 初始化，`Cluster().Ready()` 等待初始成员加入，都不表示协调组已能读写。`Status` 可查看 Leader、配置版本、Learner、Bootstrapping 和 Removed 状态；`Configuration` 返回当前稳定配置、未完成目标及替换进度。
 
-在托管 Leader 的系统上登记目标编号和广告地址，并取得固定引导凭据：
+## 增加节点
+
+先在现有 Leader 上准备新编号和广告地址，取得首次启动凭据：
 
 ```go
-prepared, err := system.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{
+prepared, err := admin.PrepareNode(clusteradmin.NodeRequest{
     ID: 4, Address: "127.0.0.1:9104", Timeout: 5 * time.Second,
 }).Result()
 if err != nil {
@@ -125,7 +121,7 @@ if err != nil {
 }
 ```
 
-成功的 `Reserved` 阶段提供 `prepared.Bootstrap`。通过可信管理通道传给目标，在相同集群名称、原始成员表和原始角色声明下配置：
+仅 `clusteradmin.NodeReserved` 阶段提供 `prepared.Bootstrap`。通过可信通道传给目标，使用相同集群名称、原始成员表和初始角色声明配置新节点：
 
 ```go
 vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{
@@ -134,53 +130,34 @@ vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{
 })
 ```
 
-目标启用 Remoting，广告地址与凭据一致；不要把新编号加入初始成员表。保存这份凭据，恢复原 WAL 时仍传入它并设置 `Create: false`。凭据不提供认证，不能用于丢失 WAL 后重建或复用编号。目标启动后处于 `Bootstrapping`，只接收日志或快照，不投票；须先正式接纳，再按需晋升。
+目标的广告地址须与凭据一致，不要把新编号补进初始成员表。保存凭据，恢复原 WAL 时仍传入并设置 `Create: false`；不能用凭据重建丢失的 WAL 或复用退休编号。
 
-`PrepareCoordinationLearner` 不自动转发或重试；`Timeout` 默认 5 秒，包含排队，不套用默认 Ask 超时。结果未知后先用 `CoordinationLearner(id, timeout...)` 查询本地已应用阶段：`Unregistered`、`Registered`、`Reserved`、`Admitted` 或 `Removed`；查询不写入，等待规则沿用 Ask。尚未完成时可用相同编号和地址继续，已有预留不会替换或重复追加。查询不是线性一致读，不证明历史请求结果、目标健康或日志追平；正式接纳或移除后不再返回首次启动凭据。已登记编号换地址会返回 `ErrorCoordinationConflict`。
-
-`ErrorCoordinationOutcomeUnknown` 表示操作可能已生效，用 `errors.As` 读取 `*vivid.CoordinationLearnerError` 可取得最后尝试的日志位置。关闭 Future 只结束当前等待，不撤销已投递请求；未取得位置也不能证明请求未开始。
-
-## 接纳新 Learner
-
-在托管 Leader 的系统上提交接纳请求，预留版本取自准备结果，配置版本取自 `CoordinationConfiguration().Stable.Version`：
+目标启动后，在 Leader 上接纳：
 
 ```go
-configuration, err := system.CoordinationConfiguration(time.Second).Result()
-if err != nil {
-    return err
-}
-result, err := system.AdmitCoordinationLearner(vivid.CoordinationLearnerAdmission{
-    ID:                  prepared.ID,
-    ReservationRevision: prepared.ReservationRevision,
-    ExpectedVersion:     configuration.Stable.Version,
-    Timeout:             5 * time.Second,
-}).Result()
+result, err := admin.AddNode(prepared.ID, 5 * time.Second).Result()
 if err != nil {
     return err
 }
 fmt.Println(result.Version)
 ```
 
-框架在一个预算内等待目标复制并确认预留，再提交接纳；无需轮询后重发请求。成功表示本地已稳定并应用，目标成为 Learner，不改变 voter 集合；目标副本可能仍在追赶。需要投票时另用成员变更接口晋升。
+框架在同一预算内核对当前准备状态和配置、等待目标确认并完成接纳，无需手动传递协议版本。成功后目标成为不投票的 Learner；需要投票时再变更成员角色。准备和接纳的超时默认 5 秒，包含排队；关闭 Future 只结束等待，不撤销操作。
 
-`Timeout` 默认 5 秒，包含排队、确认和提交，不套用默认 Ask 超时。等待确认期间占用一个配置管理名额，其他配置变更会返回 `ErrorCoordinationChangeInProgress`。目标不可达时可返回 `ErrorCoordinationTimeout`；接纳日志尚未提出则不带结果未知，已经提出后超时、失权或存储失败可能返回 `ErrorCoordinationOutcomeUnknown`，用 `*vivid.CoordinationChangeError` 取得提案位置。
+错误或结果未知后，先用 `admin.Node(id)` 和 `admin.Configuration()` 查询实际状态，再决定后续操作，不能盲目重发。准备查询可能为 `NodeUnregistered`、`NodeRegistered`、`NodeReserved`、`NodeAdmitted` 或 `NodeRemoved`；本地查询不证明原请求是否已经提交。
 
-发生错误先查询 `CoordinationLearner` 和实际配置。只有仍未接纳、已核对预留和当前版本后，才重新发起；接口不自动转发或重试。已接纳或退休的目标不能重复接纳，预留或配置版本不匹配返回 `ErrorCoordinationConflict`。关闭 Future 不撤销请求；换届或重启后重新取得本任确认，不沿用旧等待者。
+虚拟 Actor 的协调客户端会按需发现新增成员。初始入口全部退出时，新的发送节点仍须通过 Seeds 加入存活节点并取得联络线索；原始成员表与角色声明保持不变。
 
-虚拟 Actor 的协调客户端会按需从已应用登记表发现新增编号，继续联络后来晋升的 Leader。初始入口全部不可达时，本地成员视图须已包含至少一个可用的协调节点地址；新客户端可通过 `Seeds` 加入仍存活的节点。登记只提供联系线索，不代表投票权或多数派授权；原始成员表与角色声明保持不变。
+## 变更与替换成员
 
-## 查询与变更成员
-
-`CoordinationConfiguration` 返回本地稳定配置 `Stable`、尚未稳定的目标 `Pending` 和应用位置；切片为独立副本，等待规则沿用 Ask。成功变更只说明执行节点已稳定并应用，其他副本可能仍在追赶。
-
-在本地托管 Leader 的系统上提交完整目标：
+通过 `Configuration` 取得当前版本，再提交完整目标角色配置：
 
 ```go
-configuration, err := system.CoordinationConfiguration(time.Second).Result()
+configuration, err := admin.Configuration(time.Second).Result()
 if err != nil {
     return err
 }
-result, err := system.ChangeCoordinationConfiguration(vivid.CoordinationConfigurationChange{
+result, err := admin.ChangeMembers(vivid.CoordinationConfigurationChange{
     ExpectedVersion: configuration.Stable.Version,
     Voters:          []uint64{1, 3},
     Learners:        []uint64{2},
@@ -192,39 +169,55 @@ if err != nil {
 fmt.Println(result.Version)
 ```
 
-目标只能包含当前成员，省略的成员将移除，退役编号不能回加。新 voter 必须是本任 Leader 已确认追平的 Learner。变更先取得新旧两组多数派，再由新组完成最终交接，驱动自动推进两阶段。最终记录已复制到新组多数派后，即使旧 Leader 退出或最终提交通知丢失，新组也能重新选主并继续提交；仍须满足相应阶段所需的多数派。
+目标只能包含已接纳的成员，省略的成员会被移除，退休编号不能重新加入。晋升 Learner 前须由当前 Leader 确认追平；变更受新旧两组多数派约束，成功表示执行节点已稳定并应用，其他副本可能仍在追赶。
 
-失盘或迁址时，先用新编号和新地址接纳 Learner。用当前配置的 `cfg.ReplaceMember(oldID, learnerID)` 生成变更，检查错误后调用 `system.ChangeCoordinationConfiguration(change)` 提交。
-
-需要在接纳后自动等待追平并替换时，可在完成目标预留后声明持久化意图：
+失盘或迁址时，为替代节点准备新编号和地址，再声明持久化替换意图：
 
 ```go
-intent, err := system.ReplaceCoordinationMember(vivid.CoordinationMemberReplacement{
+intent, err := admin.ReplaceMember(vivid.CoordinationMemberReplacement{
     OldID: 1, LearnerID: prepared.ID,
 }).Result()
 if err != nil {
     return err
 }
-fmt.Println(intent.Revision, intent.Phase)
 ```
 
-随后按前述流程启动并接纳目标。声明成功只表示意图已提交，框架在本任 Leader 确认目标追平后自动变更；换届和原 WAL 重启会继续推进。通过 `CoordinationConfiguration().Replacement` 查询等待接纳、等待追平、变更中、完成、过期或已取消阶段。其他成员变更使基准配置不再匹配时，意图会过期，不自动替换不同配置。
+启动目标并通过 `AddNode` 接纳后，框架等待追平并自动替换；换届和原 WAL 重启会继续推进。声明成功仅表示意图已提交，通过 `admin.Configuration().Result()` 返回的 `Replacement` 查询进度。其他配置变更使依据失效时，意图会过期。
 
-首次声明 `ExpectedRevision` 为 0，修正或取消使用查询到的 `Replacement.Revision`。取消传入 `Cancel: true`，省略两个编号；已经进入联合阶段不能取消。`Timeout` 默认 5 秒，只等待意图提交；错误或结果未知后先查询意图和实际配置。旧编号完成退役后不能借重启或启动声明恢复投票权。
+首次声明 `ExpectedRevision` 为 0；修正或取消使用查询到的 `Replacement.Revision`。取消传 `Cancel: true`，省略两个编号，已进入联合阶段则不能取消。变更超时默认 5 秒，负值无效；`ErrorCoordinationOutcomeUnknown` 后先查询实际配置与意图，不能自动重试。
 
-`Timeout` 默认 5 秒，负值无效，包含内部排队，不套用系统默认 Ask 超时。排队中尚未开始就超时会明确拒绝；开始后超时、失权或存储失败可能返回 `ErrorCoordinationOutcomeUnknown`。用 `errors.As` 读取 `*vivid.CoordinationChangeError` 可取得提案位置，随后查询实际配置核对目标，不能盲目重发。关闭 Future 或停止等待不撤销已投递请求，未取得提案位置也不能证明请求未开始。
+## 虚拟 Actor 维护
 
-明确拒绝分别返回 `ErrorCoordinationNotLeader`、`ErrorCoordinationConflict`、`ErrorCoordinationChangeInProgress`、`ErrorCoordinationLearnerNotReady`、`ErrorCoordinationMemberNotRegistered` 或 `ErrorCoordinationOverloaded`；超时原因可用 `ErrorCoordinationTimeout` 判断。Leader 状态查询与请求之间仍可能换届，应以实际调用结果为准。
+正常故障接管由框架自动推进。节点下线前可调用 `admin.DrainVirtualActors(timeout...)` 永久关闭本节点的新激活与业务准入，并等待已有实例收尾和归属释放；它不停止系统、复制业务状态或等待 Stash、异步任务及外部事务。省略超时使用系统 StopTimeout，非正值一直等待；超时后后台继续排空。应在 Actor 消息处理、创建和收尾回调之外调用，避免等待自身完成。
 
-`Stop()` 先停止业务，再依次停止成员发现、协调节点、Remoting 和指标组件；业务收尾仍可查询协调状态。协调节点拒绝尚未开始的排队请求，并等待在途操作结束后释放 WAL。等待超时后后台继续关闭，不提前释放存储和通信链路；阻塞业务需自行结束。
+人工处理归属时，必须先停止或可靠隔离旧所有者及其外部写入能力，再查询并按完整归属撤销：
 
-`examples/coordination` 演示单节点创建和恢复：
+```go
+ownership, err := admin.LookupOwnership("counter", "one").Result()
+if err != nil {
+    return err
+}
+if ownership.Exists {
+    // 调用前须已可靠隔离旧所有者；此操作本身不会停止它。
+    if _, err := admin.RevokeOwnership(ownership).Result(); err != nil {
+        return err
+    }
+}
+```
+
+两项归属操作要求启用集群虚拟路由，不要求本地托管协调存储或注册 Provider。查询使用多数派一致性读取，不激活业务；撤销保留完整快照和代次校验，归属已变化时返回 `ErrorVirtualOwnershipConflict`。网络超时、Gossip 不可达或同地址新进程都不能证明旧所有者已隔离。
+
+归属操作与逻辑投递共用路由并发额度，默认使用路由 Timeout；可选正超时覆盖本次预算，非正值使用默认预算。`ErrorVirtualOutcomeUnknown` 后只读核对实际归属，不能自动重试撤销或业务消息。
+
+## 停止与恢复
+
+`system.Stop()` 先停止业务，再依次停止成员发现、协调节点、Remoting 和指标组件，业务收尾期间仍可查询协调状态。等待超时后后台继续关闭，不提前释放 WAL 或通信链路。
+
+`examples/coordination` 演示单节点创建、恢复与查询：
 
 ```sh
 go run ./examples/coordination -create -path node.wal
 go run ./examples/coordination -path node.wal
 ```
 
-示例查询后退出，不等待选主。单成员没有节点故障容错；三投票成员至少需要两个成员确认才能推进共识。跨机房部署需按多数派可存活的位置规划。
-
-当前没有通用数据库读写 API。启用协调节点本身不改变本地虚拟 Actor 行为；跨节点投递需启用[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)。组与编号不提供认证，连接认证使用 [TLS/mTLS](/docs/cluster/auth/join-auth)。
+单成员没有节点故障容错；三投票成员至少需要两个确认才能推进。节点名称和编号不提供认证，连接认证使用 [TLS/mTLS](/docs/cluster/auth/join-auth)。

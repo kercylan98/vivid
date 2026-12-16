@@ -363,7 +363,7 @@ func TestSystem_RemotingTLSClusterRecovery(t *testing.T) {
 				vivid.WithActorSystemClusterGracefulShutdownTimeout(500*time.Millisecond),
 			),
 		)
-		_, err := system.ClusterReady(3 * time.Second).Result()
+		_, err := system.Cluster().Ready(3 * time.Second).Result()
 		require.NoError(t, err)
 		systems = append(systems, system)
 	}
@@ -400,7 +400,7 @@ func TestSystem_RemotingTLSClusterRecovery(t *testing.T) {
 		return err == nil && message.Equals(result.(vivid.ActorRef))
 	}, 5*time.Second, 50*time.Millisecond, "恢复后必须有新的跨节点业务应答，旧成员视图不能证明链路已恢复")
 	for _, system := range systems {
-		snapshot, err := system.ClusterSnapshot(time.Second).Result()
+		snapshot, err := system.Cluster().Snapshot(time.Second).Result()
 		require.NoError(t, err)
 		require.Equal(t, 2, snapshot.Len())
 		for _, member := range snapshot.Members() {

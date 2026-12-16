@@ -18,7 +18,7 @@ func TestRaftControlDiscovery_ContactSnapshots(t *testing.T) {
 	source := coordinationTestSystem(t, o)
 	require.NoError(t, source.Start())
 	waitCoordinationLeader(t, source)
-	prepare, err := source.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{ID: 4, Address: admissionSystemAddress(t)}).Result()
+	prepare, err := source.prepareCoordinationLearner(clusterstore.CoordinationLearnerRequest{ID: 4, Address: admissionSystemAddress(t)}).Result()
 	require.NoError(t, err)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t))
 	config := coordinationInitialConfig(source.options.ClusterOptions, 1)

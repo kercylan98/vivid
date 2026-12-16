@@ -38,20 +38,20 @@ func startClusterTestSystem(t testing.TB, address string, delay time.Duration, s
 	)
 	require.NoError(t, system.Start())
 	t.Cleanup(func() { require.NoError(t, system.Stop(3*time.Second)) })
-	_, err := system.ClusterReady(2 * time.Second).Result()
+	_, err := system.Cluster().Ready(2 * time.Second).Result()
 	require.NoError(t, err)
 	return system
 }
 
 func TestSystem_ClusterSnapshotErrors(t *testing.T) {
 	system := actor.NewSystem()
-	_, err := system.ClusterSnapshot().Result()
+	_, err := system.Cluster().Snapshot().Result()
 	assert.ErrorIs(t, err, vivid.ErrorActorSystemNotStarted)
 	require.NoError(t, system.Start())
-	_, err = system.ClusterSnapshot().Result()
+	_, err = system.Cluster().Snapshot().Result()
 	assert.ErrorIs(t, err, vivid.ErrorClusterNotEnabled)
 	require.NoError(t, system.Stop())
-	_, err = system.ClusterSnapshot().Result()
+	_, err = system.Cluster().Snapshot().Result()
 	assert.ErrorIs(t, err, vivid.ErrorActorSystemStopped)
 
 	cluster := actor.NewSystem(
@@ -60,15 +60,15 @@ func TestSystem_ClusterSnapshotErrors(t *testing.T) {
 	)
 	require.NoError(t, cluster.Start())
 	t.Cleanup(func() { require.NoError(t, cluster.Stop(3*time.Second)) })
-	snapshot, err := cluster.ClusterSnapshot(time.Second).Result()
+	snapshot, err := cluster.Cluster().Snapshot(time.Second).Result()
 	require.NoError(t, err)
 	local, _ := snapshot.Member(snapshot.LocalID())
 	assert.Equal(t, vivid.ClusterMemberStatusNone, local.Status, "启动延迟不得阻塞快照查询")
-	future := cluster.ClusterReady(time.Second)
+	future := cluster.Cluster().Ready(time.Second)
 	future.Close(context.Canceled)
 	_, err = future.Result()
 	assert.ErrorIs(t, err, context.Canceled)
-	snapshot, err = cluster.ClusterSnapshot(time.Second).Result()
+	snapshot, err = cluster.Cluster().Snapshot(time.Second).Result()
 	require.NoError(t, err)
 	assert.Equal(t, 1, snapshot.Len())
 }
@@ -83,7 +83,7 @@ type clusterBarrier struct{}
 func TestSystem_ClusterSnapshotEvents(t *testing.T) {
 	address := clusterTestAddress(t)
 	system := startClusterTestSystem(t, address, 0)
-	initial, err := system.ClusterSnapshot(time.Second).Result()
+	initial, err := system.Cluster().Snapshot(time.Second).Result()
 	require.NoError(t, err)
 	local, found := initial.Member(initial.LocalID())
 	require.True(t, found)
@@ -99,7 +99,7 @@ func TestSystem_ClusterSnapshotEvents(t *testing.T) {
 			switch message := ctx.Message().(type) {
 			case *vivid.OnLaunch:
 				ctx.EventStream().Subscribe(ctx, ves.ClusterMembersChangedEvent{})
-				ctx.System().ClusterSnapshot(time.Second).PipeTo(ctx.Ref().ToActorRefs())
+				ctx.System().Cluster().Snapshot(time.Second).PipeTo(ctx.Ref().ToActorRefs())
 			case *vivid.PipeResult:
 				if message.Error == nil {
 					updates <- clusterObserved{initial: true, snapshot: message.Message.(vivid.ClusterSnapshot)}
@@ -122,10 +122,10 @@ func TestSystem_ClusterSnapshotEvents(t *testing.T) {
 		}
 	}
 	peer := startClusterTestSystem(t, clusterTestAddress(t), 0, address)
-	peerSnapshot, err := peer.ClusterSnapshot(time.Second).Result()
+	peerSnapshot, err := peer.Cluster().Snapshot(time.Second).Result()
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		snapshot, err := system.ClusterSnapshot(time.Second).Result()
+		snapshot, err := system.Cluster().Snapshot(time.Second).Result()
 		if err != nil {
 			return false
 		}
@@ -162,7 +162,7 @@ func TestSystem_ClusterSnapshotEvents(t *testing.T) {
 func TestSystem_ClusterSnapshotSubscriptionWindow(t *testing.T) {
 	address := clusterTestAddress(t)
 	system := startClusterTestSystem(t, address, 0)
-	baseline, err := system.ClusterSnapshot(time.Second).Result()
+	baseline, err := system.Cluster().Snapshot(time.Second).Result()
 	require.NoError(t, err)
 	subscribed := make(chan struct{})
 	query := make(chan struct{})
@@ -174,7 +174,7 @@ func TestSystem_ClusterSnapshotSubscriptionWindow(t *testing.T) {
 			ctx.EventStream().Subscribe(ctx, ves.ClusterMembersChangedEvent{})
 			close(subscribed)
 			<-query
-			ctx.System().ClusterSnapshot(time.Second).PipeTo(ctx.Ref().ToActorRefs())
+			ctx.System().Cluster().Snapshot(time.Second).PipeTo(ctx.Ref().ToActorRefs())
 		case ves.ClusterMembersChangedEvent:
 			// 此时用户处理函数尚未完成，Gossip 查询仍应正常应答。
 		case *vivid.PipeResult:
@@ -197,11 +197,11 @@ func TestSystem_ClusterSnapshotSubscriptionWindow(t *testing.T) {
 		t.Fatal("subscriber did not start")
 	}
 	peer := startClusterTestSystem(t, clusterTestAddress(t), 0, address)
-	peerSnapshot, err := peer.ClusterSnapshot(time.Second).Result()
+	peerSnapshot, err := peer.Cluster().Snapshot(time.Second).Result()
 	require.NoError(t, err)
 	var latest vivid.ClusterSnapshot
 	require.Eventually(t, func() bool {
-		latest, err = system.ClusterSnapshot(time.Second).Result()
+		latest, err = system.Cluster().Snapshot(time.Second).Result()
 		if err != nil {
 			return false
 		}
@@ -222,7 +222,7 @@ func TestSystem_ClusterSnapshotSubscriptionWindow(t *testing.T) {
 func TestSystem_ClusterReachabilityEvents(t *testing.T) {
 	address := clusterTestAddress(t)
 	system := startClusterTestSystem(t, address, 0)
-	initial, err := system.ClusterSnapshot(time.Second).Result()
+	initial, err := system.Cluster().Snapshot(time.Second).Result()
 	require.NoError(t, err)
 	var observations []chan vivid.ClusterSnapshot
 	for range 2 {
@@ -246,7 +246,7 @@ func TestSystem_ClusterReachabilityEvents(t *testing.T) {
 		observations = append(observations, updates)
 	}
 	peer := startClusterTestSystem(t, clusterTestAddress(t), 0, address)
-	remote, err := peer.ClusterSnapshot(time.Second).Result()
+	remote, err := peer.Cluster().Snapshot(time.Second).Result()
 	require.NoError(t, err)
 	var delivered []vivid.ClusterSnapshot
 	for _, updates := range observations {
@@ -275,11 +275,11 @@ func TestSystem_ClusterReachabilityEvents(t *testing.T) {
 
 func BenchmarkSystem_ClusterSnapshot(b *testing.B) {
 	system := startClusterTestSystem(b, clusterTestAddress(b), 0)
-	_, err := system.ClusterSnapshot(time.Second).Result()
+	_, err := system.Cluster().Snapshot(time.Second).Result()
 	require.NoError(b, err)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := system.ClusterSnapshot(time.Second).Result(); err != nil {
+		if _, err := system.Cluster().Snapshot(time.Second).Result(); err != nil {
 			b.Fatal(err)
 		}
 	}

@@ -169,7 +169,7 @@ func TestRaftControl_RemoteVirtualFailsClosedAndRecovers(t *testing.T) {
 		})}
 	})
 	n.partition(4)
-	ref := system.VirtualRef("worker", "one")
+	ref := system.Cluster().VirtualRef("worker", "one")
 	require.Error(t, system.Ask(ref, 1, 3*time.Second).Wait())
 	require.Zero(t, providers.Load(), "无法联络协调组时不能调用业务 Provider")
 	n.partition()

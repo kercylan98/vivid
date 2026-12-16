@@ -57,6 +57,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 		eventStreamScope:     new(eventStreamScope),
 	}
 
+	system.cluster.system = system
 	system.options.Context, system.cancel = context.WithCancel(system.options.Context)
 
 	system.eventStream = newEventStream(system)
@@ -68,6 +69,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 }
 
 type System struct {
+	cluster                cluster                                           // 固定集群入口，仅供日常查询和虚拟引用使用
 	*Context                                                                 // ActorSystem 本身就表示了根 Actor
 	codec                  *serialization.VividCodec                         // 内部消息编解码器
 	actorCreations         sync.WaitGroup                                    // 状态锁内接纳创建，关闭准入后等待全部创建及回调返回
@@ -708,6 +710,6 @@ func (s *System) AskWithSender(sender vivid.ActorRef, recipient vivid.ActorRef, 
 	return s.askWithSender(false, sender, recipient, message, timeout...)
 }
 
-func (s *System) VirtualRef(kind string, name string) vivid.ActorRef {
+func (s *System) virtualRef(kind string, name string) vivid.ActorRef {
 	return virtual.NewIdentity(kind, name)
 }

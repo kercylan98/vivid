@@ -17,7 +17,7 @@ func TestSystem_RegistrationAutomaticAndRecovery(t *testing.T) {
 	require.NoError(t, s.Start())
 	var revision uint64
 	require.Eventually(t, func() bool {
-		status, err := s.CoordinationStatus(time.Second).Result()
+		status, err := s.coordinationStatus(time.Second).Result()
 		if err == nil {
 			revision = status.RegistrationRevision
 		}
@@ -34,12 +34,12 @@ func TestSystem_RegistrationAutomaticAndRecovery(t *testing.T) {
 	o.Create = false
 	recovered := coordinationTestSystem(t, o)
 	require.NoError(t, recovered.Start())
-	status, err := recovered.CoordinationStatus(time.Second).Result()
+	status, err := recovered.coordinationStatus(time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, revision, status.RegistrationRevision, "恢复不重新分配登记版本")
 	before := status.Applied
 	waitCoordinationLeader(t, recovered)
-	status, err = recovered.CoordinationStatus(time.Second).Result()
+	status, err = recovered.coordinationStatus(time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, revision, status.RegistrationRevision)
 	require.GreaterOrEqual(t, status.Applied, before)

@@ -95,8 +95,8 @@ func TestVirtualCluster_PublicTellAskAndManagedRelease(t *testing.T) {
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), testVirtualRoutingOption(virtualClusterTestOptions{
 		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": address}, RoutingConcurrency: 32,
 	}))
-	var api vivid.ActorSystem = caller
-	identity := api.VirtualRef("worker", "one")
+	api := caller
+	identity := api.Cluster().VirtualRef("worker", "one")
 	physical, err := api.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, address, physical.(vivid.ActorRef).GetAddress())
@@ -127,7 +127,7 @@ func TestVirtualCluster_PublicTellAskAndManagedRelease(t *testing.T) {
 	require.Equal(t, routedObservation{sender.String(), sender.String()}, receiveRetryResult(t, seen))
 	require.Equal(t, physical.(vivid.ActorRef).String(), receiveRetryResult(t, replies))
 	// 本机逻辑投递也经过路由，不能绕过归属准入重新激活。
-	_, err = owner.Ask(owner.VirtualRef("worker", "one"), caller.Ref(), time.Second).Result()
+	_, err = owner.Ask(owner.Cluster().VirtualRef("worker", "one"), caller.Ref(), time.Second).Result()
 	require.NoError(t, err)
 	receiveRetryResult(t, seen)
 	require.NoError(t, owner.Stop(5*time.Second))
@@ -163,10 +163,10 @@ func TestVirtualCluster_BoundedCancellationAndStop(t *testing.T) {
 			if finish == "timeout" {
 				timeout = 50 * time.Millisecond
 			}
-			request := s.Ask(s.VirtualRef("worker", "one"), s.Ref(), timeout)
+			request := s.Ask(s.Cluster().VirtualRef("worker", "one"), s.Ref(), timeout)
 			receiveRetryResult(t, entered)
 			for range 32 {
-				require.ErrorIs(t, s.Ask(s.VirtualRef("worker", "two"), s.Ref()).Wait(), vivid.ErrorVirtualRouteOverloaded)
+				require.ErrorIs(t, s.Ask(s.Cluster().VirtualRef("worker", "two"), s.Ref()).Wait(), vivid.ErrorVirtualRouteOverloaded)
 			}
 			switch finish {
 			case "close":
@@ -201,7 +201,7 @@ func TestVirtualCluster_PublicErrorsAndUnknownNoResend(t *testing.T) {
 					return 0, failure
 				},
 			}
-			err = s.Ask(s.VirtualRef("worker", "one"), s.Ref(), time.Second).Wait()
+			err = s.Ask(s.Cluster().VirtualRef("worker", "one"), s.Ref(), time.Second).Wait()
 			expected := vivid.ErrorVirtualOutcomeUnknown
 			if errors.Is(failure, clusterstore.ErrVirtualOwnershipConflict) {
 				expected = vivid.ErrorVirtualOwnershipConflict
@@ -242,7 +242,7 @@ func TestVirtualCluster_StartupRollbackAndNoFallback(t *testing.T) {
 			calls.Add(1)
 			return vivid.ActorFN(func(vivid.ActorContext) {})
 		})))
-	require.Error(t, s.Ask(s.VirtualRef("worker", "one"), s.Ref(), time.Second).Wait())
+	require.Error(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), s.Ref(), time.Second).Wait())
 	require.Zero(t, calls.Load(), "协调不可用不能降级成本地独立激活")
 }
 
@@ -296,7 +296,7 @@ func TestVirtualCluster_TCPLostAdmissionDoesNotResend(t *testing.T) {
 			require.NoError(t, caller.Stop(3*time.Second))
 		}
 	})
-	err := caller.Ask(caller.VirtualRef("worker", "lost"), caller.Ref(), 3*time.Second).Wait()
+	err := caller.Ask(caller.Cluster().VirtualRef("worker", "lost"), caller.Ref(), 3*time.Second).Wait()
 	require.ErrorIs(t, err, vivid.ErrorVirtualOutcomeUnknown)
 	require.EqualValues(t, 1, lost.Load())
 	require.EqualValues(t, 1, handled.Load())
@@ -359,9 +359,9 @@ func TestVirtualCluster_PublicThreeNodeLeaderChange(t *testing.T) {
 	}))
 	// 同一份协调成员表也作为发现入口，验证投票节点和业务节点都能完成加入。
 	for _, s := range []*System{n.systems[1], n.systems[2], n.systems[3], owner, caller} {
-		require.NoError(t, s.ClusterReady(5*time.Second).Wait())
+		require.NoError(t, s.Cluster().Ready(5*time.Second).Wait())
 	}
-	identity := caller.VirtualRef("worker", "one")
+	identity := caller.Cluster().VirtualRef("worker", "one")
 	first, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	n.partition(leader)

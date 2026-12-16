@@ -7,8 +7,6 @@ import (
 	"errors"
 	"slices"
 	"time"
-
-	"github.com/kercylan98/vivid"
 )
 
 const (
@@ -138,9 +136,14 @@ type RaftRuntimeAdmitLearner struct {
 	Timeout             time.Duration
 	reservationRevision uint64
 	public              bool
+	current             bool // 运维入口在串行处理时绑定当前预留与配置，不由调用方拼装协议版本。
 }
 
-func NewCoordinationLearnerAdmission(r vivid.CoordinationLearnerAdmission) RaftRuntimeAdmitLearner {
+func NewClusterNodeAdmission(id uint64, timeout time.Duration) RaftRuntimeAdmitLearner {
+	return RaftRuntimeAdmitLearner{ID: id, Timeout: timeout, public: true, current: true}
+}
+
+func NewCoordinationLearnerAdmission(r CoordinationLearnerAdmission) RaftRuntimeAdmitLearner {
 	return RaftRuntimeAdmitLearner{ID: r.ID, ExpectedVersion: r.ExpectedVersion, Timeout: r.Timeout, reservationRevision: r.ReservationRevision, public: true}
 }
 

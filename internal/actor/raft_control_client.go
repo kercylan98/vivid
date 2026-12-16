@@ -233,7 +233,7 @@ func (c *raftControlClient) discoverContacts(ctx context.Context, visited map[ui
 	if len(c.initial.Registration) == 0 {
 		return clusterstore.ErrRaftNotLeader
 	}
-	request := c.system.ClusterSnapshot(0)
+	request := c.system.Cluster().Snapshot(0)
 	stop := context.AfterFunc(ctx, func() { request.Close(ctx.Err()) })
 	defer stop()
 	snapshot, err := request.Result()

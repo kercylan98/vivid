@@ -186,7 +186,7 @@ func TestScheduler_VirtualDelivery(t *testing.T) {
 	owner, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
 		switch message := ctx.Message().(type) {
 		case *vivid.OnLaunch:
-			_, _ = ctx.Scheduler().Once(system.VirtualRef("timer", "one"), 0, 1)
+			_, _ = ctx.Scheduler().Once(system.Cluster().VirtualRef("timer", "one"), 0, 1)
 		case vivid.ActorRef:
 			result <- message
 		}

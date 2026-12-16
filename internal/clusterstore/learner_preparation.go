@@ -21,7 +21,7 @@ type RaftRuntimePrepareLearner struct {
 }
 
 // NewCoordinationLearnerRequest 规范化公共地址，沿用内部有界准备流程。
-func NewCoordinationLearnerRequest(request vivid.CoordinationLearnerRequest) RaftRuntimePrepareLearner {
+func NewCoordinationLearnerRequest(request CoordinationLearnerRequest) RaftRuntimePrepareLearner {
 	address, _ := utils.NormalizeRemoteAddress(request.Address)
 	return RaftRuntimePrepareLearner{ID: request.ID, Address: address, Timeout: request.Timeout, public: true}
 }
@@ -114,13 +114,13 @@ func (a *RaftActor) replyLearnerPreparation(ctx raftRuntimeContext, sender vivid
 	if result.Err != nil {
 		err := coordinationConfigurationError(result.Err)
 		if errors.Is(result.Err, ErrRaftOutcomeUnknown) {
-			err = &vivid.CoordinationLearnerError{ID: result.ID, Index: result.Index, Term: result.Term, Err: err}
+			err = &CoordinationLearnerError{ID: result.ID, Index: result.Index, Term: result.Term, Err: err}
 		}
 		ctx.Tell(sender, err)
 		return
 	}
-	preparation := vivid.CoordinationLearnerPreparation{
-		ID: result.ID, Applied: result.Applied, Address: result.Address, Phase: vivid.CoordinationLearnerPhase(result.Phase),
+	preparation := CoordinationLearnerPreparation{
+		ID: result.ID, Applied: result.Applied, Address: result.Address, Phase: CoordinationLearnerPhase(result.Phase),
 		RegistrationRevision: result.RegistrationRevision, ReservationRevision: result.ReservationRevision,
 	}
 	if result.Phase == RaftLearnerReserved && result.Config.Bootstrap != nil {

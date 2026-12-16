@@ -60,7 +60,7 @@ func benchmarkOwnedVirtualActivate(b *testing.B, remote bool) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := range b.N {
-		if err := system.Ask(system.VirtualRef("worker", strconv.Itoa(i)), 1, 30*time.Second).Wait(); err != nil {
+		if err := system.Ask(system.Cluster().VirtualRef("worker", strconv.Itoa(i)), 1, 30*time.Second).Wait(); err != nil {
 			b.Fatal(err)
 		}
 	}

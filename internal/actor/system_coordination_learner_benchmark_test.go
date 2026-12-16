@@ -26,7 +26,7 @@ func BenchmarkSystem_CoordinationLearnerQuery(b *testing.B) {
 			waitCoordinationLeader(b, system)
 			var status vivid.CoordinationStatus
 			require.Eventually(b, func() bool {
-				status, err = system.CoordinationStatus(time.Second).Result()
+				status, err = system.coordinationStatus(time.Second).Result()
 				return err == nil && status.RegistrationRevision != 0
 			}, 3*time.Second, 5*time.Millisecond)
 			members := []clusterstore.RegisteredMember{{ID: 1, Address: address}}
@@ -40,12 +40,12 @@ func BenchmarkSystem_CoordinationLearnerQuery(b *testing.B) {
 			result := message.(clusterstore.RaftRuntimeExecution)
 			require.NoError(b, result.Err)
 			require.True(b, result.Result.Applied)
-			prepared, err := system.PrepareCoordinationLearner(vivid.CoordinationLearnerRequest{ID: uint64(count), Address: members[count-1].Address}).Result()
+			prepared, err := system.prepareCoordinationLearner(clusterstore.CoordinationLearnerRequest{ID: uint64(count), Address: members[count-1].Address}).Result()
 			require.NoError(b, err)
 			require.NotNil(b, prepared.Bootstrap)
 			b.ReportAllocs()
 			for b.Loop() {
-				result, err := system.CoordinationLearner(uint64(count), time.Second).Result()
+				result, err := system.coordinationLearner(uint64(count), time.Second).Result()
 				if err != nil || result.Bootstrap == nil || result.ReservationRevision != prepared.ReservationRevision {
 					b.Fatalf("准备查询失败: %v", err)
 				}
