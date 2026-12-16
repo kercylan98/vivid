@@ -119,7 +119,7 @@ try {
             'Race' { $goArguments += '-race' }
             'Acceptance' {
                 $packages = @('./internal/actor', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin')
-                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestVirtualBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualActorBackup_.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -206,9 +206,12 @@ try {
                 '^TestRaftCheckpoint_Interrupted$',
                 '^TestRaftCheckpoint_ReleasesCapacity$',
                 '^TestRaftConfigurationRetirement_',
-                '^TestVirtualBackup_',
+                '^TestClusterBackup_',
                 '^TestVirtualSession_.*Reclaim',
-                '^TestVirtualActorBackup_PublicStartRestoresBusiness$',
+                '^TestClusterBackup_PublicStartRestoresBusiness$',
+                '^TestClusterBackup_KVOnlyPublicRecovery$',
+                '^TestClusterBackup_KVCapacityDoesNotBlockNewRegistration$',
+                '^TestClusterBackup_RejectsInternalRecordsAndOldFormat$',
                 '^TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite$',
                 '^TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins$'
             )

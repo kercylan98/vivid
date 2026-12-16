@@ -11,13 +11,13 @@ import (
 	"unicode/utf8"
 )
 
-const virtualBackupMagic = "VIVIDVB1"
+const clusterBackupMagic = "VIVIDCB1"
 
-var ErrInvalidVirtualBackup = errors.New("invalid virtual actor backup")
+var ErrInvalidClusterBackup = errors.New("invalid cluster business backup")
 
-// ExportVirtualBackup 独占打开本地副本，只导出持久化 Commit 已应用的业务数据。
+// ExportClusterBackup 独占打开本地副本，导出同一持久化 Commit 已应用的虚拟状态与业务 KV。
 // 不联络原组，副本可能落后；恢复时保留的未提交日志不进入备份。
-func ExportVirtualBackup(path, source string, config RaftConfig) (err error) {
+func ExportClusterBackup(path, source string, config RaftConfig) (err error) {
 	storage, err := OpenRaftStorage(source, config)
 	if err != nil {
 		return err
@@ -33,44 +33,54 @@ func ExportVirtualBackup(path, source string, config RaftConfig) (err error) {
 	}
 	business := &Store{index: 1, records: make(map[string]Record)}
 	for key, record := range store.records {
-		if !strings.HasPrefix(key, virtualStatePrefix) {
+		var value []byte
+		switch {
+		case strings.HasPrefix(key, virtualStatePrefix):
+			if !validVirtualState(key, record.Value) {
+				return ErrInvalidVirtualState
+			}
+			value = make([]byte, len(record.Value))
+			copy(value[virtualStateHeader:], record.Value[virtualStateHeader:])
+		case strings.HasPrefix(key, businessPrefix):
+			if !validBusinessKey(key) {
+				return ErrInvalidClusterBackup
+			}
+			value = bytes.Clone(record.Value)
+			business.businessBytes += len(key) + len(value)
+			business.businessEntries++
+		default:
 			continue
 		}
-		if !validVirtualState(key, record.Value) {
-			return ErrInvalidVirtualState
-		}
-		value := make([]byte, len(record.Value))
-		copy(value[virtualStateHeader:], record.Value[virtualStateHeader:])
 		business.records[key] = Record{Value: value, Revision: 1}
 		business.bytes += len(key) + len(value)
 	}
-	data := append([]byte(virtualBackupMagic), make([]byte, sha256.Size)...)
+	data := append([]byte(clusterBackupMagic), make([]byte, sha256.Size)...)
 	data = binary.LittleEndian.AppendUint16(data, uint16(len(config.GroupID)))
 	data = append(data, config.GroupID...)
 	data = binary.LittleEndian.AppendUint64(data, store.Index())
 	data = append(data, business.Snapshot()...)
-	digest := sha256.Sum256(data[len(virtualBackupMagic)+sha256.Size:])
-	copy(data[len(virtualBackupMagic):], digest[:])
-	return publishVirtualBackup(path, data)
+	digest := sha256.Sum256(data[len(clusterBackupMagic)+sha256.Size:])
+	copy(data[len(clusterBackupMagic):], digest[:])
+	return publishClusterBackup(path, data)
 }
 
-// RestoreVirtualBackup 只发布一个全新节点入口；不打开或覆盖已有 WAL。
+// RestoreClusterBackup 只发布一个全新节点入口；不打开或覆盖已有 WAL。
 // 所有初始节点须使用同一备份和相同的新组声明，之后以普通恢复方式启动。
-func RestoreVirtualBackup(path, target string, config RaftConfig) (err error) {
-	return restoreVirtualBackup(path, target, config, nil)
+func RestoreClusterBackup(path, target string, config RaftConfig) (err error) {
+	return restoreClusterBackup(path, target, config, nil)
 }
 
 // stage 仅供固定发布边界的故障测试，普通入口不执行回调。
-func restoreVirtualBackup(path, target string, config RaftConfig, stage func(string) error) (err error) {
+func restoreClusterBackup(path, target string, config RaftConfig, stage func(string) error) (err error) {
 	config, err = normalizeRaftConfig(config)
 	if err != nil || config.Bootstrap != nil || config.Version != 1 {
 		return errors.Join(ErrInvalidRaftConfig, err)
 	}
-	data, err := readVirtualBackup(path)
+	data, err := readClusterBackup(path)
 	if err != nil {
 		return err
 	}
-	group, store, err := decodeVirtualBackup(data)
+	group, store, err := decodeClusterBackup(data)
 	if err != nil {
 		return err
 	}
@@ -79,7 +89,7 @@ func restoreVirtualBackup(path, target string, config RaftConfig, stage func(str
 	}
 	if len(config.Registration) != 0 {
 		command, _ := RegisterMembersCommand(0, config.Registration)
-		if store.bytes+len(command.Key)+len(command.Value) > maxStateBytes || len(store.records) >= maxEntries {
+		if !store.hasCapacity(command.Key, len(command.Value)) {
 			return ErrCapacity
 		}
 		if store.records == nil {
@@ -148,37 +158,46 @@ func restoreVirtualBackup(path, target string, config RaftConfig, stage func(str
 	return nil
 }
 
-func decodeVirtualBackup(data []byte) (string, *Store, error) {
-	header := len(virtualBackupMagic) + sha256.Size
-	if len(data) < header+2+8 || len(data) > maxSnapshotBytes+header+2+maxRaftGroupBytes+8 || string(data[:len(virtualBackupMagic)]) != virtualBackupMagic {
-		return "", nil, ErrInvalidVirtualBackup
+func decodeClusterBackup(data []byte) (string, *Store, error) {
+	header := len(clusterBackupMagic) + sha256.Size
+	if len(data) < header+2+8 || len(data) > maxSnapshotBytes+header+2+maxRaftGroupBytes+8 || string(data[:len(clusterBackupMagic)]) != clusterBackupMagic {
+		return "", nil, ErrInvalidClusterBackup
 	}
 	payload := data[header:]
 	digest := sha256.Sum256(payload)
-	if !bytes.Equal(data[len(virtualBackupMagic):header], digest[:]) {
-		return "", nil, ErrInvalidVirtualBackup
+	if !bytes.Equal(data[len(clusterBackupMagic):header], digest[:]) {
+		return "", nil, ErrInvalidClusterBackup
 	}
 	size := int(binary.LittleEndian.Uint16(payload))
 	if size == 0 || size > maxRaftGroupBytes || size+10 > len(payload) {
-		return "", nil, ErrInvalidVirtualBackup
+		return "", nil, ErrInvalidClusterBackup
 	}
 	group := string(payload[2 : 2+size])
 	if !utf8.ValidString(group) {
-		return "", nil, ErrInvalidVirtualBackup
+		return "", nil, ErrInvalidClusterBackup
 	}
 	store, err := Restore(payload[2+size+8:])
 	if err != nil || store.Index() != 1 {
-		return "", nil, errors.Join(ErrInvalidVirtualBackup, err)
+		return "", nil, errors.Join(ErrInvalidClusterBackup, err)
 	}
 	for key, record := range store.records {
-		if !strings.HasPrefix(key, virtualStatePrefix) || record.Revision != 1 || [virtualStateHeader]byte(record.Value) != [virtualStateHeader]byte{} {
-			return "", nil, ErrInvalidVirtualBackup
+		if record.Revision != 1 {
+			return "", nil, ErrInvalidClusterBackup
+		}
+		switch {
+		case strings.HasPrefix(key, virtualStatePrefix):
+			if [virtualStateHeader]byte(record.Value) != [virtualStateHeader]byte{} {
+				return "", nil, ErrInvalidClusterBackup
+			}
+		case validBusinessKey(key):
+		default:
+			return "", nil, ErrInvalidClusterBackup
 		}
 	}
 	return group, store, nil
 }
 
-func readVirtualBackup(path string) ([]byte, error) {
+func readClusterBackup(path string) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -187,9 +206,9 @@ func readVirtualBackup(path string) ([]byte, error) {
 	if err != nil {
 		return nil, errors.Join(err, file.Close())
 	}
-	limit := int64(maxSnapshotBytes + len(virtualBackupMagic) + sha256.Size + 2 + maxRaftGroupBytes + 8)
+	limit := int64(maxSnapshotBytes + len(clusterBackupMagic) + sha256.Size + 2 + maxRaftGroupBytes + 8)
 	if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > limit {
-		return nil, errors.Join(ErrInvalidVirtualBackup, file.Close())
+		return nil, errors.Join(ErrInvalidClusterBackup, file.Close())
 	}
 	// 复用快照读取的有界分配，并保留额外封装额度。
 	data := make([]byte, int(info.Size()))
@@ -197,7 +216,7 @@ func readVirtualBackup(path string) ([]byte, error) {
 	return data, errors.Join(err, file.Close())
 }
 
-func publishVirtualBackup(path string, data []byte) error {
+func publishClusterBackup(path string, data []byte) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".vivid-backup-*")
 	if err != nil {
 		return err
