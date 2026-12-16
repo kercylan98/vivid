@@ -1,0 +1,49 @@
+---
+title: 权限管理与多机房部署
+description: Vivid Console RBAC 角色作用域、只读展示安全边界与单机 Docker 多机房隔离演练栈
+---
+
+Vivid Console 在控制面提供完整的 **RBAC 角色权限管理** 与 **集群作用域隔离**，与 Go 侧 `gateway/auth.go` 保持 1:1 语义一致。
+
+## RBAC 角色与权限矩阵
+
+| 角色 | 标识 | 典型场景 | 核心权限范围 |
+| --- | --- | --- | --- |
+| **超级管理员** | `super_admin` | 集群所有者 / 平台管理员 | 全部集群观测与接入、节点排空、虚拟 Actor 调测与撤销、Raft 成员晋升、KV CAS 读写、用户角色管理与 Bearer 令牌签发吊销 |
+| **集群运维** | `operator` | 值班 SRE / 业务研发 | 仅限被授权 `clusterScopes` 内的节点排空、虚拟 Actor 迁徙、Raft 晋升与 KV CAS 读写；不可修改用户与签发令牌 |
+| **只读观测** | `viewer` | 公开演示大屏 / 审计访客 | 仅限查看动态拓扑、节点状态、指标曲线、EventStream 与只读 KV；前后端双重拦截所有写接口 |
+
+每个用户和 Bearer API 令牌均可独立配置 **`clusterScopes`**（`["*"]` 表示全部集群，或指定具体逻辑集群名称如 `["vivid-cluster-01"]`），实现多集群环境下的最小权限隔离。
+
+<Callout type="warn" title="公开展示集群的安全建议">
+若将 Vivid Console 用于公开在线展示（如项目官网演示大屏），务必在服务端 Gateway 显式配置 `AccessMode: gateway.AccessModeReadOnly`；前端只读模式仅用于界面提示，真实安全防线必须由服务端 Gateway 与反代层（如 Caddy / Cloudflare Access）强制执行。
+</Callout>
+
+## 单机 Docker 多机房隔离演练栈
+
+如果你希望在单台服务器或本机验证真实的跨机房 Raft 多数派、Gossip 成员发现、优雅排空与故障接管，可以直接使用 `vivid-console` 仓库内置的 `deploy/docker-compose.yml`：
+
+- **3 个逻辑隔离机房网络**：`dc_east`（`172.28.1.0/24`）、`dc_west`（`172.28.2.0/24`）、`dc_south`（`172.28.3.0/24`）及互联骨干网 `vivid_mesh`（`172.28.10.0/24`）。
+- **5 个独立 Vivid 容器节点**（总内存约 320 MiB）：
+  - 3 个 Raft 协调 Voter（各自挂载持久化 WAL 卷验证重启恢复）；
+  - 2 个业务 Virtual Actor Worker 节点；
+  - `coord-east-01` 默认将 Console Gateway 绑定至宿主机 `127.0.0.1:19443`（默认 `readonly` 模式）。
+
+```bash
+git clone https://github.com/kercylan98/vivid-console.git
+cd vivid-console
+
+# 启动 3 机房 5 节点隔离演示集群（默认只读模式）
+docker compose -f deploy/docker-compose.yml up -d --build
+
+# 1. 演示优雅排空退出（SIGTERM -> DrainVirtualActors -> LEAVING -> EXITING -> REMOVED）
+docker compose -f deploy/docker-compose.yml stop worker-east-01
+
+# 2. 演示断电失联接管（SIGKILL -> UNREACHABLE -> FailureTimeout 会话封禁 -> 快照跨节点复活）
+docker compose -f deploy/docker-compose.yml kill worker-west-01
+
+# 3. 节点重新上线核实加入
+docker compose -f deploy/docker-compose.yml start worker-east-01 worker-west-01
+```
+
+通过 Caddy 或 Nginx 将 `https://<your-domain>/api/vivid/*` 反向代理至 `127.0.0.1:19443` 后，即可在控制台「接入集群」中填入该地址实时观测整个隔离集群的运转。

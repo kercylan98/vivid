@@ -1,0 +1,57 @@
+---
+title: Vivid Console 概览
+description: 官方多集群管理与实时动态通讯可视化控制台，基于 pkg/clusteradmin 与开放网关协议解耦接入
+---
+
+**Vivid Console** 是 [Vivid](/docs/introduction/what-is-vivid) 官方提供的多集群管理与可观测控制台，用于统一管理多个独立 Vivid 集群，并以 60fps 弧形流光拓扑实时演绎集群内部的节点生命周期与消息通讯运作。
+
+<Callout type="info" title="独立仓库与在线体验">
+Vivid Console 位于独立仓库 [vivid-console](https://github.com/kercylan98/vivid-console)，与 Vivid 运行时核心解耦，不向核心库引入 HTTP、WebSocket 或用户态鉴权依赖。你也可以通过 [Anywhere 在线演示](https://anywhere.ltd/vivid/) 直接体验完整控制台与交互式拓扑演绎。
+</Callout>
+
+## 核心能力
+
+- **多集群统一管控**：支持注册、切换并同时观测多个独立逻辑集群（`WithActorSystemClusterName`），兼容**实时网关（Live Gateway）**与**本地仿真沙盒（Demo Sandbox）**两种接入模式。
+- **60fps 弧形流光动态拓扑**：按 `DataCenter` 分组呈现成员视图，实时区分并可视化 **Gossip 成员同步**、**Raft 协调复制**、**位置透明 Tell/Ask 业务消息**、**节点优雅排空（`LEAVING → EXITING → REMOVED`）与虚拟 Actor 迁徙轨迹**、以及 **节点失联（`UNREACHABLE`）后的 `FailureTimeout` 会话封禁与快照跨节点复活**。
+- **成员生命周期与可达性分离视图**：严格遵循 Vivid 集群语义，独立展示 Gossip 状态（`Status`）与本地直接往返观察（`Reachability`），支持一键下发 `DrainVirtualActors` 排空。
+- **虚拟 Actor 与代次观测**：浏览 `VirtualRef(kind, name)` 归属节点、单调递增激活代次（`Generation`）与 `OnRestoreVirtualState` 快照占用（64 KiB 上限），支持手动触发调用、再平衡迁徙与人工归属撤销。
+- **Raft 协调组与集群 KV**：实时查看 Term、Leader、Commit/Applied 索引与 Voter/Learner 角色，支持 `ChangeMembers` 晋升 Learner，并提供 `Cluster().Store(namespace)` 的命名空间 CAS 读写界面。
+- **用户权限与安全治理（RBAC）**：内置 `super_admin` / `operator` / `viewer` 三档角色、按集群名隔离的作用域、Bearer API 令牌签发与吊销、以及安全操作审计日志。
+
+## 为什么控制台与权限治理独立于 Vivid 核心？
+
+按照 Vivid 的[设计原则](/docs/design-principles)与[连接认证](/docs/cluster/auth/join-auth)边界：
+
+- **Vivid 运行时核心**专注节点到节点通信与分布式一致性，节点间信任边界由 Remoting **TLS/mTLS** 保障。
+- **人/运维账号、RBAC 角色、登录会话、Bearer 令牌与审计日志**属于控制面运维治理职责，放在 `vivid-console` 及其 `gateway` 适配层实现，方便不同团队自由对接 OIDC、LDAP、Cloudflare Access 或自有企业网关，避免污染核心库依赖。
+
+## 整体对接架构
+
+```mermaid
+flowchart LR
+  subgraph Browser["Vivid Console 前端 (静态部署 / go:embed)"]
+    UI["多集群视图与 60fps 流体拓扑"]
+    Adapter["HTTP Snapshot + WS /stream 客户端"]
+    UI --> Adapter
+  end
+
+  subgraph Cluster["Vivid 集群 (对外仅暴露 1 个 Gateway)"]
+    GW["Console Gateway\n(HTTP/WS + RBAC/只读隔离)"]
+    Obs["ObserverActor\n(订阅 ves + clusteradmin)"]
+    N1["Node 1 (pkg/clusteradmin)"]
+    N2["Node 2 (pkg/clusteradmin)"]
+    N3["Node 3 (pkg/clusteradmin)"]
+    GW <--> Obs
+    Obs <-->|"Vivid Remoting (mTLS)"| N1
+    Obs <-->|"位置透明 Ask"| N2
+    Obs <-->|"位置透明 Ask"| N3
+  end
+
+  Adapter <-->|"HTTPS + WSS (Bearer Token)"| GW
+```
+
+## 文档导航
+
+- [快速接入](/docs/integrations/console/quick-start) — 使用 `pkg/clusteradmin` 与参考 `gateway` 包 10 分钟接入真实 Vivid 集群
+- [开放网关协议 (v1)](/docs/integrations/console/protocol) — 基于 `clusteradmin` 自行实现自定义后端的 HTTP / WebSocket 契约
+- [权限管理与多机房部署](/docs/integrations/console/rbac-and-deploy) — RBAC 角色矩阵、公开只读大屏隔离与单机 Docker 多机房演练栈
