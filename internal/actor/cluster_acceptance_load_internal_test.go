@@ -8,11 +8,13 @@ import (
 	"math/rand"
 	"os"
 	"runtime"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/kercylan98/vivid"
 	"github.com/stretchr/testify/require"
@@ -83,6 +85,41 @@ func acceptanceLoadSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, option
 	})
 }
 
+func restartAcceptanceLoadCoordinator(t *testing.T, n *raftRuntimeNetwork, members map[uint64]string, id uint64) {
+	t.Helper()
+	o := coordinationTestConfig{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id], HeartbeatInterval: 20 * time.Millisecond, ElectionMin: time.Second, ElectionMax: 2 * time.Second}
+	// 网络夹具统一清理当前系统，避免逐次 Cleanup 闭包保留已经停止的旧节点。
+	n.systems[id] = NewSystem(vivid.WithActorSystemLogger(&loggerProbe{}),
+		vivid.WithActorSystemRemoting(n.backends[id], members[id]), testCoordinationOption(o),
+		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterSeeds(members[id%3+1]), vivid.WithActorSystemClusterGossipInterval(50*time.Millisecond)))
+	require.NoError(t, n.systems[id].Start())
+	// 本地引用缓存绑定旧邮箱；重建后使用本次实例的协调引用查询状态。
+	n.refs[id] = n.systems[id].coordinationRef
+	require.NoError(t, n.systems[id].ClusterReady(3*time.Second).Wait())
+}
+
+func TestClusterAcceptanceLoad_CoordinatorRestartReleasesOldSystems(t *testing.T) {
+	n, members := newFailoverNetwork(t)
+	require.NoError(t, n.systems[3].Stop(3*time.Second))
+	restartAcceptanceLoadCoordinator(t, n, members, 3)
+	var retired []weak.Pointer[System]
+	for range 6 {
+		retired = append(retired, weak.Make(n.systems[3]))
+		require.NoError(t, n.systems[3].Stop(3*time.Second))
+		restartAcceptanceLoadCoordinator(t, n, members, 3)
+		n.leader(t, 1, 2, 3)
+	}
+	require.Eventually(t, func() bool {
+		runtime.GC()
+		for _, previous := range retired {
+			if previous.Value() != nil {
+				return false
+			}
+		}
+		return true
+	}, 3*time.Second, 20*time.Millisecond, "重启前的系统应可回收，不能被清理登记或旧引用永久保留")
+}
+
 type acceptanceLoadActor struct {
 	state acceptanceLoadState
 	save  vivid.VirtualStateSaver
@@ -137,6 +174,7 @@ type acceptanceLoadSample struct {
 	HeapObjects    uint64  `json:"heap_objects"`
 	Goroutines     int     `json:"goroutines"`
 	WALBytes       int64   `json:"wal_bytes"`
+	AfterGC        bool    `json:"after_gc"`
 }
 
 type acceptanceLoadReport struct {
@@ -150,6 +188,7 @@ type acceptanceLoadReport struct {
 	CoordinatorRestarts int                             `json:"coordinator_restarts"`
 	Phases              map[string]acceptanceLoadCounts `json:"phases"`
 	Samples             []acceptanceLoadSample          `json:"samples"`
+	LastErrors          []string                        `json:"last_errors"`
 }
 
 type acceptanceLoadMetrics struct {
@@ -227,7 +266,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 	waitPlacementMembers(t, caller, hosts[0].Ref().GetAddress(), hosts[1].Ref().GetAddress())
 	metrics := &acceptanceLoadMetrics{phase: "baseline", report: acceptanceLoadReport{
 		DurationSeconds: duration.Seconds(), Actors: actorCount, Workers: workers, Seed: seed,
-		Phases: make(map[string]acceptanceLoadCounts),
+		Phases: make(map[string]acceptanceLoadCounts), LastErrors: make([]string, workers),
 	}}
 	started := time.Now()
 	defer func() {
@@ -270,6 +309,11 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 		err = json.Unmarshal(data, &reply)
 		return reply, err
 	}
+	rememberFailure := func(worker, actor int, operation string, err error, reply acceptanceLoadReply) {
+		metrics.mu.Lock()
+		metrics.report.LastErrors[worker] = fmt.Sprintf("actor=%d operation=%s error=%v reply=%s", actor, operation, err, reply.Error)
+		metrics.mu.Unlock()
+	}
 	for worker := 0; worker < workers; worker++ {
 		worker := worker
 		group.Go(func() {
@@ -298,6 +342,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 						metrics.add(phase, func(c *acceptanceLoadCounts) { c.ReadAttempts++ })
 						reply, err := request(m.ref, "read")
 						if err != nil || reply.Error != "" {
+							rememberFailure(worker, i, "read", err, reply)
 							metrics.add(phase, func(c *acceptanceLoadCounts) { c.Failures++ })
 							continue
 						}
@@ -317,6 +362,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 					// 每个 ID 只发送一次，错误以后仅用只读请求确定旧或新状态。
 					reply, err := request(m.ref, "write:"+id)
 					if err != nil || reply.Error != "" {
+						rememberFailure(worker, i, "write", err, reply)
 						if strings.HasPrefix(reply.Error, "protocol:") {
 							failures <- fmt.Errorf("actor %d: %s", i, reply.Error)
 							return
@@ -349,10 +395,14 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 		default:
 		}
 	}
-	var lastSample time.Time
-	sample := func(force bool) {
+	var lastSample, lastGCSample time.Time
+	sample := func(force, afterGC bool) {
 		if !force && time.Since(lastSample) < 2*time.Second {
 			return
+		}
+		if afterGC {
+			runtime.GC()
+			lastGCSample = time.Now()
 		}
 		lastSample = time.Now()
 		var memory runtime.MemStats
@@ -364,14 +414,14 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 			bytes += stat.Size()
 		}
 		metrics.mu.Lock()
-		metrics.report.Samples = append(metrics.report.Samples, acceptanceLoadSample{time.Since(started).Seconds(), metrics.phase, metrics.report.Acked, metrics.report.ReadChecks, memory.HeapAlloc, memory.HeapObjects, runtime.NumGoroutine(), bytes})
+		metrics.report.Samples = append(metrics.report.Samples, acceptanceLoadSample{time.Since(started).Seconds(), metrics.phase, metrics.report.Acked, metrics.report.ReadChecks, memory.HeapAlloc, memory.HeapObjects, runtime.NumGoroutine(), bytes, afterGC})
 		metrics.mu.Unlock()
 	}
 	wait := func(duration time.Duration) {
 		deadline := time.Now().Add(duration)
 		for time.Now().Before(deadline) {
 			checkFailure()
-			sample(false)
+			sample(false, false)
 			time.Sleep(min(250*time.Millisecond, time.Until(deadline)))
 		}
 	}
@@ -383,16 +433,43 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 			if after.Acked > before.Acked && after.ReadChecks > before.ReadChecks {
 				return
 			}
-			require.True(t, time.Now().Before(deadline), "故障恢复后业务必须继续确认写入并核对读取")
+			if !time.Now().Before(deadline) {
+				metrics.mu.Lock()
+				t.Logf("load progress diagnosis errors=%v", metrics.report.LastErrors)
+				metrics.mu.Unlock()
+				for h, host := range hosts {
+					v := host.virtualCoordinator
+					v.mu.Lock()
+					recovering, creating, active := 0, 0, 0
+					for _, entry := range v.entries {
+						if entry.ownership != nil && entry.ownership.recovering {
+							recovering++
+						}
+						if entry.creating {
+							creating++
+						}
+						if entry.mailbox != nil {
+							active++
+						}
+					}
+					t.Logf("load progress diagnosis host=%d entries=%d recovering=%d creating=%d active=%d running=%d pending=%d fenced=%v session=%+v", h, len(v.entries), recovering, creating, active, v.running, v.pending, v.cluster.client.session.fenced.Load(), v.cluster.client.session.result.Load())
+					v.mu.Unlock()
+				}
+				for id := uint64(1); id <= 3; id++ {
+					t.Logf("load progress diagnosis coordinator=%d status=%+v", id, n.status(t, id))
+				}
+				t.Fatal("故障恢复后业务必须继续确认写入并核对读取")
+			}
 			wait(100 * time.Millisecond)
 		}
 	}
 	progress(acceptanceLoadCounts{})
 	wait(500 * time.Millisecond)
+	sample(true, true)
 	faultRandom := rand.New(rand.NewSource(seed))
 	for cycle := 0; time.Since(started) < duration || cycle == 0; cycle++ {
 		before := metrics.setPhase("host_partition")
-		sample(true)
+		sample(true, false)
 		n.partition(uint64(4 + faultRandom.Intn(2)))
 		_, before = metrics.current()
 		wait(1500 * time.Millisecond)
@@ -410,12 +487,12 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 		require.Greater(t, during.Attempted+during.ReadAttempts, before.Attempted+before.ReadAttempts, "宿主隔离期间必须实际发送请求")
 		n.partition()
 		before = metrics.setPhase("host_recovery")
-		sample(true)
+		sample(true, false)
 		progress(before)
 		for _, index := range faultRandom.Perm(3) {
 			id := uint64(index + 1)
 			before = metrics.setPhase("coordination_stop")
-			sample(true)
+			sample(true, false)
 			require.NoError(t, n.systems[id].Stop(3*time.Second))
 			_, before = metrics.current()
 			wait(500 * time.Millisecond)
@@ -431,22 +508,19 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 			}
 			_, during = metrics.current()
 			require.Greater(t, during.Attempted+during.ReadAttempts, before.Attempted+before.ReadAttempts, "协调节点停止期间必须实际发送请求")
-			o := coordinationTestConfig{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id], HeartbeatInterval: 20 * time.Millisecond, ElectionMin: time.Second, ElectionMax: 2 * time.Second}
-			seedAddress := members[id%3+1]
-			n.systems[id] = publicVirtualSystem(t, n.backends[id], vivid.WithActorSystemRemoting(n.backends[id], members[id]), testCoordinationOption(o),
-				vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterSeeds(seedAddress), vivid.WithActorSystemClusterGossipInterval(50*time.Millisecond)))
-			// 本地引用缓存绑定旧邮箱；重建后使用本次实例的协调引用查询状态。
-			n.refs[id] = n.systems[id].coordinationRef
-			require.NoError(t, n.systems[id].ClusterReady(3*time.Second).Wait())
+			restartAcceptanceLoadCoordinator(t, n, members, id)
 			n.leader(t, 1, 2, 3)
 			before = metrics.setPhase("coordination_recovery")
-			sample(true)
+			sample(true, false)
 			progress(before)
 			metrics.report.CoordinatorRestarts++
 		}
 		metrics.report.FaultCycles++
 		metrics.setPhase("steady")
 		wait(500 * time.Millisecond)
+		if time.Since(lastGCSample) >= time.Minute {
+			sample(true, true)
+		}
 	}
 	metrics.setPhase("drain")
 	stopWorkers()
@@ -492,7 +566,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 	require.GreaterOrEqual(t, total.Acked, uint64(actorCount*2))
 	require.GreaterOrEqual(t, total.ReadChecks, uint64(actorCount*2))
 	require.GreaterOrEqual(t, time.Since(started), duration)
-	sample(true)
+	sample(true, false)
 	// 只断言框架公开停止后的明确边界，资源曲线保留实采数据供长时验收分析。
 	for _, system := range append(hosts, caller) {
 		require.NoError(t, system.Stop(5*time.Second))
@@ -509,5 +583,14 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 		require.NoError(t, system.Stop(5*time.Second))
 	}
 	metrics.setPhase("stopped")
-	sample(true)
+	sample(true, false)
+	sample(true, true)
+	if path := os.Getenv("VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE"); path != "" {
+		profile, err := os.Create(path)
+		require.NoError(t, err)
+		err = pprof.WriteHeapProfile(profile)
+		closeErr := profile.Close()
+		require.NoError(t, err)
+		require.NoError(t, closeErr)
+	}
 }

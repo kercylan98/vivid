@@ -79,6 +79,9 @@ func newVirtualCoordinator(system *System) *virtualCoordinator {
 	if options.PendingMessageLimit == 0 {
 		options.PendingMessageLimit = 4096
 	}
+	if options.ActivationLimit == 0 {
+		options.ActivationLimit = 65536
+	}
 	v := &virtualCoordinator{system: system, options: options, entries: make(map[virtualKey]*virtualActivation)}
 	v.ingress.coordinator = v
 	return v
@@ -130,6 +133,9 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 		return vivid.ErrorVirtualPendingMessagesFull
 	}
 	if entry == nil {
+		if len(v.entries) >= v.options.ActivationLimit {
+			return vivid.ErrorVirtualActivationLimitReached
+		}
 		entry = newVirtualActivation(key, provider)
 		v.entries[key] = entry
 		v.waiting = append(v.waiting, entry)

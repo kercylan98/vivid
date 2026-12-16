@@ -157,7 +157,11 @@ func waitCoordinationLeader(t testing.TB, s *System) vivid.CoordinationStatus {
 	require.Eventually(t, func() bool {
 		var err error
 		status, err = s.CoordinationStatus(time.Second).Result()
-		return err == nil && status.Role == vivid.CoordinationLeader
+		if err != nil || status.Role != vivid.CoordinationLeader {
+			return false
+		}
+		result, err := s.Ask(s.coordinationRef, clusterstore.RaftRuntimeGet{Key: "coordination-ready", Timeout: time.Second}, time.Second).Result()
+		return err == nil && result.(clusterstore.RaftRuntimeRecord).Err == nil
 	}, 3*time.Second, 5*time.Millisecond)
 	return status
 }

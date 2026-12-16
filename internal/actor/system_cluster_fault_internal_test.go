@@ -131,7 +131,7 @@ func TestClusterAcceptanceNetworkMatrix(t *testing.T) {
 			delay, jitter, heartbeat time.Duration
 			electionMin, electionMax time.Duration
 		}{
-			{"local", 3 * time.Millisecond, 2 * time.Millisecond, 20 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond},
+			{"local", 3 * time.Millisecond, 2 * time.Millisecond, 20 * time.Millisecond, time.Second, 2 * time.Second},
 			{"cross_region", 50 * time.Millisecond, 20 * time.Millisecond, 100 * time.Millisecond, time.Second, 1500 * time.Millisecond},
 		} {
 			t.Run(profile.name, func(t *testing.T) {
@@ -149,6 +149,8 @@ func TestClusterAcceptanceNetworkMatrix(t *testing.T) {
 					}
 				}
 				n.setFaults(t, faults)
+				// 故障切换会关闭原连接，必须在新链路上重新确认多数派，而不能沿用旧 Leader。
+				leader = n.leader(t, 1, 2, 3)
 				for _, value := range []string{"jitter-one", "jitter-two", "jitter-three"} {
 					index := n.propose(t, leader, value)
 					n.committed(t, index, 1, 2, 3)

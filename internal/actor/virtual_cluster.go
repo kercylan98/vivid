@@ -155,6 +155,8 @@ func publicVirtualRouteError(status virtual.DeliveryStatus, err error) error {
 		return vivid.ErrorVirtualOwnershipConflict.With(err)
 	case errors.Is(err, vivid.ErrorActorSystemStopped), errors.Is(err, vivid.ErrorActorSpawnFailed), errors.Is(err, vivid.ErrorVirtualPendingMessagesFull):
 		return err
+	case errors.Is(err, vivid.ErrorVirtualActivationLimitReached):
+		return err
 	case errors.Is(err, errVirtualRouterBusy), status == virtual.DeliveryOverloaded:
 		return vivid.ErrorVirtualRouteOverloaded.With(err)
 	default:

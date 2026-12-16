@@ -47,9 +47,10 @@ type VirtualActorOptions struct {
 	IdleTimeout           time.Duration // 空闲钝化时间；0 使用 10 分钟，负值关闭自动钝化
 	ActivationConcurrency int           // 初始化与入队复核共用上限，执行复核另用同值上限；0 使用 16
 	PendingMessageLimit   int           // 等待激活或钝化结束的消息总上限；0 使用 4096
+	ActivationLimit       int           // 本系统保留的逻辑身份登记上限；0 使用 65536
 }
 
-// WithActorSystemVirtualActorOptions 配置虚拟 Actor；负数并发或等待上限在 Start 时返回错误。
+// WithActorSystemVirtualActorOptions 配置虚拟 Actor；负数并发、等待或身份登记上限在 Start 时返回错误。
 func WithActorSystemVirtualActorOptions(options VirtualActorOptions) ActorSystemOption {
 	return func(opts *ActorSystemOptions) {
 		opts.VirtualActorOptions = options

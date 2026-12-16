@@ -30,7 +30,7 @@ $summary = [ordered]@{
     packageParallelism = $PackageParallelism; maxProcs = $MaxProcs
     timeoutMinutes = $TimeoutMinutes; storageRounds = $StorageRounds
     loadSeconds = $LoadSeconds; loadActors = $LoadActors; loadWorkers = $LoadWorkers
-    loadReport = $null
+    loadReport = $null; heapProfile = $null
     command = @(); exitCode = $null; packagesPassed = 0; testsPassed = 0
     failedTests = @(); missingScenarios = @(); error = $null
 }
@@ -43,7 +43,7 @@ function Get-SourceManifest {
             Get-ChildItem -LiteralPath (Join-Path $repo $directory) -File -Filter '*.go' -Recurse
         }
     )
-    $files = [string[]](@('go.mod', 'go.sum') + @(
+    $files = [string[]](@('go.mod', 'go.sum', 'scripts/validate.ps1') + @(
         $sources | ForEach-Object { [IO.Path]::GetRelativePath($repo, $_.FullName).Replace('\', '/') }
     ))
     [Array]::Sort($files, [StringComparer]::Ordinal)
@@ -67,7 +67,8 @@ $exitCode = 1
 $previousDirectory = Get-Location
 $savedEnvironment = @{}
 foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'VIVID_STORAGE_ACCEPTANCE_ROUNDS', 'VIVID_STORAGE_ACCEPTANCE_SEED',
-    'VIVID_LOAD_ACCEPTANCE_DURATION', 'VIVID_LOAD_ACCEPTANCE_ACTORS', 'VIVID_LOAD_ACCEPTANCE_WORKERS', 'VIVID_LOAD_ACCEPTANCE_SEED')) {
+    'VIVID_LOAD_ACCEPTANCE_DURATION', 'VIVID_LOAD_ACCEPTANCE_ACTORS', 'VIVID_LOAD_ACCEPTANCE_WORKERS', 'VIVID_LOAD_ACCEPTANCE_SEED',
+    'VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
@@ -81,6 +82,7 @@ try {
         $env:VIVID_LOAD_ACCEPTANCE_ACTORS = "$LoadActors"
         $env:VIVID_LOAD_ACCEPTANCE_WORKERS = "$LoadWorkers"
         $env:VIVID_LOAD_ACCEPTANCE_SEED = $(if ($Seed -eq 'off') { '1' } else { $Seed })
+        $env:VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE = Join-Path $OutputDirectory 'heap.pprof'
     }
     # 禁止自动换用其他工具链；开发者本机及 CI 均须实际提供 Go 1.27。
     $env:GOTOOLCHAIN = 'local'
@@ -166,6 +168,15 @@ try {
                 $report.workers -ne $LoadWorkers -or "$($report.seed)" -ne $loadSeed) {
                 throw '负载报告参数与本次调用不一致。'
             }
+            if (-not (@($report.samples | Where-Object { $_.after_gc -and $_.phase -eq 'baseline' }).Count) -or
+                -not (@($report.samples | Where-Object { $_.after_gc -and $_.phase -eq 'stopped' }).Count)) {
+                throw '负载报告缺少基线或停止后的 GC 采样。'
+            }
+            if (-not (Test-Path -LiteralPath $env:VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE) -or
+                (Get-Item -LiteralPath $env:VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE).Length -eq 0) {
+                throw '持续负载未生成停止后的堆剖析。'
+            }
+            $summary.heapProfile = 'heap.pprof'
         }
         if ($Mode -eq 'Acceptance') {
             # go test 在表达式未命中测试时也成功；逐项检查，避免验收场景被静默删除。

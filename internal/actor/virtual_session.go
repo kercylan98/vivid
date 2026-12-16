@@ -171,7 +171,18 @@ func (s *virtualSessionKeeper) wait(ctx context.Context) bool {
 func (s *virtualSessionKeeper) rotateOwner() bool {
 	v := s.client.control.system.virtualCoordinator
 	v.mu.Lock()
-	eligible := v.gate != nil && v.gate.backend == s.client && !v.closed && v.drain == nil && len(v.entries) == 0
+	eligible := v.gate != nil && v.gate.backend == s.client && !v.closed && v.drain == nil && s.fenced.Load() && v.running == 0
+	if eligible {
+		for key, entry := range v.entries {
+			state := entry.ownership
+			// 永久封禁后旧会话不能再取得归属；已无实例或在途工作的恢复证据不应阻止轮换。
+			if state != nil && state.recovering && !state.retiring && !state.checking && state.after == nil && len(state.deliveries) == 0 &&
+				!entry.creating && entry.mailbox == nil && len(entry.queue) == 0 && len(entry.activating) == 0 {
+				delete(v.entries, key)
+			}
+		}
+		eligible = len(v.entries) == 0
+	}
 	v.mu.Unlock()
 	if !eligible {
 		return false
@@ -182,7 +193,7 @@ func (s *virtualSessionKeeper) rotateOwner() bool {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.closed || v.drain != nil || len(v.entries) != 0 {
+	if v.closed || v.drain != nil || !s.fenced.Load() || v.running != 0 || len(v.entries) != 0 {
 		return false
 	}
 	s.owner.Store(&owner)

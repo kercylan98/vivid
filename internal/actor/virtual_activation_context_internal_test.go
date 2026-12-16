@@ -107,7 +107,7 @@ func TestVirtualActivationContext_TCPGenerationAndDelayedFencedWrite(t *testing.
 	observed := make(chan activationContextObservation, 16)
 	var providers atomic.Int32
 	owner := publicVirtualSystem(t, address, testCoordinationOption(o),
-		testVirtualRoutingOption(virtualClusterTestOptions{}),
+		testVirtualRoutingOption(virtualClusterTestOptions{GossipInterval: 50 * time.Millisecond}),
 		vivid.WithActorSystemVirtualActorOptions(vivid.VirtualActorOptions{IdleTimeout: time.Hour}),
 		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
 			providers.Add(1)
@@ -127,8 +127,9 @@ func TestVirtualActivationContext_TCPGenerationAndDelayedFencedWrite(t *testing.
 		})))
 	waitCoordinationLeader(t, owner)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), testVirtualRoutingOption(virtualClusterTestOptions{
-		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": address},
+		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": address}, GossipInterval: 50 * time.Millisecond,
 	}))
+	waitVirtualControlReady(t, owner, caller)
 	identity := caller.VirtualRef("worker", "one")
 	firstRef, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)

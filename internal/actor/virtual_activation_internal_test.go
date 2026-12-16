@@ -99,6 +99,25 @@ func TestVirtualActivation_TCPConcurrentColdRouteAndPassivation(t *testing.T) {
 	require.EqualValues(t, 2, providers.Load())
 }
 
+func TestVirtualActivation_TCPIdentityLimit(t *testing.T) {
+	n := newRaftRuntimeNetwork(t, false, nil)
+	n.leader(t, 1, 2, 3)
+	_, ownerClient := newRoutedOwner(t, n, 4, make(chan routedObservation, 4), func(s *System, _ *virtualOwnershipClient) {
+		s.virtualCoordinator.options.ActivationLimit = 1
+	})
+	caller := newRemoteControlSystemAt(t, n, 5, nil)
+	client := remoteOwnershipClient(t, caller, n)
+	key := virtualKey{"worker", "one"}
+	first, err := client.activate(context.Background(), key, ownerClient.currentOwner(), 0)
+	require.NoError(t, err)
+	_, err = client.activate(context.Background(), virtualKey{"worker", "two"}, ownerClient.currentOwner(), 0)
+	require.ErrorIs(t, err, vivid.ErrorVirtualActivationLimitReached)
+	require.ErrorIs(t, publicVirtualRouteError(0, err), vivid.ErrorVirtualActivationLimitReached)
+	next, err := client.activate(context.Background(), key, ownerClient.currentOwner(), first.Generation)
+	require.NoError(t, err)
+	require.Equal(t, first, next, "满额不阻止已有身份就绪复核")
+}
+
 func TestVirtualActivation_ClaimIsNotReadyAndStopEndsWaiting(t *testing.T) {
 	for _, stop := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ready", true: "stop"}[stop], func(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"github.com/kercylan98/vivid/internal/clusterstore"
 	"github.com/kercylan98/vivid/internal/remoting"
 	"github.com/kercylan98/vivid/pkg/log"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -266,30 +267,34 @@ func (n *raftRuntimeNetwork) status(t *testing.T, id uint64) clusterstore.RaftRu
 func (n *raftRuntimeNetwork) leader(t *testing.T, ids ...uint64) uint64 {
 	t.Helper()
 	var leader uint64
-	require.Eventually(t, func() bool {
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
 		leader = 0
+		statuses := make(map[uint64]clusterstore.RaftRuntimeStatus, len(ids))
 		for _, id := range ids {
 			result, err := n.systems[id].Ask(n.refs[id], clusterstore.RaftRuntimeStatusRequest{}, time.Second).Result()
-			if err != nil {
-				return false
+			if !assert.NoError(check, err, "节点 %d 状态查询失败", id) {
+				return
 			}
 			status := result.(clusterstore.RaftRuntimeStatus)
-			if status.Err != nil {
-				return false
+			statuses[id] = status
+			if !assert.NoError(check, status.Err, "节点 %d 状态异常: %+v", id, status) {
+				return
 			}
 			if status.Role == clusterstore.RaftLeader {
-				if leader != 0 {
-					return false
+				if !assert.Zero(check, leader, "同一观察轮出现多个 Leader: %+v", statuses) {
+					return
 				}
 				leader = id
 			}
 		}
-		if leader == 0 {
-			return false
+		if !assert.NotZero(check, leader, "未观察到 Leader: %+v", statuses) {
+			return
 		}
 		// 当选状态可能早于本任空操作提交；先确认一次多数派读取，再开始后续业务场景。
 		result, err := n.systems[leader].Ask(n.refs[leader], clusterstore.RaftRuntimeGet{Key: "runtime-ready", Timeout: 500 * time.Millisecond}, time.Second).Result()
-		return err == nil && result.(clusterstore.RaftRuntimeRecord).Err == nil
+		if assert.NoError(check, err, "Leader %d 多数派读取请求失败: %+v", leader, statuses) {
+			assert.NoError(check, result.(clusterstore.RaftRuntimeRecord).Err, "Leader %d 多数派未就绪: %+v", leader, statuses)
+		}
 	}, 8*time.Second, 20*time.Millisecond)
 	return leader
 }
