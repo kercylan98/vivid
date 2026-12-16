@@ -28,7 +28,7 @@ type ActorSystem interface {
 
 	// Start 同步初始化 ActorSystem 运行时及内部组件。
 	// 启用 Remoting 时，成功返回表示监听已创建；监听失败返回包含底层原因的启动错误。
-	// Actor 的 OnLaunch 和集群加入仍异步执行，初始加入结果通过 ClusterReady 等待。
+	// Actor 的 OnLaunch 和集群加入仍异步执行，集群路由自行协调首次发现。
 	// 启动失败会尝试停止已创建的组件；失败实例不可重启，应重新创建系统。
 	Start() error
 
@@ -66,68 +66,15 @@ type ActorSystem interface {
 	// 创建子 Actor 时应在所属 Actor 的消息处理流程内调用 ActorContext.ActorOf。
 	ActorOf(actor Actor, options ...ActorOption) (ActorRef, error)
 
-	// VirtualRef 创建以 (kind, name) 标识的逻辑引用，首次投递时按需激活。
-	// 默认仅本地；通过 WithActorSystemClusterVirtualActors 启用后 Tell/Ask 按集群归属路由。
-	// 引用不绑定位置，失效托管会话可按需接管；业务状态恢复与外部写入隔离由业务实现。
-	VirtualRef(kind string, name string) ActorRef
-
-	// DrainVirtualActors 永久关闭本节点的虚拟激活与业务准入，按普通邮箱顺序终止已有实例并等待归属释放。
-	// 不停止系统、协调服务或发送端路由；不迁移业务状态，也不等待 Stash 或异步业务完成。
-	// 省略 timeout 使用 StopTimeout，非正值一直等待；超时不撤销排空，重复调用等待同一次结果。
-	// 须在本系统 Actor 的消息线程、创建及收尾回调之外调用；Stop 可中断排空等待。
-	DrainVirtualActors(timeout ...time.Duration) error
-
-	// LookupVirtualActorOwnership 一致性查询归属，不激活业务，不使用位置缓存；须启用集群虚拟路由。
-	// 省略或非正 timeout 使用路由 Timeout，正值覆盖本次总预算；取消只结束等待。
-	LookupVirtualActorOwnership(kind, name string, timeout ...time.Duration) Future[VirtualActorOwnership]
-
-	// RevokeVirtualActorOwnership 在调用方已停止或可靠隔离旧所有者后，按完整快照和代次撤销归属。
-	// 不停止旧 Actor、不启动新实例、不重发未知写入；不匹配返回 ErrorVirtualOwnershipConflict。
-	// 成功返回 true；随后新逻辑调用可重新激活。等待预算与 LookupVirtualActorOwnership 相同。
-	RevokeVirtualActorOwnership(expected VirtualActorOwnership, timeout ...time.Duration) Future[bool]
-
 	// Probe 查询指定 Actor 的框架可用状态；重启初始化中或重启失败的 Actor 不可用。
 	// 本地直接查询，远程通过传输层应答；不执行用户行为，不保证业务健康或后续投递成功。
 	// 远程等待沿用 Ask：省略 timeout 使用系统默认值，首个值 <= 0 时不设超时；超时不撤销已投递请求。
 	// 本系统停止完成后返回 [ErrorActorSystemStopped]。
 	Probe(ref ActorRef, timeout ...time.Duration) Future[*Heartbeat]
 
-	// ClusterSnapshot 查询本地成员及可达性观察，超时规则与 Ask 相同；查询不会探测远端节点。
-	// 未启动、已停止或未启用集群时，Future 返回相应错误。
-	ClusterSnapshot(timeout ...time.Duration) Future[ClusterSnapshot]
-
-	// ClusterReady 等待本次启动的初始加入结果；省略超时或传入 <= 0 时等待至结果完成或系统停止。
-	// 正超时或 Close 只结束当前调用的等待，不取消节点加入；成功结果不代表持续健康。
-	ClusterReady(timeout ...time.Duration) Future[ClusterJoinResult]
-
-	// CoordinationStatus 查询托管协调节点的本地状态，等待规则沿用 Ask。
-	// 运行期持久化在途时返回最近完成的状态，不等待该次 I/O，也不保证节点健康。
-	// Leader 仅为本地观察，不保证当前仍有多数派；启动成功也不等于选主完成。
-	// 业务收尾中仍可查询，协调节点停止后返回错误；未启用时返回 ErrorCoordinationNotEnabled。
-	CoordinationStatus(timeout ...time.Duration) Future[CoordinationStatus]
-
-	// CoordinationConfiguration 查询本地托管节点的稳定配置与联合目标，等待规则沿用 Ask。
-	CoordinationConfiguration(timeout ...time.Duration) Future[CoordinationConfiguration]
-
-	// PrepareCoordinationLearner 在本地托管 Leader 上登记并预留 Learner；不自动转发或接纳。
-	// Reserved 结果可作为新节点的 ClusterCoordinationOptions.Bootstrap。
-	PrepareCoordinationLearner(request CoordinationLearnerRequest) Future[CoordinationLearnerPreparation]
-
-	// CoordinationLearner 查询本地已应用的准备阶段，不写入或等待远端，不提供线性一致读。
-	CoordinationLearner(id uint64, timeout ...time.Duration) Future[CoordinationLearnerPreparation]
-
-	// AdmitCoordinationLearner 在本地Leader等待预留确认并正式接纳，不改变投票集合。
-	// 预算沿用 admission.Timeout；结果未知后查询 CoordinationLearner 与 CoordinationConfiguration。
-	AdmitCoordinationLearner(admission CoordinationLearnerAdmission) Future[CoordinationConfigurationResult]
-
-	// ReplaceCoordinationMember 在本地Leader保存一次替换意图，正式接纳并追平后自动完成联合变更。
-	// 成功仅表示意图已提交；通过 CoordinationConfiguration 查询进展，超时不撤销意图。
-	ReplaceCoordinationMember(request CoordinationMemberReplacement) Future[CoordinationMemberReplacementStatus]
-
-	// ChangeCoordinationConfiguration 在本地托管 Leader 上提交一次完整目标，不自动转发或重试。
-	// 成功等待稳定并应用；变更预算由 change.Timeout 控制，不套用默认 Ask 超时。
-	// 结果未知时先查询实际配置，不能盲目重发；Close 只结束当前等待。
-	ChangeCoordinationConfiguration(change CoordinationConfigurationChange) Future[CoordinationConfigurationResult]
+	// Cluster 返回本系统固定的集群入口，可在启动前取得并保留。
+	// 提供逻辑虚拟引用与命名空间存储，不需要预先查询成员或等待加入。
+	Cluster() Cluster
 }
 
 // PrimaryActorSystem 定义了“主”ActorSystem 的扩展接口，代表系统的具体实现，提供创建子 Actor 的能力。

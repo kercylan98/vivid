@@ -60,7 +60,7 @@ func Restore(data []byte) (*Store, error) {
 	index := binary.LittleEndian.Uint64(payload[4:])
 	count := binary.LittleEndian.Uint32(payload[12:])
 	payload = payload[16:]
-	if version != snapshotVersion || count > maxEntries || uint64(count)*16 > uint64(len(payload)) {
+	if version != snapshotVersion || count > maxEntries+maxBusinessEntries || uint64(count)*16 > uint64(len(payload)) {
 		return nil, ErrInvalidSnapshot
 	}
 	store := &Store{index: index}
@@ -80,6 +80,9 @@ func Restore(data []byte) (*Store, error) {
 		}
 		key := string(payload[:keyBytes])
 		if !validKey(key) {
+			return nil, ErrInvalidSnapshot
+		}
+		if strings.HasPrefix(key, businessPrefix) && !validBusinessKey(key) {
 			return nil, ErrInvalidSnapshot
 		}
 		if key == memberRegistrationKey && !validMemberRegistration(payload[keyBytes:keyBytes+valueBytes]) {
@@ -103,9 +106,14 @@ func Restore(data []byte) (*Store, error) {
 		if _, exists := store.records[key]; exists {
 			return nil, ErrInvalidSnapshot
 		}
-		store.bytes += int(keyBytes + valueBytes)
-		if store.bytes > maxStateBytes {
+		if !store.hasCapacity(key, int(valueBytes)) {
 			return nil, ErrInvalidSnapshot
+		}
+		cost := int(keyBytes + valueBytes)
+		store.bytes += cost
+		if strings.HasPrefix(key, businessPrefix) {
+			store.businessBytes += cost
+			store.businessEntries++
 		}
 		store.records[key] = Record{Value: bytes.Clone(payload[keyBytes : keyBytes+valueBytes]), Revision: revision}
 		if strings.HasPrefix(key, learnerReservationPrefix) {

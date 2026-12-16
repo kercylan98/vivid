@@ -2,6 +2,7 @@ package actor
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,6 +58,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 		eventStreamScope:     new(eventStreamScope),
 	}
 
+	system.cluster.system = system
 	system.options.Context, system.cancel = context.WithCancel(system.options.Context)
 
 	system.eventStream = newEventStream(system)
@@ -64,10 +66,12 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 	// 在任何 Actor 回调启动前固定协调器引用，启动期间不再并发替换路由入口。
 	system.virtualCoordinator = newVirtualCoordinator(system)
 	system.virtualCoordinator.clusterError = system.initializeVirtualCluster()
+	system.cluster.storeError = system.cluster.initializeStore()
 	return system
 }
 
 type System struct {
+	cluster                cluster                                           // 固定集群入口，供虚拟引用与业务存储使用
 	*Context                                                                 // ActorSystem 本身就表示了根 Actor
 	codec                  *serialization.VividCodec                         // 内部消息编解码器
 	actorCreations         sync.WaitGroup                                    // 状态锁内接纳创建，关闭准入后等待全部创建及回调返回
@@ -301,9 +305,9 @@ func (s *System) Start() error {
 			return vivid.ErrorActorSystemStartFailed.With(err).With(s.Stop(s.options.StopTimeout))
 		}
 	}
-	if s.virtualCoordinator.clusterError != nil {
+	if err := errors.Join(s.virtualCoordinator.clusterError, s.cluster.storeError); err != nil {
 		s.completeStart()
-		return vivid.ErrorActorSystemStartFailed.With(s.virtualCoordinator.clusterError).With(s.Stop(s.options.StopTimeout))
+		return vivid.ErrorActorSystemStartFailed.With(err).With(s.Stop(s.options.StopTimeout))
 	}
 	s.Logger().Debug("actor system starting")
 
@@ -708,6 +712,6 @@ func (s *System) AskWithSender(sender vivid.ActorRef, recipient vivid.ActorRef, 
 	return s.askWithSender(false, sender, recipient, message, timeout...)
 }
 
-func (s *System) VirtualRef(kind string, name string) vivid.ActorRef {
+func (s *System) virtualRef(kind string, name string) vivid.ActorRef {
 	return virtual.NewIdentity(kind, name)
 }

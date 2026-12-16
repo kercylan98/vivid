@@ -71,7 +71,10 @@ func TestActor_GossipDataCenterTCPRelay(t *testing.T) {
 	require.NoError(t, err)
 	pong := message.(*gossipmessages.Pong)
 	assert.Equal(t, "dc-b", pong.Info.DataCenter, "实际注册 Codec 的 Pong 保留发送方机房")
-	assert.Equal(t, "dc-a", pong.MemberList.Get(origin.ID).DataCenter)
+	require.Eventually(t, func() bool {
+		result, queryErr := systems[1].Ask(refs[1], gossip.TestSnapshotRequest{}, time.Second).Result()
+		return queryErr == nil && result.(gossip.SnapshotResponse).View.Members().Get(origin.ID) != nil
+	}, 3*time.Second, 10*time.Millisecond)
 	message, err = systems[1].Ask(refs[1], gossip.TestSnapshotRequest{}, time.Second).Result()
 	require.NoError(t, err)
 	relay := message.(gossip.SnapshotResponse)
@@ -81,19 +84,23 @@ func TestActor_GossipDataCenterTCPRelay(t *testing.T) {
 	require.NoError(t, err)
 	pong = message.(*gossipmessages.Pong)
 	assert.Empty(t, pong.Info.DataCenter, "未声明的机房保持空值")
-	assert.Equal(t, "dc-a", pong.MemberList.Get(origin.ID).DataCenter)
-	assert.Equal(t, "dc-b", pong.MemberList.Get(relay.ID).DataCenter)
-	select {
-	case snapshot := <-events:
-		originMember, found := snapshot.Member(origin.ID)
-		require.True(t, found)
-		assert.Equal(t, "dc-a", originMember.DataCenter, "转发声明进入成员事件")
-		relayMember, found := snapshot.Member(relay.ID)
-		require.True(t, found)
-		assert.Equal(t, "dc-b", relayMember.DataCenter)
-	case <-time.After(time.Second):
-		t.Fatal("relayed member event not received")
-	}
+	// 转发仅提供线索，C 核实各个地址后分别发布成员事件。
+	require.Eventually(t, func() bool {
+		for {
+			select {
+			case snapshot := <-events:
+				originMember, hasOrigin := snapshot.Member(origin.ID)
+				relayMember, hasRelay := snapshot.Member(relay.ID)
+				if hasOrigin && hasRelay {
+					assert.Equal(t, "dc-a", originMember.DataCenter)
+					assert.Equal(t, "dc-b", relayMember.DataCenter)
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	}, 3*time.Second, 10*time.Millisecond)
 	message, err = systems[2].Ask(refs[2], gossip.TestSnapshotRequest{}, time.Second).Result()
 	require.NoError(t, err)
 	observed, found := message.(gossip.SnapshotResponse).Snapshot.Member(origin.ID)

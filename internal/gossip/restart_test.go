@@ -180,15 +180,15 @@ func TestActor_GossipSameAddressRestart(t *testing.T) {
 			require.NotEqual(t, oldID, newID)
 			require.Eventually(t, func() bool {
 				a, b := current.snapshot(t), peer.snapshot(t)
-				return len(a.Members) == 3 && a.Fingerprint == b.Fingerprint &&
+				return len(a.Members) == 2 && a.Fingerprint == b.Fingerprint &&
 					a.Members[newID].Status == endpoint.StatusUp && a.Members[newID].Revision == 2 &&
-					a.Members[oldID].Status == oldStatus && a.Members[oldID].Revision == oldRevision &&
+					a.Members[oldID].Address == "" && b.Members[oldID].Address == "" &&
 					b.Members[newID].Reachability == vivid.ClusterReachabilityReachable &&
 					b.Members[oldID].Reachability != vivid.ClusterReachabilityReachable
 			}, 8*time.Second, 50*time.Millisecond)
 			for _, process := range []*restartProcess{current, peer} {
 				snapshot := process.snapshot(t)
-				assert.Equal(t, addresses[0], snapshot.Members[oldID].Address)
+				assert.NotContains(t, snapshot.Members, oldID)
 				assert.Equal(t, addresses[0], snapshot.Members[newID].Address)
 			}
 			t.Logf("same address recovered with independent revisions: old=%s/%d new=UP/2", oldStatus, oldRevision)
@@ -196,4 +196,39 @@ func TestActor_GossipSameAddressRestart(t *testing.T) {
 			peer.stop(t, true)
 		})
 	}
+}
+
+func TestActor_GossipRestartHistoryBounded(t *testing.T) {
+	var addresses []string
+	for range 2 {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		addresses = append(addresses, listener.Addr().String())
+		require.NoError(t, listener.Close())
+	}
+	current := startRestartProcess(t, addresses[0], "")
+	peer := startRestartProcess(t, addresses[1], addresses[0])
+	var retired []string
+	for round := range 9 {
+		id := current.snapshot(t).ID
+		require.Eventually(t, func() bool {
+			a, b := current.snapshot(t), peer.snapshot(t)
+			return len(a.Members) == 2 && len(b.Members) == 2 && a.Fingerprint == b.Fingerprint &&
+				b.Members[id].Reachability == vivid.ClusterReachabilityReachable
+		}, 8*time.Second, 20*time.Millisecond)
+		for _, process := range []*restartProcess{current, peer} {
+			snapshot := process.snapshot(t)
+			for _, old := range retired {
+				require.NotContains(t, snapshot.Members, old, "新节点不导入历史实例，存活节点同步清理")
+			}
+		}
+		if round == 8 {
+			break
+		}
+		retired = append(retired, id)
+		current.stop(t, false)
+		current = startRestartProcess(t, addresses[0], "")
+	}
+	current.stop(t, true)
+	peer.stop(t, true)
 }

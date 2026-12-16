@@ -10,6 +10,7 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/pkg/bootstrap"
+	"github.com/kercylan98/vivid/pkg/clusteradmin"
 )
 
 type counterMessage struct {
@@ -91,8 +92,12 @@ func run() (err error) {
 	ticker, deadline := time.NewTicker(20*time.Millisecond), time.NewTimer(5*time.Second)
 	defer ticker.Stop()
 	defer deadline.Stop()
+	admin, adminErr := clusteradmin.New(owner)
+	if adminErr != nil {
+		return adminErr
+	}
 	for {
-		status, statusErr := owner.CoordinationStatus(time.Second).Result()
+		status, statusErr := admin.Status(time.Second).Result()
 		if statusErr != nil {
 			return statusErr
 		}
@@ -113,11 +118,7 @@ func run() (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, client.Stop(5*time.Second)) }()
-	// 首次选址使用本地成员视图，先等待加入包含业务节点的集群。
-	if err = client.ClusterReady(5 * time.Second).Wait(); err != nil {
-		return err
-	}
-	result, err := client.Ask(client.VirtualRef("counter", "one"), &counterMessage{Delta: 2}, 5*time.Second).Result()
+	result, err := client.Ask(client.Cluster().VirtualRef("counter", "one"), &counterMessage{Delta: 2}, 5*time.Second).Result()
 	if err != nil {
 		return err
 	}
@@ -129,15 +130,19 @@ func run() (err error) {
 		return fmt.Errorf("计数器返回异常消息：%T", result)
 	}
 	fmt.Printf("counter/one: %d (generation=%d)\n", reply.Total, reply.Generation)
-	ownership, err := client.LookupVirtualActorOwnership("counter", "one").Result()
+	clientAdmin, err := clusteradmin.New(client)
+	if err != nil {
+		return err
+	}
+	ownership, err := clientAdmin.LookupOwnership("counter", "one").Result()
 	if err != nil {
 		return err
 	}
 	fmt.Printf("ownership: exists=%t address=%s generation=%d\n", ownership.Exists, ownership.OwnerAddress, ownership.Generation)
-	if err := owner.DrainVirtualActors(5 * time.Second); err != nil {
+	if err := admin.DrainVirtualActors(5 * time.Second); err != nil {
 		return err
 	}
-	ownership, err = client.LookupVirtualActorOwnership("counter", "one").Result()
+	ownership, err = clientAdmin.LookupOwnership("counter", "one").Result()
 	if err != nil {
 		return err
 	}

@@ -219,6 +219,7 @@ func TestActor_GossipReachabilityRequiresRoundTrip(t *testing.T) {
 	ping.Version.Update(relay.ID(), 2)
 	pong = gossipmessages.NewPong("vivid-test", gossipmessages.GossipTypeCycleSYNC, relay, ping.MemberList, ping.Version)
 	ctx.sender = relay.ActorRef
+	a.confirmMember(relay, 2, time.Now())
 	pong.ProbeSequence = a.reachability.begin(relay.ActorRef, a.view.Members(), time.Now(), time.Second, 1)
 	pong.ProbeOriginID = local.ID()
 	a.onPong(ctx, pong)

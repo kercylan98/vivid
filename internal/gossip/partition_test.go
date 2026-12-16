@@ -197,6 +197,7 @@ func TestActor_GossipPartitionRecovery(t *testing.T) {
 					vivid.WithActorSystemClusterMaxConcurrentProbes(3),
 					vivid.WithActorSystemClusterProbeTimeout(150*time.Millisecond),
 					vivid.WithActorSystemClusterReachabilityTTL(3*time.Second),
+					vivid.WithActorSystemClusterMemberRetention(2*time.Second),
 					vivid.WithActorSystemClusterGracefulShutdownTimeout(time.Second),
 				)
 				member := gossip.NewSnapshotActor(opts)
@@ -288,17 +289,20 @@ func TestActor_GossipPartitionRecovery(t *testing.T) {
 			}
 			if initiallyBlocked {
 				waitMembers(2)
-				network.mu.Lock()
-				rejected := network.rejected
-				network.mu.Unlock()
-				require.Positive(t, rejected, "必须确认跨机房连接确实被拦截")
+				require.Eventually(t, func() bool {
+					network.mu.Lock()
+					defer network.mu.Unlock()
+					return network.rejected > 0
+				}, 3*time.Second, 10*time.Millisecond, "必须确认跨机房连接确实被拦截")
 			} else {
 				waitMembers(4)
 				waitReachability(vivid.ClusterReachabilityReachable)
 				network.partition(true)
 				waitReachability(vivid.ClusterReachabilityUnreachable)
 			}
-			// 隔离稳定后记录跨机房 Ping 数；成员 UP 不代表链路可达。
+			// 分区超过保留预算后回收跨机房记录，恢复时必须重新发现与核实。
+			waitMembers(2)
+			// 隔离稳定后记录跨机房 Ping 数。
 			time.Sleep(300 * time.Millisecond)
 			counts := make([]map[string]uint64, 4)
 			ackCounts := make([]uint64, 4)

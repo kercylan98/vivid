@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load')]
+    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load', 'MultiRegion')]
     [string] $Mode = 'Acceptance',
     [ValidateRange(1, 100)] [int] $Count = 1,
     [ValidatePattern('^(off|0|[1-9][0-9]{0,17})$')] [string] $Seed = '1',
@@ -11,6 +11,7 @@ param(
     [ValidateRange(5, 1800)] [int] $LoadSeconds = 120,
     [ValidateRange(2, 256)] [int] $LoadActors = 8,
     [ValidateRange(1, 16)] [int] $LoadWorkers = 2,
+    [ValidateRange(0, 100)] [int] $RegionDelayMilliseconds = 50,
     [string] $OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ('vivid-validation-' + [guid]::NewGuid()))
 )
 
@@ -31,6 +32,7 @@ $summary = [ordered]@{
     timeoutMinutes = $TimeoutMinutes; storageRounds = $StorageRounds
     loadSeconds = $LoadSeconds; loadActors = $LoadActors; loadWorkers = $LoadWorkers
     loadReport = $null; heapProfile = $null
+    regionDelayMilliseconds = $RegionDelayMilliseconds; multiRegionReport = $null
     command = @(); exitCode = $null; packagesPassed = 0; testsPassed = 0
     failedTests = @(); missingScenarios = @(); error = $null
 }
@@ -68,12 +70,19 @@ $previousDirectory = Get-Location
 $savedEnvironment = @{}
 foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'VIVID_STORAGE_ACCEPTANCE_ROUNDS', 'VIVID_STORAGE_ACCEPTANCE_SEED',
     'VIVID_LOAD_ACCEPTANCE_DURATION', 'VIVID_LOAD_ACCEPTANCE_ACTORS', 'VIVID_LOAD_ACCEPTANCE_WORKERS', 'VIVID_LOAD_ACCEPTANCE_SEED',
-    'VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE')) {
+    'VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE', 'VIVID_MULTIREGION_ACCEPTANCE', 'VIVID_MULTIREGION_DELAY_MS')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
 try {
     Set-Location $repo
+    # 显式入口之外始终禁用地域演练，避免继承调用方环境而隐式增加运行成本。
+    Remove-Item Env:VIVID_MULTIREGION_ACCEPTANCE -ErrorAction SilentlyContinue
+    if ($Mode -eq 'MultiRegion') {
+        if ($Count -ne 1) { throw '三地域演练使用一个集群连续运行，Count 必须为 1。' }
+        $env:VIVID_MULTIREGION_ACCEPTANCE = '1'
+        $env:VIVID_MULTIREGION_DELAY_MS = "$RegionDelayMilliseconds"
+    }
     if ($Mode -eq 'Load') {
         if ($Count -ne 1) { throw '持续负载使用一个集群连续运行，Count 必须为 1。' }
         if ($LoadWorkers -gt $LoadActors) { throw 'LoadWorkers 不能超过 LoadActors。' }
@@ -118,12 +127,16 @@ try {
             }
             'Race' { $goArguments += '-race' }
             'Acceptance' {
-                $packages = @('./internal/actor', './internal/clusterstore', './pkg/bootstrap')
-                $goArguments += '-run=^(TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestVirtualBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualActorBackup_.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $packages = @('./internal/actor', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin')
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
                 $goArguments += '-run=^TestClusterAcceptance_ContinuousLoad$'
+            }
+            'MultiRegion' {
+                $packages = @('./internal/actor')
+                $goArguments += '-run=^TestClusterAcceptance_MultiRegion$'
             }
         }
         $goArguments += $packages
@@ -139,10 +152,14 @@ try {
     if ($Mode -ne 'Vet') {
         $passedTests = [Collections.Generic.HashSet[string]]::new()
         $loadOutput = [Text.StringBuilder]::new()
+        $regionOutput = [Text.StringBuilder]::new()
         foreach ($line in [IO.File]::ReadLines($stdoutPath)) {
             $event = $line | ConvertFrom-Json
             if ($Mode -eq 'Load' -and $event.Test -eq 'TestClusterAcceptance_ContinuousLoad' -and $event.Output) {
                 [void]$loadOutput.Append($event.Output)
+            }
+            if ($Mode -eq 'MultiRegion' -and $event.Test -eq 'TestClusterAcceptance_MultiRegion' -and $event.Output) {
+                [void]$regionOutput.Append($event.Output)
             }
             if ($event.Action -eq 'pass') {
                 if ($event.Test) { $summary.testsPassed++; [void]$passedTests.Add($event.Test) }
@@ -178,9 +195,61 @@ try {
             }
             $summary.heapProfile = 'heap.pprof'
         }
+        if ($Mode -eq 'MultiRegion') {
+            $regionMatches = [regex]::Matches($regionOutput.ToString(), 'VIVID_MULTIREGION_REPORT (\{[^\r\n]*\})')
+            if ($regionMatches.Count -ne 1) { throw '三地域演练没有产生唯一报告。' }
+            $report = $regionMatches[0].Groups[1].Value | ConvertFrom-Json
+            $summary.multiRegionReport = 'multiregion-report.json'
+            $report | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.multiRegionReport)
+            if (-not $passedTests.Contains('TestClusterAcceptance_MultiRegion')) { throw '三地域演练未通过；保留报告用于诊断。' }
+            if ($report.delay_milliseconds -ne $RegionDelayMilliseconds -or
+                $report.routing_timeout_milliseconds -ne (6000 + $RegionDelayMilliseconds * 300) -or
+                $report.jitter_milliseconds -ne [Math]::Floor($RegionDelayMilliseconds * 2 / 5)) {
+                throw '三地域报告延迟参数与本次调用不一致。'
+            }
+            $expectedPhases = @('all_regions', 'region_partition', 'region_recovery', 'coordinator_restart', 'coordinator_recovery')
+            if (($report.phases.name -join ',') -ne ($expectedPhases -join ',') -or
+                $report.isolated_region -notin @(0, 1, 2) -or $report.restarts -ne 1 -or $report.takeovers -ne 1 -or
+                $report.failbacks -ne 1 -or $report.cross_region_reads -ne 6 -or $report.continued_writes -ne 2 -or
+                $report.intraregion_checks -ne 1 -or $report.minority_rejections -ne 2 -or
+                $report.audited -lt 3 -or $report.kv_records -lt 3 -or $report.rejected_connections -le 0 -or
+                ($RegionDelayMilliseconds -gt 0 -and $report.delayed_frames -le 0)) {
+                throw '三地域报告缺少完整故障阶段、自动接管、原 WAL 重启或数据核对证据。'
+            }
+            $attempts = 0
+            foreach ($phase in $report.phases) {
+                if ($phase.regions.Count -ne 3) { throw '三地域报告节点分组不完整。' }
+                for ($region = 0; $region -lt 3; $region++) {
+                    $progress = $phase.regions[$region]
+                    $attempts += $progress.attempts
+                    if ($phase.name -in @('region_partition', 'coordinator_restart') -and $region -eq $report.isolated_region) { continue }
+                    if ($progress.actor_acked -lt 1 -or $progress.kv_acked -lt 1) {
+                        throw "阶段 $($phase.name) 地域 $region 没有实际确认 Actor 与 KV 写入。"
+                    }
+                }
+            }
+            if ($attempts -ne $report.audited) { throw '三地域演练未逐项核对全部业务操作。' }
+        }
         if ($Mode -eq 'Acceptance') {
             # go test 在表达式未命中测试时也成功；逐项检查，避免验收场景被静默删除。
             $required = @(
+                '^TestClient_NodeLifecycle$',
+                '^TestSystem_ClusterFacade$',
+                '^TestClusterStore_PublicTCPAndRecovery$',
+                '^TestClusterStore_TCPLostReplyNeverRetries$',
+                '^TestClusterStore_TCPPartitionAndLeaderRecovery$',
+                '^TestClusterStore_TCPStateCapacity$',
+                '^TestBusinessStore_CapacityIsolation$',
+                '^TestBusinessStore_EntryIsolation$',
+                '^TestClusterNodeAdmission_BindsCurrentConfiguration$',
+                '^TestClusterNodeAdmission_DoesNotFollowChangedConfiguration$',
+                '^TestMembership_ReclaimsAndRevalidates$',
+                '^TestMembership_ResponseIsolation$',
+                '^TestMembership_CapacityAndRestartHistory$',
+                '^TestMembership_DirectRefreshAndPartitionReentry$',
+                '^TestActor_GossipRestartHistoryBounded$',
+                '^TestActor_GossipSameAddressRestart$',
+                '^TestActor_GossipPartitionRecovery$',
                 '^TestClusterAcceptanceNetworkMatrix$',
                 '^TestClusterAcceptanceStorageFailure$',
                 '^TestClusterAcceptanceStorageCapacity$',
@@ -189,9 +258,12 @@ try {
                 '^TestRaftCheckpoint_Interrupted$',
                 '^TestRaftCheckpoint_ReleasesCapacity$',
                 '^TestRaftConfigurationRetirement_',
-                '^TestVirtualBackup_',
+                '^TestClusterBackup_',
                 '^TestVirtualSession_.*Reclaim',
-                '^TestVirtualActorBackup_PublicStartRestoresBusiness$',
+                '^TestClusterBackup_PublicStartRestoresBusiness$',
+                '^TestClusterBackup_KVOnlyPublicRecovery$',
+                '^TestClusterBackup_KVCapacityDoesNotBlockNewRegistration$',
+                '^TestClusterBackup_RejectsInternalRecordsAndOldFormat$',
                 '^TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite$',
                 '^TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins$'
             )

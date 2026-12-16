@@ -19,12 +19,12 @@ func TestRaftBootstrapSuccessor_TCPAndRestart(t *testing.T) {
 	source := coordinationTestSystem(t, options)
 	require.NoError(t, source.Start())
 	require.Eventually(t, func() bool {
-		status, err := source.CoordinationStatus(time.Second).Result()
+		status, err := source.coordinationStatus(time.Second).Result()
 		return err == nil && status.Role == vivid.CoordinationLeader
 	}, 6*time.Second, 5*time.Millisecond)
 	var revision uint64
 	require.Eventually(t, func() bool {
-		status, err := source.CoordinationStatus(time.Second).Result()
+		status, err := source.coordinationStatus(time.Second).Result()
 		if err == nil {
 			revision = status.RegistrationRevision
 		}

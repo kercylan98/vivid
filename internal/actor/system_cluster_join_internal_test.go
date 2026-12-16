@@ -48,22 +48,22 @@ func TestSystem_ClusterJoinRecoversWhenSeedStarts(t *testing.T) {
 	require.NoError(t, joiner.Start())
 	// 先确认真实拨号失败，再启动种子；关闭传输重连，恢复必须依赖新的加入请求。
 	require.Error(t, receiveRetryResult(t, failed))
-	snapshot, err := joiner.ClusterSnapshot(time.Second).Result()
+	snapshot, err := joiner.clusterSnapshot(time.Second).Result()
 	require.NoError(t, err)
 	local, found := snapshot.Member(snapshot.LocalID())
 	require.True(t, found)
 	require.Equal(t, vivid.ClusterMemberStatusJoining, local.Status)
 
 	require.NoError(t, seed.Start())
-	_, err = seed.ClusterReady(time.Second).Result()
+	_, err = seed.clusterReady(time.Second).Result()
 	require.NoError(t, err)
-	result, err := joiner.ClusterReady(4 * time.Second).Result()
+	result, err := joiner.clusterReady(4 * time.Second).Result()
 	require.NoError(t, err, "种子在加入预算内启动后应通过新的请求完成加入")
 	require.Equal(t, seedAddress, result.SeedAddress)
 	require.False(t, result.Bootstrapped)
 	for _, system := range []*System{seed, joiner} {
 		require.Eventually(t, func() bool {
-			snapshot, err := system.ClusterSnapshot(time.Second).Result()
+			snapshot, err := system.clusterSnapshot(time.Second).Result()
 			if err != nil {
 				return false
 			}
@@ -96,10 +96,10 @@ func TestSystem_ClusterGossipActorRestart(t *testing.T) {
 		return system
 	}
 	seed := newSystem()
-	seedResult, err := seed.ClusterReady(time.Second).Result()
+	seedResult, err := seed.clusterReady(time.Second).Result()
 	require.NoError(t, err)
 	joiner := newSystem(seed.options.RemotingAdvertiseAddress)
-	initial, err := joiner.ClusterReady(2 * time.Second).Result()
+	initial, err := joiner.clusterReady(2 * time.Second).Result()
 	require.NoError(t, err)
 	ref := joiner.gossipRef
 
@@ -107,7 +107,7 @@ func TestSystem_ClusterGossipActorRestart(t *testing.T) {
 	joiner.AdvancedTell(true, ref, &RestartMessage{Reason: "gossip restart"})
 	var currentID string
 	require.Eventually(t, func() bool {
-		snapshot, err := joiner.ClusterSnapshot(time.Second).Result()
+		snapshot, err := joiner.clusterSnapshot(time.Second).Result()
 		if err != nil || snapshot.LocalID() == initial.LocalID {
 			return false
 		}
@@ -121,14 +121,14 @@ func TestSystem_ClusterGossipActorRestart(t *testing.T) {
 	}, 3*time.Second, 20*time.Millisecond, "新实例应重新加入并恢复周期直接探测")
 	require.Same(t, ref, joiner.gossipRef)
 	require.Eventually(t, func() bool {
-		snapshot, err := seed.ClusterSnapshot(time.Second).Result()
+		snapshot, err := seed.clusterSnapshot(time.Second).Result()
 		if err != nil {
 			return false
 		}
 		member, found := snapshot.Member(currentID)
 		return found && member.Status == vivid.ClusterMemberStatusUp
 	}, 3*time.Second, 20*time.Millisecond)
-	result, err := joiner.ClusterReady(time.Second).Result()
+	result, err := joiner.clusterReady(time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, initial, result, "初始加入结果保留原契约，当前实例通过快照查询")
 }

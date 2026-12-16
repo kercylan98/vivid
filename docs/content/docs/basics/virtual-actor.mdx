@@ -3,7 +3,7 @@ title: 虚拟 Actor
 description: 按逻辑身份激活、钝化和配置跨节点路由
 ---
 
-虚拟 Actor 使用 `(kind, name)` 标识。注册 kind 的 Provider 后，通过 `VirtualRef` 发送消息；同一系统内同一身份的并发首次投递合并为一次激活，不同身份可以并行初始化。
+虚拟 Actor 使用 `(kind, name)` 标识。注册 kind 的 Provider 后，通过 `system.Cluster().VirtualRef(kind, name)` 取得逻辑引用并发送消息；同一系统内同一身份的并发首次投递合并为一次激活，不同身份可以并行初始化。
 
 ```go
 package main
@@ -34,7 +34,7 @@ func main() {
     }
     defer system.Stop()
 
-    result, err := system.Ask(system.VirtualRef("counter", "one"), 1).Result()
+    result, err := system.Ask(system.Cluster().VirtualRef("counter", "one"), 1).Result()
     if err != nil {
         panic(err)
     }
@@ -110,9 +110,9 @@ vivid.WithActorSystemClusterOptions(
 )
 ```
 
-各节点启用 Remoting，使用相同集群名称与协调成员表。业务节点注册 `counter` 的 Provider，发送节点无需注册；参与投票的节点另配置[协调存储](/docs/cluster/coordination)。没有显式 Seeds 时，协调成员同时作为默认发现入口。首次调用前等待 `ClusterReady()`，并确保本地成员视图已包含托管节点；加入成功不保证所有成员都已传播，也不代表多数派授权。
+各节点启用 Remoting，使用相同集群名称与协调成员表。业务节点注册 `counter` 的 Provider，发送节点无需注册；参与投票的节点另配置[协调存储](/docs/cluster/coordination)。没有显式 Seeds 时，协调成员同时作为默认发现入口。首次激活、归属查询与故障接管由框架按需完成，业务直接向逻辑引用投递消息。
 
-调用仍为 `Tell(VirtualRef(...), message)` 或 `Ask`。启用后，本机和远程逻辑投递都按归属路由；协调失败时不会降级成本地激活。跨节点请求与应答需注册业务类型或配置外部 Codec，完整示例见 `examples/virtual-cluster`：
+调用仍为 `Tell(system.Cluster().VirtualRef(...), message)` 或 `Ask`。启用后，本机和远程逻辑投递都按归属路由；协调失败时不会降级成本地激活。跨节点请求与应答需注册业务类型或配置外部 Codec，完整示例见 `examples/virtual-cluster`：
 
 ```sh
 go run ./examples/virtual-cluster -create -path node.wal
@@ -121,7 +121,7 @@ go run ./examples/virtual-cluster -path node.wal
 
 示例在一个进程内运行两个独立系统并通过本机 TCP 通信，单成员协调仅用于演示，没有节点故障容错。
 
-位置缓存默认最多 4096 项、在途路由默认最多 16 次，通过 `CacheCapacity`、`RoutingConcurrency` 调整；满额立即拒绝，Ask 返回 `ErrorVirtualRouteOverloaded`。`Timeout` 默认 5s，覆盖归属查询、成员查询与发现、激活和准入。三个字段为 0 使用默认值，负值无效；缓存命中仍须由接收端复核归属。
+位置缓存默认最多 4096 项、在途路由默认最多 16 次，通过 `CacheCapacity`、`RoutingConcurrency` 调整；满额立即拒绝，Ask 返回 `ErrorVirtualRouteOverloaded`。`Timeout` 默认 5s，覆盖归属查询、首次发现时等待初始加入、成员查询与发现、激活和准入。业务无需预先调用 `Ready`；初始加入完成不表示全部成员或协调多数派可用。三个字段为 0 使用默认值，负值无效；缓存命中仍须由接收端复核归属。
 
 Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时，路由阶段仍受 `Timeout` 限制，入队后可以继续等待业务应答。取消或超时不撤回已发出的请求。Tell 不等待路由，失败记录日志，接纳后异步失败同时进入死信。路由独立并行，不保证多次调用的到达顺序；需要业务顺序时通过应答串联或业务序号控制。
 
@@ -161,11 +161,26 @@ Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时�
 
 在发送和托管节点配置相同的 `PreferredDataCenters: map[string]string{"counter": "east"}`，可优先选择指定机房。没有可用入口时会回退到其他机房。同一个 kind 不能同时指定 `FirstCandidates`。
 
-托管节点默认每 30 秒巡检一次。连续两轮选中同一新目标后，等待邮箱业务和暂存消息清空，完成收尾并释放归属，再尝试唤醒新实例。每轮最多迁出一个实例。设置 `RebalanceInterval` 为负值可关闭巡检，指定固定入口的 kind 不参与自动再平衡。
+同一种 Actor 需要按租户或用户分布到不同机房时，可配置 `PreferredDataCenter`：
+
+```go
+vivid.VirtualActorRoutingOptions{
+    PreferredDataCenter: func(kind, name string) string {
+        if kind == "profile" && name == "alice" {
+            return "east"
+        }
+        return "" // 沿用该 kind 的 PreferredDataCenters，未配置则按身份散列选址
+    },
+}
+```
+
+所有发送与托管节点使用相同策略；回调须并发安全且快速返回，不在其中访问远程服务。非法机房标识或 panic 会使本次选址失败。优先机房只影响首次选址与再平衡，不改变 `(kind, name)` 身份，不按访问入口建立副本；已有归属仍按多数派记录路由。显式 `FirstCandidates` 的 kind 使用固定入口，不调用此策略。
+
+托管节点默认每 30 秒巡检一次。连续两轮选中同一新目标后，等待邮箱业务和暂存消息清空，完成收尾并释放归属，再尝试唤醒新实例。交接未完成时，后续巡检先读取当前归属再继续激活，不重发业务消息；每节点至多保留一个未完成交接，完成后再推进其他迁移。设置 `RebalanceInterval` 为负值可关闭巡检，指定固定入口的 kind 不参与自动再平衡。
 
 一致性查询确认归属不存在时，默认从本地成员视图的 Up 地址中选择入口，按逻辑身份确定联系顺序，串行只读确认目标是否支持 kind 且仍接受托管。无需配置地址表；已排空或不支持该 kind 的节点不会被选中。成员视图只提供联系线索，最终激活仍须取得多数派确认的归属。
 
-成员查询和各次发现共用本次路由总超时；单次发现还会分配独立等待预算。视图不完整、不可达地址过多或托管节点稀少时，可能超时或找不到入口；调用不会无限扫描或后台等待成员变化。这不是实时负载均衡或机房亲和策略。
+成员查询和各次发现共用本次路由总超时；单次发现还会分配独立等待预算。视图不完整、不可达地址过多或托管节点稀少时，可能超时或找不到入口；调用不会无限扫描或后台等待成员变化。优先机房不提供实时负载均衡或故障恢复时限保证。
 
 需要限定某 kind 的首次入口时，可在发送节点的 `VirtualActorRoutingOptions` 中设置 `FirstCandidates`，例如 `FirstCandidates: map[string]string{"counter": "127.0.0.1:9201"}`。该 kind 只联系指定地址，失败不回退到其他成员；未指定的 kind 继续自动发现。
 
@@ -173,43 +188,8 @@ Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时�
 
 ## 节点下线前排空
 
-在应用的下线流程中调用 `DrainVirtualActors`，永久停止本节点的虚拟 Actor 业务准入和新激活，按普通邮箱顺序终止已有实例，并等待收尾及归属释放。本地模式也可使用；普通 Actor、协调服务、归属查询和发送端路由继续可用。
-
-```go
-if err := system.DrainVirtualActors(30 * time.Second); err != nil {
-    return err
-}
-// 完成应用所需的其他下线工作后再停止整个系统。
-return system.Stop()
-```
-
-关闭准入前已入邮箱的普通消息先于终止消息处理；已接纳的本地激活队列也会完成初始化与投递。远程请求尚未取得入队确认时可明确拒绝。本地新逻辑投递返回 `ErrorVirtualActorsDraining`，旧物理引用也不再接纳普通消息；不能通过重新 `Start` 恢复托管。
-
-省略超时使用 `StopTimeout`，非正值一直等待。超时返回 `context.DeadlineExceeded`，后台继续排空；重复调用等待同一次最终结果，不重发归属释放。暂停邮箱须由应用恢复，阻塞回调无法强制中断；`Stop` 会中断排空等待并按系统关闭流程终止实例。
-
-排空不等待 Stash、异步任务或外部事务，也不保证业务处理成功；有这些工作时，应先完成应用层收尾，再关闭准入。不要在本系统 Actor 的消息线程、创建或收尾回调中同步等待排空。归属释放失败会返回错误；`ErrorVirtualOutcomeUnknown` 后须查询实际归属，不能视为释放成功或自动重试。
-
-排空并成功释放归属后，后续逻辑调用可自动发现其他托管节点，无需修改调用方配置。显式设置 `FirstCandidates` 时仍受该入口限制，须由应用调整。排空不复制业务状态，也不重发此前失败或结果未知的消息；整个协调组仍须保持多数派可用。
+业务正常停止使用 `system.Stop()`。需要先停止虚拟 Actor 托管、保留系统完成其他下线工作时，由独立运维工具执行排空，见[协调节点与运维工具](/docs/cluster/coordination)。排空会永久关闭本节点的新激活和业务准入，不复制业务状态，也不重发失败或结果未知的消息。
 
 ## 异常退出后的显式恢复
 
-正常故障恢复由会话接管自动推进，无需主动调用撤销接口。需要人工处理归属时，先在运行环境中停止或可靠隔离旧所有者及其外部写入能力，再查询并撤销该记录；该操作不封禁节点的其他虚拟 Actor 会话。网络超时、Gossip 不可达或同地址新进程都不足以证明外部写入已隔离。
-
-```go
-ownership, err := system.LookupVirtualActorOwnership("counter", "one").Result()
-if err != nil {
-    return err
-}
-if ownership.Exists {
-    // 调用前须已可靠隔离旧所有者；此操作本身不会停止它。
-    if _, err := system.RevokeVirtualActorOwnership(ownership).Result(); err != nil {
-        return err
-    }
-}
-```
-
-`LookupVirtualActorOwnership` 和 `RevokeVirtualActorOwnership` 要求启用集群虚拟路由，不要求调用节点托管协调存储或注册 Provider。查询直接读取多数派确认的归属，不使用位置缓存、不激活业务或推进接管；快照含逻辑身份、集群名、代次、所有者地址与托管会话 ID。`Exists` 为 false 表示该次查询不存在记录，不保证之后仍不存在。
-
-撤销按完整归属和代次条件删除。记录已变化或不存在时返回 `ErrorVirtualOwnershipConflict`。成功返回 true 后，新逻辑投递可重新激活并恢复已提交快照。旧消息不会自动重发。
-
-两项操作与逻辑投递共用 `RoutingConcurrency`，满额返回 `ErrorVirtualRouteOverloaded`。默认总预算使用路由 `Timeout`；可选正超时覆盖本次预算，非正值仍使用默认预算。`Close` 或超时结束等待，不撤回已发出的删除；`ErrorVirtualOutcomeUnknown` 后应重新查询实际归属，不能自动重试撤销或业务消息。
+正常故障恢复由会话接管自动推进。人工撤销归属属于运维恢复操作，必须先停止或可靠隔离旧所有者及外部写入，再通过独立工具核对归属；见[协调节点与运维工具](/docs/cluster/coordination)。网络超时、Gossip 不可达或同地址新进程不能代替这一隔离条件。

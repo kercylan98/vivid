@@ -22,7 +22,7 @@ func TestSystem_ClusterShutdownSampling(t *testing.T) {
 				vivid.WithActorSystemClusterGossipInterval(interval),
 				vivid.WithActorSystemClusterGracefulShutdownTimeout(budget),
 			)
-			_, err := system.ClusterReady(time.Second).Result()
+			_, err := clusterReady(system, time.Second).Result()
 			require.NoError(t, err)
 			started := time.Now()
 			require.NoError(t, system.Stop(3*time.Second))
@@ -42,7 +42,7 @@ func TestSystem_ClusterStopWaitTimeout(t *testing.T) {
 		vivid.WithActorSystemClusterDataCenter("dc-a"),
 		vivid.WithActorSystemClusterGossipInterval(20*time.Millisecond),
 	)
-	_, err := seed.ClusterReady(time.Second).Result()
+	_, err := clusterReady(seed, time.Second).Result()
 	require.NoError(t, err)
 	address := clusterTestAddress(t)
 	joining := pendingClusterSystem(t, address,
@@ -50,10 +50,10 @@ func TestSystem_ClusterStopWaitTimeout(t *testing.T) {
 		vivid.WithActorSystemClusterSeeds(seed.Ref().GetAddress()),
 		vivid.WithActorSystemClusterGossipInterval(20*time.Millisecond),
 	)
-	joined, err := joining.ClusterReady(time.Second).Result()
+	joined, err := clusterReady(joining, time.Second).Result()
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		snapshot, err := seed.ClusterSnapshot(time.Second).Result()
+		snapshot, err := clusterSnapshot(seed, time.Second).Result()
 		member, exists := snapshot.Member(joined.LocalID)
 		return err == nil && exists && member.Status == vivid.ClusterMemberStatusUp
 	}, time.Second, 5*time.Millisecond)
@@ -64,7 +64,7 @@ func TestSystem_ClusterStopWaitTimeout(t *testing.T) {
 	// 第一个等待者超时后，周期采样与远程链路仍须支持后续有序退出。
 	require.NoError(t, joining.Stop(2*time.Second))
 	require.Eventually(t, func() bool {
-		snapshot, err := seed.ClusterSnapshot(time.Second).Result()
+		snapshot, err := clusterSnapshot(seed, time.Second).Result()
 		member, exists := snapshot.Member(joined.LocalID)
 		return err == nil && exists && member.Status == vivid.ClusterMemberStatusRemoved
 	}, time.Second, 5*time.Millisecond, "必须先传播退出状态，再关闭 Remoting")

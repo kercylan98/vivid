@@ -340,7 +340,7 @@ func TestVirtualActivation_ReadyRequiresFreshMajorityAndWaitersAreBounded(t *tes
 		return nil
 	})
 	key := virtualKey{"worker", "one"}
-	require.NoError(t, s.Ask(s.VirtualRef(key.kind, key.name), 1).Wait())
+	require.NoError(t, s.Ask(s.Cluster().VirtualRef(key.kind, key.name), 1).Wait())
 	client, err := newVirtualOwnershipClient(s, clusterstore.RaftConfig{GroupID: "ready-test", NodeID: 1, Voters: []uint64{1}}, map[uint64]vivid.ActorRef{1: s.Ref()}, backend.owner)
 	require.NoError(t, err)
 	client.control.group = backend.group
@@ -425,7 +425,7 @@ func TestVirtualActivation_ExpiredConfirmationCannotReportReady(t *testing.T) {
 		return nil
 	})
 	defer close(release)
-	require.NoError(t, s.Ask(s.VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Wait())
 	block.Store(true)
 	ref, err := NewRef(s.Ref().GetAddress(), virtualDeliveryPath)
 	require.NoError(t, err)

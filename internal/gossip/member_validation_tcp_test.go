@@ -51,9 +51,18 @@ func newMemberValidationSystems(t *testing.T) ([]vivid.PrimaryActorSystem, []viv
 	return systems, refs, read
 }
 
+func verifyValidationPeer(t *testing.T, systems []vivid.PrimaryActorSystem, refs []vivid.ActorRef, read func(int) gossip.SnapshotResponse) gossip.SnapshotResponse {
+	t.Helper()
+	origin := read(0)
+	_, err := systems[0].Ask(refs[1], gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, origin.View.Members().Get(origin.ID), origin.View.Members(), origin.View.Version()), time.Second).Result()
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return read(1).View.Members().Get(origin.ID) != nil }, 3*time.Second, 10*time.Millisecond)
+	return origin
+}
+
 func TestActor_GossipMemberValidationTCP(t *testing.T) {
 	systems, refs, read := newMemberValidationSystems(t)
-	origin := read(0)
+	origin := verifyValidationPeer(t, systems, refs, read)
 	remote := origin.View.Members().Get(origin.ID)
 	for _, protocol := range []string{"ping", "pong"} {
 		t.Run(protocol, func(t *testing.T) {
@@ -85,7 +94,7 @@ func TestActor_GossipMemberValidationTCP(t *testing.T) {
 
 func TestActor_GossipMemberAddressTCP(t *testing.T) {
 	systems, refs, read := newMemberValidationSystems(t)
-	origin := read(0)
+	origin := verifyValidationPeer(t, systems, refs, read)
 	remote := origin.View.Members().Get(origin.ID)
 	barrier := func() *gossipmessages.Pong {
 		message, err := systems[0].Ask(refs[1], gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, remote, origin.View.Members(), origin.View.Version()), time.Second).Result()
@@ -122,7 +131,7 @@ func TestActor_GossipMemberAddressTCP(t *testing.T) {
 					pong := barrier()
 					assert.Nil(t, pong.MemberList.Get(bad.ID()))
 					assert.Zero(t, pong.Version.Get(bad.ID()))
-					assert.Equal(t, !direct, pong.MemberList.Get(good.ID()) != nil, "无效直接发送方丢弃整条消息，转发仅忽略无效记录")
+					assert.Nil(t, pong.MemberList.Get(good.ID()), "地址合法也不能导入不存在的实例")
 					_, exists := read(1).Snapshot.Member(bad.ID())
 					assert.False(t, exists)
 					bad.ActorRef = remote.ActorRef.Clone()
@@ -132,8 +141,9 @@ func TestActor_GossipMemberAddressTCP(t *testing.T) {
 					version.Update(bad.ID(), 1)
 					systems[0].Tell(refs[1], gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, remote, members, version))
 					pong = barrier()
-					require.NotNil(t, pong.MemberList.Get(bad.ID()))
-					assert.Equal(t, uint64(1), pong.Version.Get(bad.ID()), "拒绝异常地址的高版本后仍能接收合法记录")
+					assert.Nil(t, pong.MemberList.Get(bad.ID()), "修正地址不能绕过当前实例核实")
+					assert.Zero(t, pong.Version.Get(bad.ID()))
+					assert.NotNil(t, pong.MemberList.Get(remote.ID()))
 				})
 			}
 		}
@@ -141,33 +151,26 @@ func TestActor_GossipMemberAddressTCP(t *testing.T) {
 }
 
 func TestActor_GossipMemberLifecycleTCP(t *testing.T) {
-	systems, refs, read := newMemberValidationSystems(t)
-	origin := read(0)
-	remote := origin.View.Members().Get(origin.ID)
-	barrier := func() *gossipmessages.Pong {
-		message, err := systems[0].Ask(refs[1], gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, remote, origin.View.Members(), origin.View.Version()), time.Second).Result()
-		require.NoError(t, err)
-		pong, ok := message.(*gossipmessages.Pong)
-		require.True(t, ok)
-		return pong
-	}
 	for _, protocol := range []string{"ping", "pong"} {
 		for _, direct := range []bool{false, true} {
 			for _, status := range []endpoint.Status{endpoint.StatusLeaving, endpoint.StatusRemoved} {
 				name := protocol + "/" + map[bool]string{true: "direct", false: "relayed"}[direct] + "/" + status.String()
 				t.Run(name, func(t *testing.T) {
-					known := endpoint.NewInformation(remote.ActorRef.Clone(), remote.CreatedAt)
+					systems, refs, read := newMemberValidationSystems(t)
+					origin := verifyValidationPeer(t, systems, refs, read)
+					remote := origin.View.Members().Get(origin.ID)
+					receiver := read(1)
+					relay := receiver.View.Members().Get(receiver.ID)
+					known := remote.Clone()
 					known.Status = status
-					members, version := origin.View.Members().Clone(), origin.View.Version().Clone()
-					members.Upsert(known)
-					version.Update(known.ID(), 2)
-					systems[0].Tell(refs[1], gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, remote, members, version))
-					require.Equal(t, status, barrier().MemberList.Get(known.ID()).Status)
-					before := read(1).Snapshot
+					version := origin.View.Version().Clone()
+					version.Update(relay.ID(), receiver.View.Version().Get(relay.ID()))
+					revision := version.Get(known.ID()) + 1
+					version.Update(known.ID(), revision)
 					send := func(info *endpoint.Information) {
-						members = origin.View.Members().Clone()
+						members := origin.View.Members().Clone()
 						members.Upsert(info)
-						sender := remote
+						sender := relay
 						if direct {
 							sender = info
 						}
@@ -176,7 +179,15 @@ func TestActor_GossipMemberLifecycleTCP(t *testing.T) {
 						} else {
 							systems[0].Tell(refs[1], gossipmessages.NewPong("vivid-test", gossipmessages.GossipTypeCycleSYNC, sender, members, version))
 						}
+						// 同一源连接的合法 Ping 只作处理屏障。
+						_, err := systems[0].Ask(refs[1], gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, known, origin.View.Members(), origin.View.Version()), time.Second).Result()
+						require.NoError(t, err)
 					}
+					send(known)
+					before := read(1).Snapshot
+					member, exists := before.Member(known.ID())
+					require.True(t, exists)
+					require.Equal(t, status, member.Status)
 					bad := known.Clone()
 					bad.Status = endpoint.StatusJoining
 					if status == endpoint.StatusRemoved {
@@ -184,22 +195,18 @@ func TestActor_GossipMemberLifecycleTCP(t *testing.T) {
 					}
 					version.Update(known.ID(), 100)
 					send(bad)
-					pong := barrier()
-					assert.Equal(t, status, pong.MemberList.Get(known.ID()).Status)
-					assert.Equal(t, uint64(2), pong.Version.Get(known.ID()))
 					observed, exists := read(1).Snapshot.Member(known.ID())
 					require.True(t, exists)
 					assert.Equal(t, status, observed.Status)
-					assert.Equal(t, uint64(2), observed.Revision, "回退记录不能进入公开成员快照")
+					assert.Equal(t, revision, observed.Revision, "回退记录不能进入公开成员快照")
 					version = origin.View.Version().Clone()
-					version.Update(known.ID(), 3)
+					version.Update(relay.ID(), receiver.View.Version().Get(relay.ID()))
+					version.Update(known.ID(), revision+1)
 					send(known)
-					pong = barrier()
-					assert.Equal(t, uint64(3), pong.Version.Get(known.ID()), "拒绝版本 100 后仍能接收合法版本 3")
-					old, exists := before.Member(known.ID())
-					require.True(t, exists)
-					assert.Equal(t, status, old.Status)
-					assert.Equal(t, uint64(2), old.Revision)
+					observed, _ = read(1).Snapshot.Member(known.ID())
+					assert.Equal(t, revision+1, observed.Revision, "拒绝版本 100 后仍可接收合法更新")
+					old, _ := before.Member(known.ID())
+					assert.Equal(t, revision, old.Revision)
 				})
 			}
 		}

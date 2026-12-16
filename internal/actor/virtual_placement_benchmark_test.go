@@ -42,11 +42,11 @@ func BenchmarkVirtualPlacementTCP(b *testing.B) {
 			caller := publicVirtualSystem(b, newAddress(), testVirtualRoutingOption(options))
 			waitPlacementMembers(b, caller, address, owner.Ref().GetAddress(), caller.Ref().GetAddress())
 			// 两种方式都预热网络与存储路径，不把首次建连混入默认选址对比。
-			require.NoError(b, caller.Ask(caller.VirtualRef("worker", "warm"), caller.Ref(), 3*time.Second).Wait())
+			require.NoError(b, caller.Ask(caller.Cluster().VirtualRef("worker", "warm"), caller.Ref(), 3*time.Second).Wait())
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if err := caller.Ask(caller.VirtualRef("worker", fmt.Sprint(i)), caller.Ref(), 3*time.Second).Wait(); err != nil {
+				if err := caller.Ask(caller.Cluster().VirtualRef("worker", fmt.Sprint(i)), caller.Ref(), 3*time.Second).Wait(); err != nil {
 					b.Fatalf("首次激活 %d 失败: %v", i, err)
 				}
 			}

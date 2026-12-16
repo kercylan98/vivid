@@ -101,6 +101,35 @@ func TestRaftControl_RemoteOwnershipSurvivesLeaderChange(t *testing.T) {
 	n.partition()
 }
 
+func TestRaftControl_ValidationUsesOneRead(t *testing.T) {
+	n := newRaftRuntimeNetwork(t, false, nil)
+	n.leader(t, 1, 2, 3)
+	var enabled atomic.Bool
+	var validations, other atomic.Int32
+	system := newRemoteControlSystem(t, n, func(request probeRequest) bool {
+		if response, ok := request.message.(*clusterstore.RaftControlResponse); ok && enabled.Load() {
+			if response.Operation == clusterstore.RaftControlValidate {
+				validations.Add(1)
+			} else {
+				other.Add(1)
+			}
+		}
+		return false
+	})
+	client := remoteOwnershipClient(t, system, n)
+	client.session.interval = time.Hour
+	ownership, err := client.claim(context.Background(), virtualKey{"worker", "one"})
+	require.NoError(t, err)
+	enabled.Store(true)
+	require.NoError(t, client.validate(context.Background(), ownership))
+	require.EqualValues(t, 1, validations.Load())
+	require.Zero(t, other.Load(), "归属复核不再单独定位或读取会话")
+	wrong := ownership
+	wrong.Generation++
+	require.ErrorIs(t, client.validate(context.Background(), wrong), clusterstore.ErrVirtualOwnershipConflict)
+	require.EqualValues(t, 2, validations.Load())
+}
+
 func TestRaftControl_RemoteLostWriteReplyIsNotRetried(t *testing.T) {
 	n := newRaftRuntimeNetwork(t, false, nil)
 	leader := n.leader(t, 1, 2, 3)
@@ -169,7 +198,7 @@ func TestRaftControl_RemoteVirtualFailsClosedAndRecovers(t *testing.T) {
 		})}
 	})
 	n.partition(4)
-	ref := system.VirtualRef("worker", "one")
+	ref := system.Cluster().VirtualRef("worker", "one")
 	require.Error(t, system.Ask(ref, 1, 3*time.Second).Wait())
 	require.Zero(t, providers.Load(), "无法联络协调组时不能调用业务 Provider")
 	n.partition()

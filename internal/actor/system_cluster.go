@@ -1,6 +1,7 @@
 package actor
 
 import (
+	"context"
 	"slices"
 	"time"
 
@@ -9,6 +10,27 @@ import (
 	"github.com/kercylan98/vivid/internal/gossip"
 	"github.com/kercylan98/vivid/internal/utils"
 )
+
+// routingSnapshot 在首次发现时等待初始加入，共用原路由预算；不重试业务或更改全局加入状态。
+func (s *System) routingSnapshot(ctx context.Context) (vivid.ClusterSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	joined := s.clusterReady(0)
+	stop := context.AfterFunc(ctx, func() { joined.Close(ctx.Err()) })
+	err := joined.Wait()
+	stop()
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	request := s.clusterSnapshot(0)
+	stop = context.AfterFunc(ctx, func() { request.Close(ctx.Err()) })
+	defer stop()
+	return request.Result()
+}
 
 // prepareClusterSeeds 将固定协调成员同时作为默认发现入口，不从发现视图反推投票资格。
 func (s *System) prepareClusterSeeds() {
@@ -29,7 +51,7 @@ func (s *System) prepareClusterSeeds() {
 	slices.Sort(o.Seeds)
 }
 
-func (s *System) ClusterReady(timeout ...time.Duration) vivid.Future[vivid.ClusterJoinResult] {
+func (s *System) clusterReady(timeout ...time.Duration) vivid.Future[vivid.ClusterJoinResult] {
 	s.statusLock.Lock()
 	defer s.statusLock.Unlock()
 	switch s.status {
@@ -51,7 +73,7 @@ func (s *System) ClusterReady(timeout ...time.Duration) vivid.Future[vivid.Clust
 	return s.clusterReadiness.Wait(s, waitTimeout)
 }
 
-func (s *System) ClusterSnapshot(timeout ...time.Duration) vivid.Future[vivid.ClusterSnapshot] {
+func (s *System) clusterSnapshot(timeout ...time.Duration) vivid.Future[vivid.ClusterSnapshot] {
 	s.statusLock.Lock()
 	defer s.statusLock.Unlock()
 	switch s.status {

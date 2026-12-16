@@ -236,7 +236,7 @@ func raftReadOnlyOperation(message vivid.Message) bool {
 	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest, RaftRuntimeLearnerConfirmationRequest, RaftRuntimeBootstrapRequest, RaftRuntimeLearnerPreparationRequest:
 		return true
 	case *RaftControlRequest:
-		return m != nil && (m.Operation == RaftControlLocate || m.Operation == RaftControlGet || m.Operation == RaftControlDiscover)
+		return m != nil && (m.Operation == RaftControlLocate || m.Operation == RaftControlGet || m.Operation == RaftControlDiscover || m.Operation == RaftControlValidate)
 	}
 	return false
 }
@@ -387,7 +387,7 @@ func (r raftOperationRequest) expired() error {
 	case RaftRuntimeGet:
 		timeout = m.Timeout
 	case *RaftControlRequest:
-		if m.Operation != RaftControlExecute && m.Operation != RaftControlGet {
+		if m.Operation != RaftControlExecute && m.Operation != RaftControlGet && m.Operation != RaftControlValidate {
 			return nil
 		}
 		timeout, execution = m.Timeout, m.Operation == RaftControlExecute
@@ -555,13 +555,13 @@ func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Messag
 			err = ErrInvalidRaftControl
 		}
 		if errors.Is(err, ErrRaftOperationCapacity) {
-			if m.Operation == RaftControlGet {
+			if m.Operation == RaftControlGet || m.Operation == RaftControlValidate {
 				err = ErrRaftReadCapacity
 			} else {
 				err = ErrRaftExecutionCapacity
 			}
 		}
-		if response.Operation < RaftControlLocate || response.Operation > RaftControlDiscover {
+		if response.Operation < RaftControlLocate || response.Operation > RaftControlValidate {
 			response.Operation = RaftControlLocate
 		}
 		response.code = controlError(err)

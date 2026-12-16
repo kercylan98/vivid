@@ -14,7 +14,7 @@ import (
 )
 
 // raftControlClient 只缓存已登记成员的联系线索，不缓存归属地址或多数派授权。
-// 每次联络最多遍历一次成员；只有明确的提案前非 Leader 拒绝才允许另寻入口。
+// 每次联络最多遍历一次成员；写入只有明确的提案前非 Leader 拒绝才允许另寻入口。
 type raftControlClient struct {
 	system   *System
 	group    [sha256.Size]byte
@@ -119,34 +119,51 @@ func (c *raftControlClient) call(ctx context.Context, operation clusterstore.Raf
 			return nil, last
 		}
 		visited[candidate] = true
-		// 定位超时不包含业务写入，可在同一总预算内继续联系其他成员。
-		contact, cancel := context.WithTimeout(ctx, c.contact)
-		location, err := c.ask(contact, candidate, &clusterstore.RaftControlRequest{Operation: clusterstore.RaftControlLocate})
-		cancel()
-		if err != nil {
-			c.leader.CompareAndSwap(candidate, 0)
-			last, candidate = err, 0
-			continue
-		}
-		if err = location.Err(); err != nil {
-			last, candidate = err, 0
-			continue
-		}
-		if location.Role != clusterstore.RaftLeader {
-			if location.Leader != 0 && c.contacts.Load().routes[location.Leader] == nil {
-				_ = c.discoverContact(ctx, contacts.routes[candidate])
+		// 只读请求直接执行；服务端仍逐次确认多数派，线索不提供授权。
+		// 写入先定位，避免把不可达的旧入口当作已经发出未知业务写入。
+		if operation == clusterstore.RaftControlExecute {
+			contact, cancel := context.WithTimeout(ctx, c.contact)
+			location, err := c.ask(contact, candidate, &clusterstore.RaftControlRequest{Operation: clusterstore.RaftControlLocate})
+			cancel()
+			if err != nil {
+				c.leader.CompareAndSwap(candidate, 0)
+				last, candidate = err, 0
+				continue
 			}
-			candidate = location.Leader
-			continue
+			if err = location.Err(); err != nil {
+				last, candidate = err, 0
+				continue
+			}
+			if location.Role != clusterstore.RaftLeader {
+				if location.Leader != 0 && c.contacts.Load().routes[location.Leader] == nil {
+					_ = c.discoverContact(ctx, contacts.routes[candidate])
+				}
+				candidate = location.Leader
+				continue
+			}
 		}
-		response, err := c.ask(ctx, candidate, &clusterstore.RaftControlRequest{Operation: operation, Command: command, Key: key})
+		attempt := ctx
+		cancel := func() {}
+		if operation != clusterstore.RaftControlExecute {
+			// 只读请求可换入口，给其余成员和登记发现留出预算；唯一旧入口也不能耗尽总期限。
+			attempt, cancel = context.WithTimeout(ctx, ownershipTimeout(ctx)/time.Duration(min(len(contacts.peers)-len(visited)+2, 4)))
+		}
+		response, err := c.ask(attempt, candidate, &clusterstore.RaftControlRequest{Operation: operation, Command: command, Key: key})
+		cancel()
 		if err != nil {
 			c.leader.CompareAndSwap(candidate, 0)
 			if operation == clusterstore.RaftControlExecute {
 				// 传输、解码及外层超时均无法证明远端尚未接纳，不重新发送写入。
 				err = errors.Join(clusterstore.ErrRaftOutcomeUnknown, err)
+				return nil, err
 			}
-			return nil, err
+			last, candidate = err, 0
+			continue
+		}
+		if operation != clusterstore.RaftControlExecute && errors.Is(response.Err(), clusterstore.ErrRaftReadTimeout) {
+			c.leader.CompareAndSwap(candidate, 0)
+			last, candidate = response.Err(), 0
+			continue
 		}
 		if errors.Is(response.Err(), clusterstore.ErrRaftNotLeader) {
 			if operation == clusterstore.RaftControlExecute {
@@ -233,10 +250,7 @@ func (c *raftControlClient) discoverContacts(ctx context.Context, visited map[ui
 	if len(c.initial.Registration) == 0 {
 		return clusterstore.ErrRaftNotLeader
 	}
-	request := c.system.ClusterSnapshot(0)
-	stop := context.AfterFunc(ctx, func() { request.Close(ctx.Err()) })
-	defer stop()
-	snapshot, err := request.Result()
+	snapshot, err := c.system.routingSnapshot(ctx)
 	if err != nil {
 		return err
 	}

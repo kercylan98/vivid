@@ -77,7 +77,7 @@ func TestOwnedVirtual_CompetitionPassivationAndReactivation(t *testing.T) {
 		bCalls.Add(1)
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{})
-	ref := a.VirtualRef("worker", "one")
+	ref := a.Cluster().VirtualRef("worker", "one")
 	var requests []vivid.Future[vivid.Message]
 	for range 32 {
 		requests = append(requests, a.Ask(ref, 1))
@@ -92,7 +92,7 @@ func TestOwnedVirtual_CompetitionPassivationAndReactivation(t *testing.T) {
 		require.Same(t, physical, result)
 	}
 	require.EqualValues(t, 1, aCalls.Load())
-	require.ErrorIs(t, b.Ask(b.VirtualRef("worker", "one"), 1).Wait(), clusterstore.ErrVirtualOwnershipConflict)
+	require.ErrorIs(t, b.Ask(b.Cluster().VirtualRef("worker", "one"), 1).Wait(), clusterstore.ErrVirtualOwnershipConflict)
 	require.Zero(t, bCalls.Load(), "没有归属时不得调用 Provider")
 	first, exists := n.ownership(t, leader, "worker", "one")
 	require.True(t, exists)
@@ -104,7 +104,7 @@ func TestOwnedVirtual_CompetitionPassivationAndReactivation(t *testing.T) {
 		defer v.mu.Unlock()
 		return len(v.entries) == 0
 	}, time.Second, time.Millisecond)
-	require.NoError(t, b.Ask(b.VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, b.Ask(b.Cluster().VirtualRef("worker", "one"), 1).Wait())
 	next, exists := n.ownership(t, leader, "worker", "one")
 	require.True(t, exists)
 	require.Greater(t, next.Generation, first.Generation)
@@ -137,7 +137,7 @@ func TestOwnedVirtual_FailedInitializationReleasesOwnership(t *testing.T) {
 				}
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{})
-			ref := system.VirtualRef("worker", failure)
+			ref := system.Cluster().VirtualRef("worker", failure)
 			require.ErrorIs(t, system.Ask(ref, 1).Wait(), vivid.ErrorActorSpawnFailed)
 			require.NoError(t, system.Ask(ref, 1).Wait(), "新投递等释放结束后重新取得归属")
 			require.EqualValues(t, 2, calls.Load())
@@ -205,7 +205,7 @@ func TestOwnedVirtual_RechecksBeforeProviderAndAfterPrelaunch(t *testing.T) {
 					virtualReply(ctx)
 				}))
 			}), vivid.VirtualActorOptions{})
-			pending := system.Ask(system.VirtualRef("worker", "one"), 1)
+			pending := system.Ask(system.Cluster().VirtualRef("worker", "one"), 1)
 			claimed := receiveRetryResult(t, entered)
 			nextOwner, err := clusterstore.NewVirtualOwner("next.example:9000")
 			require.NoError(t, err)
@@ -245,7 +245,7 @@ func TestOwnedVirtual_UnknownClaimNeverCreatesActor(t *testing.T) {
 		calls.Add(1)
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{})
-	require.ErrorIs(t, system.Ask(system.VirtualRef("worker", "one"), 1).Wait(), clusterstore.ErrRaftOutcomeUnknown)
+	require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("worker", "one"), 1).Wait(), clusterstore.ErrRaftOutcomeUnknown)
 	require.Zero(t, calls.Load())
 	require.NoError(t, system.Stop(time.Second))
 	n.partition()
@@ -281,7 +281,7 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 				calls.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{})
-			pending := system.Ask(system.VirtualRef("worker", "one"), 1, 0)
+			pending := system.Ask(system.Cluster().VirtualRef("worker", "one"), 1, 0)
 			receiveRetryResult(t, entered)
 			if late {
 				require.NoError(t, receiveRetryResult(t, claimed), "先确认领取成功，再验证停止后的迟到返回")
@@ -338,7 +338,7 @@ func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
 			require.NoError(t, system.Stop(2*time.Second))
 		}
 	})
-	pending := system.Ask(system.VirtualRef("worker", "one"), 1, 0)
+	pending := system.Ask(system.Cluster().VirtualRef("worker", "one"), 1, 0)
 	receiveRetryResult(t, spawned)
 	require.ErrorIs(t, system.Stop(time.Millisecond), vivid.ErrorActorSystemStopFailed)
 	unblockSpawn()
@@ -406,7 +406,7 @@ func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
 				providers.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-			ref := system.VirtualRef("worker", "one")
+			ref := system.Cluster().VirtualRef("worker", "one")
 			physical, err := system.Ask(ref, 1).Result()
 			require.NoError(t, err)
 			old := waitVirtualMailbox(t, system, "one")
@@ -465,7 +465,7 @@ func TestOwnedVirtual_StopSharesReleaseBudgetAndConcurrency(t *testing.T) {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{ActivationConcurrency: concurrency, IdleTimeout: time.Hour})
 	for i := range count {
-		require.NoError(t, system.Ask(system.VirtualRef("worker", fmt.Sprint(i)), 1).Wait())
+		require.NoError(t, system.Ask(system.Cluster().VirtualRef("worker", fmt.Sprint(i)), 1).Wait())
 	}
 	require.NoError(t, system.Stop(3*time.Second))
 	require.EqualValues(t, concurrency, maximum.Load())
@@ -502,7 +502,7 @@ func TestOwnedVirtual_RestartValidatesOwnership(t *testing.T) {
 					virtualReply(ctx)
 				}))
 			}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-			ref := system.VirtualRef("worker", "one")
+			ref := system.Cluster().VirtualRef("worker", "one")
 			physical, err := system.Ask(ref, 1).Result()
 			require.NoError(t, err)
 			receiveRetryResult(t, launched)

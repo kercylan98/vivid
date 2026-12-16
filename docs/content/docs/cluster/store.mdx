@@ -1,0 +1,68 @@
+---
+title: 集群 KV 存储
+description: 按命名空间进行跨节点强一致读取、创建、版本更新和条件删除
+---
+
+通过 `system.Cluster().Store(namespace)` 使用集群内置 KV。业务节点只需启用 Remoting，并配置相同集群名称与[协调成员](/docs/cluster/coordination)，无需注册 Actor、启用虚拟路由或部署额外存储服务。协调节点负责持久化和复制。
+
+## 使用
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+defer cancel()
+store := system.Cluster().Store("rooms")
+
+revision, err := store.Create(ctx, "1001", []byte("waiting"))
+if err != nil {
+    return err
+}
+revision, err = store.CompareAndSwap(ctx, "1001", revision, []byte("started"))
+if err != nil {
+    return err
+}
+record, err := store.Get(ctx, "1001")
+if err != nil {
+    return err
+}
+fmt.Println(record.Exists, string(record.Value), record.Revision)
+return store.Delete(ctx, "1001", revision)
+```
+
+示例使用标准库 `context`、`time`、`fmt`。句柄可提前取得、复用并在多个 goroutine 中使用；不同节点使用相同命名空间与键，即访问同一条记录。方法同步等待完成；在 Actor 回调中执行会占用该 Actor 的处理时间。
+
+| 操作 | 行为 |
+| --- | --- |
+| `Get` | 强一致读取；不存在时 `Exists=false`、版本为 0，空值仍可 `Exists=true` |
+| `Create` | 仅在键不存在时创建，返回非零新版本 |
+| `CompareAndSwap` | 仅在非零预期版本匹配时更新，返回新版本 |
+| `Delete` | 仅在非零预期版本匹配时删除 |
+
+键已存在或预期版本不匹配时返回 `ErrorClusterStoreConflict`。比较和修改属于同一次原子操作，多个节点以同一版本竞争更新时只能有一个成功。删除后重建取得新版本；版本只能在同一未回退的存储历史内比较，不是时间戳。
+
+无需先调用 `Ready`。协调节点尚未选主或无法确认多数派时，操作可能返回不可用；成员加入完成不表示存储一定可用。三投票副本需要至少两个可通信并正常持久化的副本，无法取得多数派的一侧不会降级为本地读写。
+
+## 超时与错误
+
+传入非 nil Context；未设置期限时使用 5 秒总预算，包含定位、网络和远端等待。取消或超时只结束本次等待，不能撤销在途写入。
+
+`ErrorClusterStoreOutcomeUnknown` 表示写入可能已经提交，先读取并结合业务操作编号核对结果，不要直接重发。框架不会自动重试结果未知的写入，也不保证任意外部副作用只执行一次。读取失败不会返回本地缓存值。
+
+未配置协调成员返回 `ErrorClusterStoreNotEnabled`；未能完成一致性操作返回 `ErrorClusterStoreUnavailable`；业务状态满额返回 `ErrorClusterStoreCapacity`，等待或日志额度不足返回 `ErrorClusterStoreOverloaded`。均可通过 `errors.Is` 判断；系统启动前、停止中和停止后拒绝新操作。
+
+## 容量与持久化
+
+- 命名空间为 1–128 字节有效 UTF-8，键为 1–768 字节有效 UTF-8；同名键在不同命名空间中独立。
+- 单值最多 1 MiB。全部命名空间共享 16 MiB 键值状态额度和 32768 条记录；计量包含内部命名空间前缀，不代表实际堆内存上限。
+- 业务 KV 与内部协调数据分别计量，业务满额不消耗协调状态额度；它们仍共用 Raft 组、日志、磁盘及请求队列。每个调用系统最多同时等待 64 个存储操作，满额立即拒绝。
+- 写入成功表示命令已提交并应用；节点恢复使用原 WAL 与关联快照目录。跨集群灾备由独立运维工具统一备份 KV 与虚拟 Actor 状态，见[业务备份与灾难恢复](/docs/cluster/backup)。
+
+命名空间不提供访问认证；连接安全使用 Remoting 的 TLS/mTLS。当前提供单键操作，不提供多键事务、扫描、订阅、TTL 或自动数据分片。增加协调副本提高容错能力，不会增加业务总容量。
+
+完整示例通过两个系统和本机 TCP 读写同一记录，连续运行两次可验证恢复：
+
+```sh
+go run ./examples/cluster-store -create -path store.wal
+go run ./examples/cluster-store -path store.wal
+```
+
+示例只有一个投票副本，用于演示，没有节点故障容错能力。

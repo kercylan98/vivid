@@ -9,4 +9,4 @@ description: 集群通信依赖、地址与就绪边界
 
 集群协议消息由框架注册编解码，业务无需额外注册。跨节点业务消息仍需配置消息注册或外部 Codec，详见[远程通讯](/docs/config/remoting)。
 
-Remoting 连接建立只表示传输会话可用。`Start()` 启动运行时，`ClusterReady()` 提供初始加入结果；业务处理完成仍需自己的应答协议。等待方式见[启动与加入就绪](/docs/cluster/runtime/readiness)。
+Remoting 连接建立只表示传输会话可用。`Start()` 启动运行时，业务处理完成仍需自己的应答协议。部署诊断需要检查初始加入结果时，见[启动与加入就绪](/docs/cluster/runtime/readiness)。

@@ -18,6 +18,7 @@ const (
 	RaftControlExecute
 	RaftControlGet
 	RaftControlDiscover // 只读已应用登记，Node可为0以寻找未知编号的联络入口
+	RaftControlValidate // 在同一多数派读取位置复核会话与归属
 )
 
 // RaftControlGroup 与共识消息共用稳定身份和当前配置的校验边界，不提供认证。
@@ -49,6 +50,8 @@ func (m *RaftControlRequest) valid() bool {
 		return m.Key == "" && m.Command.Operation == Noop && m.Command.Key == "" && len(m.Command.Value) == 0 && m.Command.ExpectedRevision == 0
 	case RaftControlExecute:
 		return m.Key == "" && m.Command.Operation != Noop && validateCommand(m.Command) == nil
+	case RaftControlValidate:
+		return m.Key == "" && validOwnershipValidation(m.Command)
 	case RaftControlGet:
 		return validKey(m.Key) && m.Command.Operation == Noop && m.Command.Key == "" && len(m.Command.Value) == 0 && m.Command.ExpectedRevision == 0
 	}
@@ -106,7 +109,7 @@ func controlError(err error) raftControlError {
 		return controlNotLeader
 	case errors.Is(err, ErrRaftRuntimeClosed):
 		return controlClosed
-	case errors.Is(err, ErrRaftExecutionCapacity):
+	case errors.Is(err, ErrRaftExecutionCapacity), errors.Is(err, ErrRaftOperationCapacity):
 		return controlExecutionCapacity
 	case errors.Is(err, ErrRaftReadCapacity):
 		return controlReadCapacity
@@ -186,14 +189,14 @@ func (m *RaftControlResponse) Execution() RaftRuntimeExecution {
 }
 
 func (m *RaftControlResponse) Record() RaftRuntimeRecord {
-	if m.Operation != RaftControlGet {
+	if m.Operation != RaftControlGet && m.Operation != RaftControlValidate {
 		return RaftRuntimeRecord{Err: ErrInvalidRaftControl}
 	}
 	return RaftRuntimeRecord{Record: Record{Value: m.Value, Revision: m.Revision}, Exists: m.Exists, Index: m.Index, Term: m.Term, Err: m.Err()}
 }
 
 func (m *RaftControlResponse) valid() bool {
-	if m.Group == [sha256.Size]byte{} || m.Node == 0 || m.Operation < RaftControlLocate || m.Operation > RaftControlDiscover || m.Role > RaftLeader || m.code > controlLearnerReservationConflict || m.result > controlLearnerReservationConflict || len(m.Value) > maxValueBytes {
+	if m.Group == [sha256.Size]byte{} || m.Node == 0 || m.Operation < RaftControlLocate || m.Operation > RaftControlValidate || m.Role > RaftLeader || m.code > controlLearnerReservationConflict || m.result > controlLearnerReservationConflict || len(m.Value) > maxValueBytes {
 		return false
 	}
 	if m.code != controlOK {
@@ -206,6 +209,8 @@ func (m *RaftControlResponse) valid() bool {
 		return m.Index > 0 && m.Term > 0 && !m.Exists && len(m.Value) == 0 && m.Revision <= m.Index && (m.result == controlOK || m.result == controlStateCapacity || m.result == controlMemberRegistrationConflict || m.result == controlLearnerReservationConflict) && (!m.Applied || m.result == controlOK && (m.Revision == 0 || m.Revision == m.Index))
 	case RaftControlGet:
 		return m.Index > 0 && m.Term > 0 && !m.Applied && m.result == controlOK && (m.Exists && m.Revision > 0 && m.Revision <= m.Index || !m.Exists && m.Revision == 0 && len(m.Value) == 0)
+	case RaftControlValidate:
+		return m.Index > 0 && m.Term > 0 && !m.Applied && len(m.Value) == 0 && m.result == controlOK && (m.Exists && m.Revision > 0 && m.Revision <= m.Index || !m.Exists && m.Revision == 0)
 	case RaftControlDiscover:
 		return m.Revision > 0 && m.Revision <= m.Index && !m.Applied && !m.Exists && m.result == controlOK && validMemberRegistration(m.Value)
 	}
@@ -250,7 +255,7 @@ func (a *RaftActor) control(ctx raftRuntimeContext, m *RaftControlRequest, now t
 	if !m.valid() || m.Group != response.Group || m.Node != response.Node && !(m.Operation == RaftControlDiscover && m.Node == 0) {
 		response.code = controlInvalid
 		// 直接进程内的非法操作也只返回可编码的拒绝。
-		if m.Operation < RaftControlLocate || m.Operation > RaftControlDiscover {
+		if m.Operation < RaftControlLocate || m.Operation > RaftControlValidate {
 			response.Operation = RaftControlLocate
 		}
 		ctx.Reply(response)
@@ -274,7 +279,10 @@ func (a *RaftActor) control(ctx raftRuntimeContext, m *RaftControlRequest, now t
 	case RaftControlExecute:
 		a.executeRequest(ctx, RaftRuntimeExecute{Command: m.Command, Timeout: m.Timeout}, now, true)
 	case RaftControlGet:
-		a.getRequest(ctx, RaftRuntimeGet{Key: m.Key, Timeout: m.Timeout}, now, true)
+		a.getRequest(ctx, RaftRuntimeGet{Key: m.Key, Timeout: m.Timeout}, now, RaftControlGet)
+	case RaftControlValidate:
+		guard := m.Command
+		a.getRequest(ctx, RaftRuntimeGet{Key: guard.Key, Timeout: m.Timeout, validation: &guard}, now, RaftControlValidate)
 	}
 }
 
@@ -289,12 +297,12 @@ func (a *RaftActor) replyExecution(ctx raftRuntimeContext, sender vivid.ActorRef
 	ctx.Tell(sender, m)
 }
 
-func (a *RaftActor) replyRead(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeRecord, control bool) {
-	if !control {
+func (a *RaftActor) replyRead(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeRecord, control RaftControlOperation) {
+	if control == 0 {
 		ctx.Tell(sender, result)
 		return
 	}
-	m := a.controlResponse(RaftControlGet)
+	m := a.controlResponse(control)
 	m.Index, m.Term, m.Revision, m.Exists, m.Value = result.Index, result.Term, result.Revision, result.Exists, result.Value
 	m.code = controlError(result.Err)
 	ctx.Tell(sender, m)

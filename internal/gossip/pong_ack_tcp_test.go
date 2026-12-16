@@ -55,6 +55,9 @@ func TestActor_GossipPongAckTCP(t *testing.T) {
 	assert.Equal(t, endpoint.StatusUp, full.Info.Status)
 	// 让两个实际 Actor 完成一次全量同步，周期发送随后携带相同视图。
 	systems[0].Tell(refs[0], full)
+	require.Eventually(t, func() bool {
+		return read(0).Snapshot.Len() == 2 && read(1).Snapshot.Len() == 2
+	}, 3*time.Second, 10*time.Millisecond)
 	before := read(0).PongAckCount
 	systems[0].Tell(refs[0], gossipmessages.NewSpreadGossip(gossipmessages.GossipTypeCycleSYNC))
 	require.Eventually(t, func() bool {

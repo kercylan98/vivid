@@ -16,7 +16,7 @@ type virtualDrain struct {
 	finished bool
 }
 
-func (s *System) DrainVirtualActors(timeout ...time.Duration) error {
+func (s *System) drainVirtualActors(timeout ...time.Duration) error {
 	v := s.virtualCoordinator
 	v.mu.Lock()
 	s.statusLock.Lock()

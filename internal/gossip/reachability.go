@@ -116,11 +116,11 @@ func (r *localReachability) expire(now time.Time, ttl time.Duration) {
 	}
 }
 
-func (r *localReachability) accept(peer vivid.ActorRef, sequence uint64, id string, now time.Time, ttl time.Duration) {
+func (r *localReachability) accept(peer vivid.ActorRef, sequence uint64, id string, now time.Time, ttl time.Duration) bool {
 	key := peer.GetAddress()
 	probe, exists := r.pending[key]
 	if !exists || sequence == 0 || probe.sequence != sequence || !now.Before(probe.deadline) {
-		return
+		return false
 	}
 	delete(r.pending, key)
 	// 同一地址只将本次直接应答的实例标记为可达，不替其他历史实例续期。
@@ -130,6 +130,7 @@ func (r *localReachability) accept(peer vivid.ActorRef, sequence uint64, id stri
 		}
 	}
 	r.observe(id, vivid.ClusterReachabilityReachable, now, ttl)
+	return true
 }
 
 func (r *localReachability) forget(id string) {
@@ -173,7 +174,9 @@ func (a *Actor) observeResponse(ctx vivid.ActorContext, info *endpoint.Informati
 		!observableMember(info.Status) || revision == 0 {
 		return
 	}
-	a.reachability.accept(info.ActorRef, sequence, info.ID(), now, a.opts.ReachabilityTTL)
+	if a.reachability.accept(info.ActorRef, sequence, info.ID(), now, a.opts.ReachabilityTTL) && a.history != nil {
+		a.history.confirmed[info.ID()] = now
+	}
 	a.publishReachabilityChanged(ctx)
 }
 

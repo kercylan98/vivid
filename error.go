@@ -94,6 +94,16 @@ var (
 	ErrorClusterNameMismatch  = RegisterError(170004, "cluster name mismatch")                             // 加入响应的集群名称不匹配
 )
 
+// 集群业务存储相关错误。
+var (
+	ErrorClusterStoreNotEnabled     = RegisterError(190000, "cluster store is not enabled")              // 未配置协调成员
+	ErrorClusterStoreUnavailable    = RegisterError(190001, "cluster store is unavailable")              // 未能完成本次一致性操作
+	ErrorClusterStoreConflict       = RegisterError(190002, "cluster store revision conflict")           // 键存在性或版本不匹配
+	ErrorClusterStoreCapacity       = RegisterError(190003, "cluster store state capacity exceeded")     // 业务存储容量不足
+	ErrorClusterStoreOverloaded     = RegisterError(190004, "cluster store operation capacity exceeded") // 本地或远端等待名额已满
+	ErrorClusterStoreOutcomeUnknown = RegisterError(190005, "cluster store write outcome is unknown")    // 写入可能已生效，不可盲目重试
+)
+
 // Coordination 相关错误。
 var (
 	ErrorCoordinationNotEnabled          = RegisterError(180000, "coordination is not enabled")                      // 未托管协调节点

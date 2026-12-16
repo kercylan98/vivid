@@ -88,6 +88,8 @@ func (c *systemChains) initializeCodec(system *System) chain.Chain {
 		registry.RegisterMessageWithEncoderAndDecoder("*gossipmessages.Ping", new(gossipmessages.Ping), messagecodecs.GenericEncoder(), messagecodecs.GenericDecoder())
 		registry.RegisterMessageWithEncoderAndDecoder("*gossipmessages.Pong", new(gossipmessages.Pong), messagecodecs.GenericEncoder(), messagecodecs.GenericDecoder())
 		registry.RegisterMessageWithEncoderAndDecoder("*gossipmessages.PongAck", new(gossipmessages.PongAck), messagecodecs.GenericEncoder(), messagecodecs.GenericDecoder())
+		registry.RegisterMessageWithEncoderAndDecoder("*gossipmessages.MembershipRequest", new(gossipmessages.MembershipRequest), messagecodecs.GenericEncoder(), messagecodecs.GenericDecoder())
+		registry.RegisterMessageWithEncoderAndDecoder("*gossipmessages.MembershipResponse", new(gossipmessages.MembershipResponse), messagecodecs.GenericEncoder(), messagecodecs.GenericDecoder())
 		registry.RegisterMessageWithEncoderAndDecoder("*gossipmessages.JoinRejected", new(gossipmessages.JoinRejected), messagecodecs.GenericEncoder(), messagecodecs.GenericDecoder())
 
 		// 注册用户消息

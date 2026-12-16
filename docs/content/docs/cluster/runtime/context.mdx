@@ -3,13 +3,19 @@ title: 本地成员查询
 description: 使用 ClusterSnapshot 查询成员实例、生命周期与本地可达性
 ---
 
-`system.ClusterSnapshot(timeout...)` 返回 `Future[vivid.ClusterSnapshot]`。Actor 内使用 `ctx.System().ClusterSnapshot()`；查询由本地 Gossip Actor 处理，不发起远程探测。
+成员查询属于诊断能力。通过 `clusteradmin.New(system)` 创建管理客户端后，`admin.Snapshot(timeout...)` 返回 `Future[vivid.ClusterSnapshot]`；查询由本地 Gossip Actor 处理，不发起远程探测。
 
-在启用集群并完成 `Start()` 后调用，超时规则与 Ask 一致。启动延迟与加入期间也可查询，但结果可能仍为 None 或 Joining；初始加入结果使用 [ClusterReady](/docs/cluster/runtime/readiness) 等待。
+在启用集群并完成 `Start()` 后调用，超时规则与 Ask 一致。启动延迟与加入期间也可查询，但结果可能仍为 None 或 Joining；初始加入结果使用 [clusteradmin.Client.Ready](/docs/cluster/runtime/readiness) 等待。
+
+示例需引入 `github.com/kercylan98/vivid/pkg/clusteradmin`：
 
 ```go
 func printMembers(system vivid.ActorSystem) error {
-    snapshot, err := system.ClusterSnapshot(time.Second).Result()
+    admin, err := clusteradmin.New(system)
+    if err != nil {
+        return err
+    }
+    snapshot, err := admin.Snapshot(time.Second).Result()
     if err != nil {
         return err
     }
@@ -24,7 +30,7 @@ func printMembers(system vivid.ActorSystem) error {
 |------|------|
 | `LocalID()` | 当前观察节点的实例 ID |
 | `Revision()` | 本地视图的变更序号，仅在相同 LocalID 下比较 |
-| `Len()` | 保留的成员实例数，包含历史实例与退出记录 |
+| `Len()` | 当前保留的成员实例数，可能包含尚未回收的退出记录 |
 | `Member(id)` | 按实例 ID 查询，返回 `ClusterMember` 值及是否存在 |
 | `Members()` | 按实例 ID 排序的独立切片 |
 
@@ -38,6 +44,6 @@ func printMembers(system vivid.ActorSystem) error {
 
 成员实例的地址、机房和创建时间在本次启动内固定；变更这些声明需以新实例加入。无效的直接发送方消息会被丢弃，转发视图中的无效成员记录及其版本会被忽略，不影响其他合法记录的合并。
 
-完整成员列表包含历史实例和退出记录，不能将成员数或 Up 数量作为健康节点数。状态与重启边界见[节点生命周期](/docs/cluster/events/lifecycle)。
+完整成员列表可能包含尚未回收的退出记录，不能将成员数或 Up 数量作为健康节点数。被回收的成员不再出现在新快照中，已返回的快照保持不变。状态与重启边界见[节点生命周期](/docs/cluster/events/lifecycle)。
 
 需要持续观察时，先订阅再查询初始快照，参见[成员事件](/docs/cluster/events/events)。正常退出由 `system.Stop()` 驱动，当前没有独立的集群 Leave 或 Quorum 查询接口。

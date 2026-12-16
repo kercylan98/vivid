@@ -17,6 +17,7 @@ type raftRuntimeDirection struct{ from, to uint64 }
 type raftRuntimeFault struct {
 	Delay, Jitter   time.Duration
 	Blackout        bool
+	Disconnect      bool // 拒绝此方向新连接；切换规则时已有连接统一关闭
 	FailConnections int
 }
 
@@ -53,7 +54,14 @@ func (n *raftRuntimeNetwork) setFaults(t *testing.T, faults map[raftRuntimeDirec
 
 func (n *raftRuntimeNetwork) rejectFaultConnectionLocked(from, to uint64) bool {
 	fault := n.faults[raftRuntimeDirection{from, to}]
-	if fault == nil || fault.FailConnections == 0 {
+	if fault == nil {
+		return false
+	}
+	if fault.Disconnect {
+		fault.rejected++
+		return true
+	}
+	if fault.FailConnections == 0 {
 		return false
 	}
 	fault.FailConnections--
@@ -194,6 +202,10 @@ func TestClusterAcceptanceNetworkMatrix(t *testing.T) {
 		require.Error(t, result.(clusterstore.RaftRuntimeExecution).Err, "单向失联节点不能报告成功提交")
 		index = n.propose(t, next, "blackout-majority")
 		n.committed(t, index, majority...)
+		// 已退为 Follower 的旧 Leader 未必主动发包；显式往返验证两个方向的故障规则。
+		target, err := NewRef(n.refs[old].GetAddress(), n.refs[old].GetPath())
+		require.NoError(t, err)
+		require.Error(t, n.systems[next].Probe(target, 200*time.Millisecond).Wait())
 		require.Eventually(t, func() bool {
 			var dropped, reverse int
 			for _, id := range majority {

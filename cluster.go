@@ -21,6 +21,8 @@ func NewActorSystemClusterOptions(options ...ActorSystemClusterOption) *ActorSys
 		JoinTimeout:             3 * time.Second,
 		ProbeTimeout:            3 * time.Second,
 		ReachabilityTTL:         10 * time.Second,
+		MemberRetention:         10 * time.Minute,
+		MemberLimit:             65536,
 	}
 	for _, option := range options {
 		option(opts)
@@ -54,6 +56,8 @@ type ActorSystemClusterOptions struct {
 	JoinTimeout             time.Duration               // 每个种子的初始加入总超时，包含有限重发，默认 3 秒
 	ProbeTimeout            time.Duration               // Gossip 直接往返的等待预算，默认 3 秒
 	ReachabilityTTL         time.Duration               // 可达性观察结果的有效期，默认 10 秒
+	MemberRetention         time.Duration               // 未得到新鲜直接应答的成员保留时间，默认 10 分钟；不代表故障判定
+	MemberLimit             int                         // 本地成员登记上限（含自身），默认 65536
 	CoordinationMembers     map[uint64]string           // 初始登记协调成员，编号跨重启稳定，不根据成员发现自动扩缩容
 	CoordinationLearners    []uint64                    // 初始不投票成员的编号，其余登记成员初始为 voter
 	Coordination            *ClusterCoordinationOptions // 本节点托管协调副本；nil 不托管
@@ -73,6 +77,9 @@ func (o *ActorSystemClusterOptions) Validate() error {
 	}
 	if o.LaunchDelay < 0 || o.GossipInterval <= 0 || o.GossipPeersCount <= 0 || o.MaxConcurrentProbes <= 0 || o.GracefulShutdownTimeout <= 0 || o.JoinTimeout <= 0 || o.ProbeTimeout <= 0 || o.ReachabilityTTL <= 0 {
 		return ErrorIllegalArgument.WithMessage("cluster launch delay must be non-negative; gossip interval, peers count, max concurrent probes, shutdown timeout, join timeout, probe timeout and reachability TTL must be positive")
+	}
+	if o.MemberRetention <= o.ProbeTimeout || o.MemberLimit < 1 {
+		return ErrorIllegalArgument.WithMessage("cluster member retention must exceed probe timeout and member limit must be positive")
 	}
 	for _, seed := range o.Seeds {
 		if _, ok := utils.NormalizeRemoteAddress(seed); !ok {
@@ -138,9 +145,19 @@ func WithActorSystemClusterProbeTimeout(timeout time.Duration) ActorSystemCluste
 }
 
 // WithActorSystemClusterMaxConcurrentProbes 设置未完成直接往返观察的最大地址数量。
-// 与 GossipPeersCount 的每轮发送数量独立；增大上限会保留更多等待记录，不增加每轮发送数量。
+// 与 GossipPeersCount 的每轮发送数量独立；成员准入核实另受同一上限约束，分别计数。
 func WithActorSystemClusterMaxConcurrentProbes(count int) ActorSystemClusterOption {
 	return func(o *ActorSystemClusterOptions) { o.MaxConcurrentProbes = count }
+}
+
+// WithActorSystemClusterMemberRetention 设置成员保留时间，须大于 ProbeTimeout；回收后再次发现需核实当前实例。
+func WithActorSystemClusterMemberRetention(retention time.Duration) ActorSystemClusterOption {
+	return func(o *ActorSystemClusterOptions) { o.MemberRetention = retention }
+}
+
+// WithActorSystemClusterMemberLimit 设置本地成员登记上限，含自身；满额不接纳新地址。
+func WithActorSystemClusterMemberLimit(limit int) ActorSystemClusterOption {
+	return func(o *ActorSystemClusterOptions) { o.MemberLimit = limit }
 }
 
 // WithActorSystemClusterReachabilityTTL 设置本地可达性观察的有效期，过期后回到 Unknown。

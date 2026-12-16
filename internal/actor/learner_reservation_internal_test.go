@@ -18,7 +18,7 @@ func TestLearnerReservation_TCPCommitAndRestart(t *testing.T) {
 	waitCoordinationLeader(t, source)
 	var registration uint64
 	require.Eventually(t, func() bool {
-		status, err := source.CoordinationStatus(time.Second).Result()
+		status, err := source.coordinationStatus(time.Second).Result()
 		if err == nil {
 			registration = status.RegistrationRevision
 		}
@@ -99,7 +99,7 @@ func TestLearnerReservation_TCPCommitAndRestart(t *testing.T) {
 	require.True(t, record.Exists)
 	require.Equal(t, first.Index, record.Revision)
 	require.True(t, bytes.Equal(command.Value, record.Value))
-	configuration, err := source.CoordinationConfiguration(time.Second).Result()
+	configuration, err := source.coordinationConfiguration(time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, []uint64{1}, configuration.Stable.Voters)
 	require.Empty(t, configuration.Stable.Learners, "预留提交和恢复不授予Learner资格")

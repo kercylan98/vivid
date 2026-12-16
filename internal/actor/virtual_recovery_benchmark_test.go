@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kercylan98/vivid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,12 +23,12 @@ func BenchmarkVirtualRecoveryLookupTCP(b *testing.B) {
 	control := publicVirtualSystem(b, addresses[0], testCoordinationOption(o))
 	waitCoordinationLeader(b, control)
 	caller := publicVirtualSystem(b, addresses[1], testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members}))
-	require.NoError(b, caller.ClusterReady(3*time.Second).Wait())
-	var api vivid.ActorSystem = caller
-	require.NoError(b, api.LookupVirtualActorOwnership("worker", "one").Wait())
+	require.NoError(b, caller.clusterReady(3*time.Second).Wait())
+	api := caller
+	require.NoError(b, api.lookupVirtualActorOwnership("worker", "one").Wait())
 	b.ReportAllocs()
 	for b.Loop() {
-		result, err := api.LookupVirtualActorOwnership("worker", "one").Result()
+		result, err := api.lookupVirtualActorOwnership("worker", "one").Result()
 		if err != nil || result.Exists {
 			b.Fatalf("归属查询失败: %v, exists=%v", err, result.Exists)
 		}

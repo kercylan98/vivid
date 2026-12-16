@@ -68,9 +68,9 @@ func TestVirtualFailover_PublicCrashAndSameAddressRestart(t *testing.T) {
 		ready <- false
 	}()
 	require.True(t, receiveRetryResult(t, ready))
-	identity := caller.VirtualRef("worker", "one")
+	identity := caller.Cluster().VirtualRef("worker", "one")
 	require.NoError(t, caller.Ask(identity, caller.Ref(), 3*time.Second).Wait())
-	before, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	before, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.NoError(t, command.Process.Kill())
 	require.Error(t, command.Wait())
@@ -79,7 +79,7 @@ func TestVirtualFailover_PublicCrashAndSameAddressRestart(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return caller.Ask(identity, caller.Ref(), 2*time.Second).Wait() == nil
 	}, 5*time.Second, 30*time.Millisecond, "无需显式撤销，后续新调用按失效会话接管")
-	after, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	after, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.Greater(t, after.Generation, before.Generation)
 	require.Equal(t, address, after.OwnerAddress)
@@ -93,7 +93,7 @@ func TestVirtualFailover_PublicCrashAndSameAddressRestart(t *testing.T) {
 	session.Fenced = false
 	_, err = caller.virtualCoordinator.cluster.client.writeSession(context.Background(), session)
 	require.ErrorIs(t, err, clusterstore.ErrVirtualOwnershipConflict, "旧身份即使掌握最新墓碑版本也不能复活")
-	require.ErrorIs(t, caller.RevokeVirtualActorOwnership(before).Wait(), vivid.ErrorVirtualOwnershipConflict)
+	require.ErrorIs(t, caller.revokeVirtualActorOwnership(before).Wait(), vivid.ErrorVirtualOwnershipConflict)
 }
 
 func newFailoverNetwork(t *testing.T) (*raftRuntimeNetwork, map[uint64]string) {
@@ -119,7 +119,7 @@ func newFailoverNetwork(t *testing.T) (*raftRuntimeNetwork, map[uint64]string) {
 		n.systems[id] = publicVirtualSystem(t, n.backends[id], vivid.WithActorSystemRemoting(n.backends[id], members[id]), testCoordinationOption(o),
 			vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(id == 1), vivid.WithActorSystemClusterSeeds(members[1]), vivid.WithActorSystemClusterGossipInterval(50*time.Millisecond)))
 		// 固定使用已启动的首节点加入，不让随机地址排序选中尚未就绪的种子。
-		require.NoError(t, n.systems[id].ClusterReady(3*time.Second).Wait())
+		require.NoError(t, n.systems[id].clusterReady(3*time.Second).Wait())
 	}
 	n.leader(t, 1, 2, 3)
 	return n, members
@@ -170,14 +170,14 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 	require.NoError(t, a.virtualCoordinator.cluster.client.session.ensure(context.Background()))
 	require.NoError(t, b.virtualCoordinator.cluster.client.session.ensure(context.Background()))
 	waitPlacementMembers(t, caller, a.Ref().GetAddress(), b.Ref().GetAddress())
-	identity := caller.VirtualRef("worker", "one")
+	identity := caller.Cluster().VirtualRef("worker", "one")
 	physical, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	previous, next, previousID := a, b, uint64(4)
 	if physical.(vivid.ActorRef).GetAddress() == b.Ref().GetAddress() {
 		previous, next, previousID = b, a, 5
 	}
-	before, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	before, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	oldRequest := previous.Ask(physical.(vivid.ActorRef), "hold", 15*time.Second)
 	observation := receiveRetryResult(t, blocked)
@@ -191,9 +191,9 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 		}
 	}
 	n.leader(t, majority...)
-	require.Error(t, previous.Ask(previous.VirtualRef("worker", "minority"), previous.Ref(), time.Second).Wait(), "少数派不能新建业务归属")
+	require.Error(t, previous.Ask(previous.Cluster().VirtualRef("worker", "minority"), previous.Ref(), time.Second).Wait(), "少数派不能新建业务归属")
 	require.Eventually(t, func() bool { return caller.Ask(identity, caller.Ref(), 3*time.Second).Wait() == nil }, 10*time.Second, 30*time.Millisecond)
-	after, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	after, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.Equal(t, next.Ref().GetAddress(), after.OwnerAddress)
 	require.Greater(t, after.Generation, before.Generation)
@@ -219,10 +219,10 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 	rejoined := newFailoverSystem(t, n, 7, virtualClusterTestOptions{GroupID: "runtime", Members: members, FirstCandidates: map[string]string{"worker": previous.Ref().GetAddress()}}, nil)
 	waitVirtualControlReady(t, previous, rejoined)
 	// 新调用方使用默认五秒路由预算，外层等待也覆盖该完整预算。
-	result, err := rejoined.Ask(rejoined.VirtualRef("worker", "after-rejoin"), rejoined.Ref(), 6*time.Second).Result()
+	result, err := rejoined.Ask(rejoined.Cluster().VirtualRef("worker", "after-rejoin"), rejoined.Ref(), 6*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, previous.Ref().GetAddress(), result.(vivid.ActorRef).GetAddress())
-	unchanged, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+	unchanged, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.Equal(t, after, unchanged, "旧会话迟到收尾和重新开放都不能删除或继承新所有者归属")
 }
@@ -445,10 +445,10 @@ func TestVirtualFailover_DrainDoesNotReopenFencedHost(t *testing.T) {
 		HeartbeatInterval: time.Hour, FailureTimeout: 3 * time.Hour,
 	}), recoveryProvider())
 	waitCoordinationLeader(t, s)
-	require.NoError(t, s.Ask(s.VirtualRef("worker", "one"), s.Ref(), 3*time.Second).Wait())
+	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), s.Ref(), 3*time.Second).Wait())
 	c := s.virtualCoordinator.cluster.client
 	owner := c.currentOwner()
-	require.NoError(t, s.DrainVirtualActors(3*time.Second))
+	require.NoError(t, s.drainVirtualActors(3*time.Second))
 	session, exists, err := c.readSession(context.Background(), owner)
 	require.NoError(t, err)
 	require.True(t, exists)
@@ -460,7 +460,7 @@ func TestVirtualFailover_DrainDoesNotReopenFencedHost(t *testing.T) {
 	// 再唤醒一轮，已完成排空仍阻止会话轮换和托管重开。
 	c.session.wake <- struct{}{}
 	require.Equal(t, owner, c.currentOwner())
-	require.Error(t, s.Ask(s.VirtualRef("worker", "new"), s.Ref(), time.Second).Wait())
+	require.Error(t, s.Ask(s.Cluster().VirtualRef("worker", "new"), s.Ref(), time.Second).Wait())
 	require.Equal(t, owner, c.currentOwner())
 	require.NoError(t, s.Stop(3*time.Second))
 	select {
@@ -499,7 +499,7 @@ func TestVirtualFailover_TCPFencedSessionClearsQuiescentRecovery(t *testing.T) {
 			return vivid.ActorFN(virtualReply)
 		})}
 	})
-	require.NoError(t, s.Ask(s.VirtualRef("worker", "one"), 1, 3*time.Second).Wait())
+	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1, 3*time.Second).Wait())
 	owner := client.currentOwner()
 	drop.Store(true)
 	expireVirtualMailbox(waitVirtualMailbox(t, s, "one"))
@@ -513,7 +513,7 @@ func TestVirtualFailover_TCPFencedSessionClearsQuiescentRecovery(t *testing.T) {
 	}, 4*time.Second, 10*time.Millisecond)
 	drop.Store(false)
 	require.False(t, client.session.rotateOwner(), "仅结果未知不能删除证据或轮换健康会话")
-	require.ErrorIs(t, s.Ask(s.VirtualRef("worker", "two"), 1).Wait(), vivid.ErrorVirtualActivationLimitReached)
+	require.ErrorIs(t, s.Ask(s.Cluster().VirtualRef("worker", "two"), 1).Wait(), vivid.ErrorVirtualActivationLimitReached)
 	session, exists, err := client.readSession(context.Background(), owner)
 	require.NoError(t, err)
 	require.True(t, exists)
@@ -527,7 +527,7 @@ func TestVirtualFailover_TCPFencedSessionClearsQuiescentRecovery(t *testing.T) {
 		result := client.session.result.Load()
 		return client.currentOwner() != owner && !client.session.fenced.Load() && result != nil && result.err == nil
 	}, 3*time.Second, 10*time.Millisecond, "永久封禁后无在途工作的恢复登记不能阻止新会话")
-	require.NoError(t, s.Ask(s.VirtualRef("worker", "two"), 1, 3*time.Second).Wait())
+	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "two"), 1, 3*time.Second).Wait())
 	session, exists, err = client.readSession(context.Background(), owner)
 	require.NoError(t, err)
 	require.True(t, exists)

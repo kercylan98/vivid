@@ -61,6 +61,7 @@ func TestActor_GossipInstanceIsolation(t *testing.T) {
 							a.onPing(ctx, gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, sender, members, version))
 						}
 					}
+					a.confirmMember(current, 2, time.Now())
 					deliver()
 					require.NotNil(t, a.view.Members().Get(current.ID()))
 					assert.Equal(t, endpoint.StatusUp, a.view.Members().Get(current.ID()).Status)

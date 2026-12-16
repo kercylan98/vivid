@@ -116,6 +116,7 @@ func TestActor_GossipPongAckFallback(t *testing.T) {
 				version := a.view.Version().Clone()
 				version.Update(remote.ID(), 1)
 				a.mergeMember(remote, version)
+				b.confirmMember(remote, 1, time.Now())
 			}
 			ping := a.preparePing(gossipmessages.GossipTypeCycleSYNC)
 			ping.ProbeSequence = 17
@@ -247,6 +248,7 @@ func TestActor_GossipPongAckRecovery(t *testing.T) {
 	pong, ok := replyCtx.reply.(*gossipmessages.Pong)
 	require.True(t, ok, "视图变化后恢复完整同步")
 	a.onPong(ctx, pong)
+	a.confirmMember(newMember, 1, time.Now())
 	require.NotNil(t, a.view.Members().Get(newMember.ID()))
 	ping = a.preparePing(gossipmessages.GossipTypeCycleSYNC)
 	b.onPing(replyCtx, ping)

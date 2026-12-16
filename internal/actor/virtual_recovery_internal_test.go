@@ -52,8 +52,8 @@ func TestVirtualRecovery_PublicCrashAndSameAddressRestart(t *testing.T) {
 		FirstCandidates: map[string]string{"worker": address},
 	}))
 	waitCoordinationLeader(t, caller)
-	var api vivid.ActorSystem = caller
-	absent, err := api.LookupVirtualActorOwnership("worker", "one").Result()
+	api := caller
+	absent, err := api.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.False(t, absent.Exists)
 	require.Equal(t, vivid.VirtualActorActivation{ClusterName: o.GroupID, Kind: "worker", Name: "one"}, absent.VirtualActorActivation)
@@ -82,9 +82,9 @@ func TestVirtualRecovery_PublicCrashAndSameAddressRestart(t *testing.T) {
 		ready <- false
 	}()
 	require.True(t, receiveRetryResult(t, ready))
-	identity := api.VirtualRef("worker", "one")
+	identity := api.Cluster().VirtualRef("worker", "one")
 	require.NoError(t, api.Ask(identity, caller.Ref(), 3*time.Second).Wait())
-	before, err := api.LookupVirtualActorOwnership("worker", "one").Result()
+	before, err := api.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.True(t, before.Exists)
 	require.Positive(t, before.Generation)
@@ -93,25 +93,25 @@ func TestVirtualRecovery_PublicCrashAndSameAddressRestart(t *testing.T) {
 	require.Error(t, command.Wait(), "进程强制退出，不运行业务和归属收尾")
 	waited = true
 	owner := publicVirtualSystem(t, address, testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members}), recoveryProvider())
-	current, err := api.LookupVirtualActorOwnership("worker", "one").Result()
+	current, err := api.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.Equal(t, before, current, "同地址新启动不能自动继承或清理旧归属")
 	require.NotEqual(t, before.OwnerInstanceID, owner.virtualCoordinator.gate.owner.InstanceID)
 	require.Error(t, api.Ask(identity, caller.Ref(), 3*time.Second).Wait())
 	// 旧进程已被父测试终止，才显式撤销；删除不会自动发送此前失败的业务消息。
-	revoked, err := api.RevokeVirtualActorOwnership(before).Result()
+	revoked, err := api.revokeVirtualActorOwnership(before).Result()
 	require.NoError(t, err)
 	require.True(t, revoked)
-	absent, err = api.LookupVirtualActorOwnership("worker", "one").Result()
+	absent, err = api.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.False(t, absent.Exists)
 	require.NoError(t, api.Ask(identity, caller.Ref(), 3*time.Second).Wait())
-	after, err := api.LookupVirtualActorOwnership("worker", "one").Result()
+	after, err := api.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.Greater(t, after.Generation, before.Generation)
 	require.Equal(t, owner.virtualCoordinator.gate.owner.InstanceID, after.OwnerInstanceID)
-	require.ErrorIs(t, api.RevokeVirtualActorOwnership(before).Wait(), vivid.ErrorVirtualOwnershipConflict)
-	unchanged, err := api.LookupVirtualActorOwnership("worker", "one").Result()
+	require.ErrorIs(t, api.revokeVirtualActorOwnership(before).Wait(), vivid.ErrorVirtualOwnershipConflict)
+	unchanged, err := api.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.Equal(t, after, unchanged)
 	for _, change := range []func(*vivid.VirtualActorOwnership){
@@ -123,19 +123,19 @@ func TestVirtualRecovery_PublicCrashAndSameAddressRestart(t *testing.T) {
 	} {
 		invalid := after
 		change(&invalid)
-		require.ErrorIs(t, api.RevokeVirtualActorOwnership(invalid).Wait(), vivid.ErrorIllegalArgument)
+		require.ErrorIs(t, api.revokeVirtualActorOwnership(invalid).Wait(), vivid.ErrorIllegalArgument)
 	}
 	modified := after
 	modified.OwnerInstanceID[0] ^= 1
-	require.ErrorIs(t, api.RevokeVirtualActorOwnership(modified).Wait(), vivid.ErrorVirtualOwnershipConflict)
+	require.ErrorIs(t, api.revokeVirtualActorOwnership(modified).Wait(), vivid.ErrorVirtualOwnershipConflict)
 	require.NoError(t, owner.Stop(3*time.Second))
 }
 
 func TestVirtualRecovery_LifecycleCapacityAndCancellation(t *testing.T) {
 	notStarted := NewSystem()
-	require.ErrorIs(t, notStarted.LookupVirtualActorOwnership("worker", "one").Wait(), vivid.ErrorActorSystemNotStarted)
+	require.ErrorIs(t, notStarted.lookupVirtualActorOwnership("worker", "one").Wait(), vivid.ErrorActorSystemNotStarted)
 	s := publicVirtualSystem(t, admissionSystemAddress(t))
-	require.ErrorIs(t, s.LookupVirtualActorOwnership("worker", "one").Wait(), vivid.ErrorVirtualRouteUnavailable)
+	require.ErrorIs(t, s.lookupVirtualActorOwnership("worker", "one").Wait(), vivid.ErrorVirtualRouteUnavailable)
 	for _, finish := range []string{"close", "timeout", "stop"} {
 		t.Run(finish, func(t *testing.T) {
 			s := publicVirtualSystem(t, admissionSystemAddress(t), testVirtualRoutingOption(virtualClusterTestOptions{
@@ -153,8 +153,8 @@ func TestVirtualRecovery_LifecycleCapacityAndCancellation(t *testing.T) {
 				return false, ctx.Err()
 			}, func() error { return nil })
 			receiveRetryResult(t, entered)
-			require.ErrorIs(t, s.LookupVirtualActorOwnership("worker", "one").Wait(), vivid.ErrorVirtualRouteOverloaded)
-			require.ErrorIs(t, s.Ask(s.VirtualRef("worker", "one"), s.Ref()).Wait(), vivid.ErrorVirtualRouteOverloaded)
+			require.ErrorIs(t, s.lookupVirtualActorOwnership("worker", "one").Wait(), vivid.ErrorVirtualRouteOverloaded)
+			require.ErrorIs(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), s.Ref()).Wait(), vivid.ErrorVirtualRouteOverloaded)
 			switch finish {
 			case "close":
 				request.Close(context.Canceled)
@@ -164,7 +164,7 @@ func TestVirtualRecovery_LifecycleCapacityAndCancellation(t *testing.T) {
 			case "stop":
 				require.NoError(t, s.Stop(3*time.Second))
 				require.ErrorIs(t, request.Wait(), vivid.ErrorActorSystemStopped)
-				require.ErrorIs(t, s.LookupVirtualActorOwnership("worker", "one").Wait(), vivid.ErrorActorSystemStopped)
+				require.ErrorIs(t, s.lookupVirtualActorOwnership("worker", "one").Wait(), vivid.ErrorActorSystemStopped)
 			}
 			receiveRetryResult(t, exited)
 			require.Eventually(t, func() bool { return len(s.virtualCoordinator.cluster.router.slots) == 0 }, time.Second, time.Millisecond)
@@ -220,10 +220,10 @@ func TestVirtualRecovery_TCPLostRevokeReplyAndConcurrentReplacement(t *testing.T
 				return value
 			}
 			first := execute(change)
-			before, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+			before, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 			require.NoError(t, err)
 			hold.Store(true)
-			request := caller.RevokeVirtualActorOwnership(before, time.Second)
+			request := caller.revokeVirtualActorOwnership(before, time.Second)
 			pending := receiveRetryResult(t, late)
 			if scenario == "stop" {
 				require.NoError(t, caller.Stop(3*time.Second))
@@ -236,11 +236,11 @@ func TestVirtualRecovery_TCPLostRevokeReplyAndConcurrentReplacement(t *testing.T
 			} else if scenario == "lost reply" {
 				require.ErrorIs(t, request.Wait(), vivid.ErrorVirtualOutcomeUnknown)
 				hold.Store(false)
-				after, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+				after, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 				require.NoError(t, err)
 				require.False(t, after.Exists, "丢失回执仍可能已经提交删除")
 				require.EqualValues(t, 1, writes.Load(), "未知删除不自动重发")
-				require.ErrorIs(t, caller.RevokeVirtualActorOwnership(before).Wait(), vivid.ErrorVirtualOwnershipConflict)
+				require.ErrorIs(t, caller.revokeVirtualActorOwnership(before).Wait(), vivid.ErrorVirtualOwnershipConflict)
 				require.EqualValues(t, 1, writes.Load(), "独立调用复核不存在后也不再删除")
 			} else {
 				// 读取已完成但回执尚未消费时改派；不能只依赖读取时的完整快照比较。
@@ -250,7 +250,7 @@ func TestVirtualRecovery_TCPLostRevokeReplyAndConcurrentReplacement(t *testing.T
 				hold.Store(false)
 				require.NoError(t, handler.NetworkEnvelopHandler.HandleRemotingEnvelop(pending.system, pending.sender, pending.receiver, pending.message))
 				require.ErrorIs(t, request.Wait(), vivid.ErrorVirtualOwnershipConflict)
-				after, err := caller.LookupVirtualActorOwnership("worker", "one").Result()
+				after, err := caller.lookupVirtualActorOwnership("worker", "one").Result()
 				require.NoError(t, err)
 				require.Equal(t, replacement.Generation, after.Generation)
 				require.True(t, after.Exists)
@@ -285,7 +285,7 @@ func TestVirtualRecovery_ThreeNodeMajorityRequired(t *testing.T) {
 	}
 	leader := n.leader(t, 1, 2, 3)
 	for _, s := range n.systems {
-		require.NoError(t, s.ClusterReady(3*time.Second).Wait())
+		require.NoError(t, s.clusterReady(3*time.Second).Wait())
 	}
 	owner, err := clusterstore.NewVirtualOwner("127.0.0.1:1")
 	require.NoError(t, err)
@@ -293,7 +293,7 @@ func TestVirtualRecovery_ThreeNodeMajorityRequired(t *testing.T) {
 	change, err := clusterstore.ClaimVirtualOwnership("worker", "one", owner, 0)
 	require.NoError(t, err)
 	n.command(t, leader, change.Request(time.Second).Command)
-	before, err := n.systems[leader].LookupVirtualActorOwnership("worker", "one").Result()
+	before, err := n.systems[leader].lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.True(t, before.Exists)
 	n.partition(leader)
@@ -305,14 +305,14 @@ func TestVirtualRecovery_ThreeNodeMajorityRequired(t *testing.T) {
 	}
 	next := n.leader(t, majority...)
 	n.command(t, next, clusterstore.Command{Operation: clusterstore.Put, Key: "barrier", Value: []byte("ready")})
-	require.Error(t, n.systems[leader].RevokeVirtualActorOwnership(before, 300*time.Millisecond).Wait(), "少数派不能完成复核和撤销")
-	current, err := n.systems[next].LookupVirtualActorOwnership("worker", "one").Result()
+	require.Error(t, n.systems[leader].revokeVirtualActorOwnership(before, 300*time.Millisecond).Wait(), "少数派不能完成复核和撤销")
+	current, err := n.systems[next].lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.Equal(t, before, current)
-	require.NoError(t, n.systems[next].RevokeVirtualActorOwnership(current).Wait())
+	require.NoError(t, n.systems[next].revokeVirtualActorOwnership(current).Wait())
 	n.partition()
 	n.committed(t, n.status(t, next).Commit, 1, 2, 3)
-	after, err := n.systems[leader].LookupVirtualActorOwnership("worker", "one").Result()
+	after, err := n.systems[leader].lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.False(t, after.Exists)
 }

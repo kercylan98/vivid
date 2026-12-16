@@ -19,8 +19,35 @@ func publicAdmissionDriver(t *testing.T) (*RaftActor, *operationTestContext, Raf
 	r := preparationResult(t, ctx)
 	require.NoError(t, r.Err)
 	publishBootstrapReplicas(t, a.node, a.store)
-	m := NewCoordinationLearnerAdmission(vivid.CoordinationLearnerAdmission{ID: 4, ExpectedVersion: 1, ReservationRevision: r.ReservationRevision})
+	m := NewCoordinationLearnerAdmission(CoordinationLearnerAdmission{ID: 4, ExpectedVersion: 1, ReservationRevision: r.ReservationRevision})
 	return a, ctx, m
+}
+
+func TestClusterNodeAdmission_BindsCurrentConfiguration(t *testing.T) {
+	a, ctx, expected := publicAdmissionDriver(t)
+	ctx.message = NewClusterNodeAdmission(expected.ID, time.Second)
+	a.OnReceive(ctx)
+	require.NotNil(t, a.configurationWait)
+	require.Equal(t, expected.ExpectedVersion, a.configurationWait.admission.ExpectedVersion)
+	require.Equal(t, expected.reservationRevision, a.configurationWait.admission.reservationRevision)
+	// 自动绑定只发生一次，等待目标确认期间不能追随不同的预留或配置。
+	publishAdmissionConfirmation(a, expected)
+	a.nextOperation(ctx)
+	finishConfigurationOperations(t, a, ctx)
+	require.EqualValues(t, 2, operationReply(t, ctx).(vivid.CoordinationConfigurationResult).Version)
+}
+
+func TestClusterNodeAdmission_DoesNotFollowChangedConfiguration(t *testing.T) {
+	a, ctx, expected := publicAdmissionDriver(t)
+	ctx.message = NewClusterNodeAdmission(expected.ID, time.Second)
+	a.OnReceive(ctx)
+	require.NotNil(t, a.configurationWait)
+	before := raftJournalImage(t, a.storage)
+	a.node.config.Version++
+	a.checkConfigurationWait(ctx)
+	require.ErrorIs(t, operationReply(t, ctx).(error), vivid.ErrorCoordinationConflict)
+	require.Nil(t, a.configurationWait)
+	require.Equal(t, before, raftJournalImage(t, a.storage), "自动绑定不自动改用其他配置或重发写入")
 }
 
 // publishAdmissionConfirmation 仅驱动管理等待的边界；真实往返由TCP用例覆盖。
@@ -44,7 +71,7 @@ func TestCoordinationAdmission_WaitTimeoutAndContinue(t *testing.T) {
 	require.ErrorIs(t, operationReply(t, ctx).(error), vivid.ErrorCoordinationChangeInProgress)
 	ctx.message = NewCoordinationLearnerQuery(4)
 	a.OnReceive(ctx)
-	require.Equal(t, vivid.CoordinationLearnerReserved, operationReply(t, ctx).(vivid.CoordinationLearnerPreparation).Phase)
+	require.Equal(t, CoordinationLearnerReserved, operationReply(t, ctx).(CoordinationLearnerPreparation).Phase)
 	a.configurationWait.deadline = time.Now().Add(-time.Second)
 	a.checkConfigurationWait(ctx)
 	err := operationReply(t, ctx).(error)

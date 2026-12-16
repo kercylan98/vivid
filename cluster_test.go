@@ -53,6 +53,28 @@ func TestWithActorSystemClusterOptions_Defaults(t *testing.T) {
 	assert.Equal(t, 5, opts.ClusterOptions.MaxConcurrentProbes)
 	assert.Equal(t, 10*time.Second, opts.ClusterOptions.GracefulShutdownTimeout)
 	assert.Equal(t, 3*time.Second, opts.ClusterOptions.JoinTimeout)
+	assert.Equal(t, 10*time.Minute, opts.ClusterOptions.MemberRetention)
+	assert.Equal(t, 65536, opts.ClusterOptions.MemberLimit)
+}
+
+func TestActorSystemClusterOptions_MemberHistory(t *testing.T) {
+	for _, retention := range []time.Duration{-time.Second, 0, 3 * time.Second} {
+		opts := vivid.NewActorSystemClusterOptions(vivid.WithActorSystemClusterName("vivid-test"), vivid.WithActorSystemClusterMemberRetention(retention))
+		assert.ErrorIs(t, opts.Validate(), vivid.ErrorIllegalArgument)
+	}
+	for _, limit := range []int{-1, 0} {
+		opts := vivid.NewActorSystemClusterOptions(vivid.WithActorSystemClusterName("vivid-test"), vivid.WithActorSystemClusterMemberLimit(limit))
+		assert.ErrorIs(t, opts.Validate(), vivid.ErrorIllegalArgument)
+	}
+	opts := vivid.NewActorSystemOptions(vivid.WithActorSystemClusterOptions(
+		vivid.WithActorSystemClusterName("vivid-test"),
+		vivid.WithActorSystemClusterMemberRetention(time.Minute),
+		vivid.WithActorSystemClusterMemberLimit(1),
+	))
+	vivid.WithActorSystemClusterOptions()(opts)
+	assert.NoError(t, opts.ClusterOptions.Validate())
+	assert.Equal(t, time.Minute, opts.ClusterOptions.MemberRetention)
+	assert.Equal(t, 1, opts.ClusterOptions.MemberLimit)
 }
 
 func TestActorSystemClusterOptions_Validate(t *testing.T) {

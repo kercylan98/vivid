@@ -32,6 +32,8 @@ const (
 	UpdateVirtualSession // 所有者会话续约或永久封禁，封禁后不可恢复
 	SetMemberReplacement // 保存或取消显式成员替换意图，不授予角色
 	SaveVirtualState     // 在归属、会话与状态版本仍有效时提交业务快照
+	BusinessPut          // 命名空间内业务 KV 的创建或版本比较更新
+	BusinessDelete       // 仅删除匹配非零版本的业务 KV
 )
 
 // Command 的比较与写入属于同一次状态转换；普通写入比较目标键版本，0要求不存在。
@@ -59,12 +61,14 @@ type Result struct {
 // Store 由共识应用流程串行使用，不得将本地 Get 当成线性一致读取。
 // 零值可用，使用后不可复制；不访问时间、随机数、网络或用户回调，副本按相同日志得到相同结果。
 type Store struct {
-	records      map[string]Record
-	index        uint64
-	bytes        int
-	reservations []string // 仅索引不可替换预留；恢复与身份核对不扫描普通业务记录
-	fences       []string // 按封禁位置递增，快照恢复时重建
-	owned        map[[16]byte]map[string]struct{}
+	records         map[string]Record
+	index           uint64
+	bytes           int
+	businessBytes   int // 业务 KV 独立计量，不消耗协调状态额度
+	businessEntries int
+	reservations    []string // 仅索引不可替换预留；恢复与身份核对不扫描普通业务记录
+	fences          []string // 按封禁位置递增，快照恢复时重建
+	owned           map[[16]byte]map[string]struct{}
 }
 
 // Index 返回已经消费的日志位置，包含未改变记录的命令。
@@ -117,7 +121,7 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 			return result, nil
 		}
 	}
-	if command.Operation == Delete {
+	if command.Operation == Delete || command.Operation == BusinessDelete {
 		if exists {
 			if strings.HasPrefix(command.Key, virtualOwnershipPrefix) {
 				s.indexOwnership(command.Key, current.Value, nil)
@@ -130,7 +134,10 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 	if !exists {
 		newBytes += len(command.Key)
 	}
-	if newBytes > maxStateBytes || !exists && len(s.records) >= maxEntries {
+	business := command.Operation == BusinessPut
+	// 普通应用已取得 current，不为额度隔离重复查询记录表。
+	if business && (s.businessBytes+newBytes-s.bytes > maxBusinessBytes || !exists && s.businessEntries >= maxBusinessEntries) ||
+		!business && (newBytes-s.businessBytes > maxStateBytes || !exists && len(s.records)-s.businessEntries >= maxEntries) {
 		result.Err = ErrCapacity
 		return result, nil
 	}
@@ -138,6 +145,12 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 		s.records = make(map[string]Record)
 	}
 	s.records[command.Key] = Record{Value: bytes.Clone(command.Value), Revision: index}
+	if business {
+		s.businessBytes += newBytes - s.bytes
+		if !exists {
+			s.businessEntries++
+		}
+	}
 	s.bytes = newBytes
 	if command.Operation == Put && strings.HasPrefix(command.Key, virtualOwnershipPrefix) {
 		s.indexOwnership(command.Key, current.Value, command.Value)
@@ -149,7 +162,12 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 }
 
 func (s *Store) removeRecord(key string) {
-	s.bytes -= len(key) + len(s.records[key].Value)
+	cost := len(key) + len(s.records[key].Value)
+	s.bytes -= cost
+	if strings.HasPrefix(key, businessPrefix) {
+		s.businessBytes -= cost
+		s.businessEntries--
+	}
 	delete(s.records, key)
 }
 
@@ -161,6 +179,10 @@ func validateCommand(command Command) error {
 		}
 	case Put, Delete:
 		if reservedCoordinationKey(command.Key) || !validKey(command.Key) || len(command.Value) > maxValueBytes || command.Operation == Delete && len(command.Value) != 0 {
+			return ErrInvalidCommand
+		}
+	case BusinessPut, BusinessDelete:
+		if !validBusinessKey(command.Key) || len(command.Value) > maxValueBytes || command.Operation == BusinessDelete && (len(command.Value) != 0 || command.ExpectedRevision == 0) {
 			return ErrInvalidCommand
 		}
 	case RegisterMembers:

@@ -36,7 +36,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	waitCoordinationLeader(t, source)
 	var revision uint64
 	require.Eventually(t, func() bool {
-		status, err := source.CoordinationStatus(time.Second).Result()
+		status, err := source.coordinationStatus(time.Second).Result()
 		if err == nil {
 			revision = status.RegistrationRevision
 		}
@@ -135,7 +135,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 	require.Equal(t, reserved.Index, confirmed().Revision)
 	require.GreaterOrEqual(t, confirmed().Applied, reserved.Index)
 	if compact {
-		snapshot, err := source.CoordinationStatus(time.Second).Result()
+		snapshot, err := source.coordinationStatus(time.Second).Result()
 		require.NoError(t, err)
 		require.Eventually(t, func() bool { return status().BaseIndex >= snapshot.Applied }, 3*time.Second, 5*time.Millisecond)
 		result, err := system.Ask(ref, clusterstore.RaftRuntimeLocalGet{Key: "4"}, time.Second).Result()
@@ -190,7 +190,7 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 			continue
 		}
 		require.Eventually(t, func() bool { return confirmed().Confirmed }, 3*time.Second, 5*time.Millisecond)
-		leader, err := source.CoordinationStatus(time.Second).Result()
+		leader, err := source.coordinationStatus(time.Second).Result()
 		require.NoError(t, err)
 		require.Equal(t, leader.Term, confirmed().Term)
 	}

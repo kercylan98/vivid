@@ -201,6 +201,18 @@ func (m *MemberList) Fingerprint() string {
 	return strings.Join(fingerprints, ",")
 }
 
+// Remove 删除指定实例并释放记录引用，保留其余记录顺序。
+func (m *MemberList) Remove(ids map[string]bool) {
+	kept := m.members[:0]
+	for _, member := range m.members {
+		if !ids[member.ID()] {
+			kept = append(kept, member)
+		}
+	}
+	clear(m.members[len(kept):])
+	m.members, m.indexes = kept, nil
+}
+
 // Len 返回保留的成员记录数。
 func (m *MemberList) Len() int { return len(m.members) }
 

@@ -168,7 +168,7 @@ func TestSystem_RaftOperationsStopWaitsForStorage(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("未进入持久化调用")
 	}
-	_, err = s.CoordinationStatus(time.Second).Result()
+	_, err = s.coordinationStatus(time.Second).Result()
 	require.NoError(t, err, "持久化等待不能占用状态查询入口")
 	require.ErrorIs(t, s.Stop(40*time.Millisecond), vivid.ErrorActorSystemStopFailed)
 	config := coordinationInitialConfig(s.options.ClusterOptions, o.NodeID)

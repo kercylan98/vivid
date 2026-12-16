@@ -39,6 +39,9 @@ func TestActor_GossipSnapshotChanges(t *testing.T) {
 	version.Update(remote.ID(), 2)
 	version.Update(old.ID(), 5)
 	ping := gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, remote, members, version)
+	// 快照覆盖已核实成员的状态传播；未知实例的往返准入另有独立回归。
+	a.confirmMember(remote, 2, time.Now())
+	a.mergeMember(old, version)
 	a.onPing(ctx, ping)
 	require.Len(t, ctx.stream.events, 1, "一批成员更新只发布一次完整视图")
 	event := ctx.stream.events[0].(ves.ClusterMembersChangedEvent)

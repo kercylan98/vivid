@@ -95,7 +95,7 @@ func restartAcceptanceLoadCoordinator(t *testing.T, n *raftRuntimeNetwork, membe
 	require.NoError(t, n.systems[id].Start())
 	// 本地引用缓存绑定旧邮箱；重建后使用本次实例的协调引用查询状态。
 	n.refs[id] = n.systems[id].coordinationRef
-	require.NoError(t, n.systems[id].ClusterReady(3*time.Second).Wait())
+	require.NoError(t, n.systems[id].clusterReady(3*time.Second).Wait())
 }
 
 func TestClusterAcceptanceLoad_CoordinatorRestartReleasesOldSystems(t *testing.T) {
@@ -288,7 +288,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 	}
 	models := make([]model, actorCount)
 	for i := range models {
-		models[i].ref = caller.VirtualRef("worker", fmt.Sprintf("load-%d-%d", seed, i))
+		models[i].ref = caller.Cluster().VirtualRef("worker", fmt.Sprintf("load-%d-%d", seed, i))
 	}
 	stop := make(chan struct{})
 	failures := make(chan error, workers)
@@ -555,7 +555,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 					v.mu.Unlock()
 					t.Logf("load recovery diagnosis actor=%d host=%d owner=%+v fenced=%v running=%d pending=%d %s", i, h, owner, v.cluster.client.session.fenced.Load(), running, pending, detail)
 				}
-				lookup, lookupErr := caller.LookupVirtualActorOwnership("worker", fmt.Sprintf("load-%d-%d", seed, i), 2*time.Second).Result()
+				lookup, lookupErr := caller.lookupVirtualActorOwnership("worker", fmt.Sprintf("load-%d-%d", seed, i), 2*time.Second).Result()
 				t.Fatalf("actor %d 最终排空超时: %v %s ownership=%+v lookup=%v", i, err, reply.Error, lookup, lookupErr)
 			}
 		}

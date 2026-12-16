@@ -3,6 +3,7 @@ package actor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"slices"
 	"strings"
@@ -28,21 +29,38 @@ func (c *virtualOwnershipClient) selectOwner(ctx context.Context, key virtualKey
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	request := c.control.system.ClusterSnapshot(0)
-	stop := context.AfterFunc(ctx, func() { request.Close(ctx.Err()) })
-	defer stop()
-	snapshot, err := request.Result()
+	snapshot, err := c.control.system.routingSnapshot(ctx)
 	if err != nil {
 		return clusterstore.VirtualOwner{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return clusterstore.VirtualOwner{}, err
 	}
-	var preferred string
-	if o := c.control.system.options.ClusterOptions; o != nil && o.VirtualActors != nil {
-		preferred = o.VirtualActors.PreferredDataCenters[key.kind]
+	preferred, err := c.preferredDataCenter(key)
+	if err != nil {
+		return clusterstore.VirtualOwner{}, err
 	}
 	return selectVirtualOwner(ctx, key, snapshot.Members(), preferred, c.discover)
+}
+
+func (c *virtualOwnershipClient) preferredDataCenter(key virtualKey) (preferred string, err error) {
+	defer func() {
+		if fault := recover(); fault != nil {
+			err = vivid.ErrorIllegalArgument.With(fmt.Errorf("virtual placement callback panic: %v", fault))
+		}
+	}()
+	if o := c.control.system.options.ClusterOptions; o != nil && o.VirtualActors != nil {
+		preferred = o.VirtualActors.PreferredDataCenters[key.kind]
+		if choose := o.VirtualActors.PreferredDataCenter; choose != nil {
+			if dc := choose(key.kind, key.name); dc != "" {
+				if !utils.IsValidClusterLabel(dc) {
+					return "", vivid.ErrorIllegalArgument.WithMessage("virtual placement requires a valid data center")
+				}
+				preferred = dc
+			}
+		}
+	}
+	return preferred, nil
 }
 
 // selectVirtualOwner 串行发现，复用本次路由名额；不会按成员数创建并行任务。
