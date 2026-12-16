@@ -13,6 +13,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMemberList_Remove(t *testing.T) {
+	var records []endpoint.Information
+	for range 4 {
+		ref, err := actor.NewRef("127.0.0.1:10001", "/@gossip")
+		require.NoError(t, err)
+		records = append(records, *endpoint.NewInformation(ref, time.Now()))
+	}
+	members := memberlist.New(nil, records...)
+	members.Upsert(&records[0]) // 建立索引，删除后查询不能沿用旧位置。
+	clone := members.Clone()
+	members.Remove(map[string]bool{records[0].ID(): true, records[2].ID(): true})
+	require.Equal(t, 2, members.Len())
+	assert.Equal(t, records[1].ID(), members.At(0).InstanceID)
+	assert.Equal(t, records[3].ID(), members.At(1).InstanceID)
+	assert.Nil(t, members.Get(records[0].ID()))
+	assert.Equal(t, records[3], *members.Get(records[3].ID()))
+	assert.False(t, members.Upsert(&records[3]))
+	assert.True(t, members.Upsert(&records[0]))
+	assert.Equal(t, 4, clone.Len(), "回收不影响克隆或在途编码视图")
+	members.Remove(map[string]bool{records[0].ID(): true, records[1].ID(): true, records[3].ID(): true})
+	assert.Zero(t, members.Len())
+	assert.True(t, members.Upsert(&records[2]))
+	assert.Equal(t, records[2], *members.Get(records[2].ID()))
+}
+
 func TestMemberList_UnseensUnknownSeeds(t *testing.T) {
 	localRef, err := actor.NewRef("127.0.0.1:10001", "/@gossip")
 	require.NoError(t, err)

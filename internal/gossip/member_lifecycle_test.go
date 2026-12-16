@@ -116,6 +116,7 @@ func TestActor_GossipMemberLifecycleRestart(t *testing.T) {
 	restarted.Status, restarted.DataCenter = endpoint.StatusUp, "dc-c"
 	version := a.view.Version().Clone()
 	version.Update(restarted.ID(), 1)
+	a.confirmMember(restarted, 1, time.Now())
 	a.onPing(ctx, gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, restarted, memberlist.New(nil, *restarted), version))
 	assert.Equal(t, restarted, a.view.Members().Get(restarted.ID()), "同地址新实例仍可用独立身份加入")
 	assert.Equal(t, removed, a.view.Members().Get(removed.ID()))

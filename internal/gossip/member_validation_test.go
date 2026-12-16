@@ -83,6 +83,9 @@ func TestActor_GossipMemberValidation(t *testing.T) {
 						version.Remove(b.info.ID())
 					}
 					version.Update(good.ID(), 1)
+					if !direct {
+						a.confirmMember(good, 1, time.Now())
+					}
 					sender := a.info.Clone()
 					if direct {
 						sender = bad

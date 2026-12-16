@@ -179,6 +179,8 @@ func (a *Actor) onJoinReply(ctx vivid.ActorContext, reply joinReply) {
 		return
 	}
 	seed := a.seeds[a.joinIndex].GetAddress()
+	// 匹配本次 Future 与种子总预算的响应可作为种子当前实例的直接确认。
+	a.confirmMember(pong.Info, pong.Version.Get(pong.Info.ID()), time.Now())
 	a.mergePong(ctx, pong)
 	a.joinErrors = nil
 	a.joinError = nil

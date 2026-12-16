@@ -59,6 +59,7 @@ type Actor struct {
 	stopping            bool                             // 已开始停止，不再接受迟到的加入结果
 	membersChanged      bool                             // 本次合并是否接收了成员更新
 	reachability        *localReachability               // 与成员生命周期独立的本地直接往返观察
+	history             *membershipHistory               // 当前地址实例核实及成员回收，不保留无限墓碑
 }
 
 // FixedOptions implements [vivid.FixedOptionActor].
@@ -87,6 +88,7 @@ func (a *Actor) OnPrelaunch(ctx vivid.PrelaunchContext) error {
 	a.resetViewStability()
 	a.lastStableSample = time.Time{}
 	a.reachability = newLocalReachability()
+	a.history = newMembershipHistory()
 
 	// 注册多阶段终止以支持优雅退出
 	a.phaseKillCompleted = make(chan struct{})
@@ -128,6 +130,10 @@ func (a *Actor) OnReceive(ctx vivid.ActorContext) {
 		a.onPong(ctx, m)
 	case *gossipmessages.PongAck:
 		a.onPongAck(ctx, m)
+	case *gossipmessages.MembershipRequest:
+		a.onMembershipRequest(ctx, m)
+	case *gossipmessages.MembershipResponse:
+		a.onMembershipResponse(ctx, m)
 	case *gossipmessages.SpreadGossip:
 		a.onSpreadGossip(ctx, m)
 	case gossipTick:
@@ -172,6 +178,7 @@ func (a *Actor) onGossipTick(ctx vivid.ActorContext, tick gossipTick, now time.T
 		return
 	}
 	a.sampleViewStability(ctx, now)
+	a.pruneMembers(ctx, now)
 	a.onSpreadGossip(ctx, gossipmessages.NewSpreadGossip(gossipmessages.GossipTypeCycleSYNC))
 }
 
@@ -184,7 +191,7 @@ func (a *Actor) onViewStable(ctx vivid.ActorContext, notification *viewStable) {
 	if notification.fingerprint != a.view.Fingerprint() {
 		return
 	}
-	// Removed 记录及其版本需一起保留，局部视图稳定不能证明旧消息已消失。
+	// 本地稳定只推进退出流程，成员回收独立依赖新鲜应答与保留预算。
 	// 计算新的协调者
 	newCoordinator := a.view.Members().GetCoordinatorNodeID()
 
@@ -234,14 +241,10 @@ func (a *Actor) onPing(ctx vivid.ActorContext, ping *gossipmessages.Ping) {
 	}
 	a.refreshReachability(ctx, time.Now())
 
-	if a.mergeMember(ping.Info, ping.Version) {
+	if a.considerMember(ctx, ping.Info, ping.Version) {
 		ctx.Tell(ctx.Ref(), gossipmessages.NewSpreadGossip(gossipmessages.GossipTypeDiscoverNewNode))
 	}
-	for _, member := range ping.MemberList.All() {
-		if member.ID() != ping.Info.ID() {
-			a.mergeMember(&member, ping.Version)
-		}
-	}
+	a.considerMembers(ctx, ping.MemberList, ping.Version)
 	if a.membersChanged {
 		a.publishMembersChanged(ctx)
 	}
@@ -253,6 +256,12 @@ func (a *Actor) onPing(ctx vivid.ActorContext, ping *gossipmessages.Ping) {
 	}
 	// 避免远程发送序列化过程中被修改。
 	pong := a.preparePong(ping.GossipType)
+	if ping.GossipType == gossipmessages.GossipTypeJoin {
+		// 回显只确认收到加入声明，不把未经核实的实例写入本地成员表。
+		pong.MemberList, pong.Version = pong.MemberList.Clone(), pong.Version.Clone()
+		pong.MemberList.Upsert(ping.Info)
+		pong.Version.Update(ping.Info.ID(), ping.Version.Get(ping.Info.ID()))
+	}
 	if ping.ProbeSequence != 0 {
 		pong.ProbeSequence, pong.ProbeOriginID = ping.ProbeSequence, ping.Info.ID()
 	}
@@ -277,12 +286,8 @@ func (a *Actor) onPong(ctx vivid.ActorContext, pong *gossipmessages.Pong) {
 }
 
 func (a *Actor) mergePong(ctx vivid.ActorContext, pong *gossipmessages.Pong) {
-	a.mergeMember(pong.Info, pong.Version)
-	for _, member := range pong.MemberList.All() {
-		if member.ID() != pong.Info.ID() {
-			a.mergeMember(&member, pong.Version)
-		}
-	}
+	a.considerMember(ctx, pong.Info, pong.Version)
+	a.considerMembers(ctx, pong.MemberList, pong.Version)
 	if a.membersChanged {
 		a.publishMembersChanged(ctx)
 	}
@@ -321,6 +326,9 @@ func (a *Actor) onKill(ctx vivid.ActorContext, _ *vivid.OnKill) {
 		return
 	}
 	a.stopping = true
+	if a.history != nil {
+		clear(a.history.pending)
+	}
 	a.joinErrors = nil
 	if a.reachability != nil {
 		a.reachability.reset()

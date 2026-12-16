@@ -55,6 +55,8 @@ func TestActor_GossipClusterNameBoundary(t *testing.T) {
 				// 同一请求的有效响应仍能完成观察；拒绝不能提前消费序号。
 				pong := gossipmessages.NewPong(a.opts.Name, gossipmessages.GossipTypeCycleSYNC, remote, members, version)
 				pong.ProbeSequence, pong.ProbeOriginID = sequence, local.ID()
+				a.confirmMember(remote, 2, time.Now())
+				a.confirmMember(relayed, 2, time.Now())
 				a.onPong(ctx, pong)
 				assert.Len(t, a.view.Members().List(), 3)
 				assert.Equal(t, vivid.ClusterReachabilityReachable, a.reachability.state(remote.ID()))

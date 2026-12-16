@@ -262,6 +262,7 @@ func TestActor_GossipDataCenterScheduleInvalidation(t *testing.T) {
 	next.DataCenter = "dc-b"
 	version = a.view.Version().Clone()
 	version.Update(next.ID(), 1)
+	a.confirmMember(next, 1, time.Now())
 	a.onPong(ctx, gossipmessages.NewPong(a.opts.Name, gossipmessages.GossipTypeCycleSYNC, next, a.view.Members().Clone(), version))
 	assert.True(t, a.reachability.dataCenters.dirty)
 	a.onSpreadGossip(ctx, spread)

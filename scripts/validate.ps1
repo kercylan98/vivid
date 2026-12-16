@@ -118,8 +118,8 @@ try {
             }
             'Race' { $goArguments += '-race' }
             'Acceptance' {
-                $packages = @('./internal/actor', './internal/clusterstore', './pkg/bootstrap')
-                $goArguments += '-run=^(TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestVirtualBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualActorBackup_.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $packages = @('./internal/actor', './internal/clusterstore', './pkg/bootstrap', './internal/gossip')
+                $goArguments += '-run=^(TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestVirtualBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualActorBackup_.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -181,6 +181,13 @@ try {
         if ($Mode -eq 'Acceptance') {
             # go test 在表达式未命中测试时也成功；逐项检查，避免验收场景被静默删除。
             $required = @(
+                '^TestMembership_ReclaimsAndRevalidates$',
+                '^TestMembership_ResponseIsolation$',
+                '^TestMembership_CapacityAndRestartHistory$',
+                '^TestMembership_DirectRefreshAndPartitionReentry$',
+                '^TestActor_GossipRestartHistoryBounded$',
+                '^TestActor_GossipSameAddressRestart$',
+                '^TestActor_GossipPartitionRecovery$',
                 '^TestClusterAcceptanceNetworkMatrix$',
                 '^TestClusterAcceptanceStorageFailure$',
                 '^TestClusterAcceptanceStorageCapacity$',

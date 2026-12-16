@@ -20,6 +20,8 @@ description: ActorSystemClusterOptions 的可用配置、默认值与调用方�
 | **WithActorSystemClusterJoinTimeout** | `time.Duration` | 3s | 每个去重后的非本地种子的加入总超时，包含有限重发 |
 | **WithActorSystemClusterProbeTimeout** | `time.Duration` | 3s | 一次直接往返的等待预算，重复发送不延长预算 |
 | **WithActorSystemClusterMaxConcurrentProbes** | `int` | 5 | 未完成直接往返观察的最大地址数量，与每轮发送数量独立 |
+| **WithActorSystemClusterMemberRetention** | `time.Duration` | 10min | 未得到新鲜直接应答的成员保留时间，须大于 ProbeTimeout |
+| **WithActorSystemClusterMemberLimit** | `int` | 65536 | 本地成员登记上限，含自身，须为正数 |
 | **WithActorSystemClusterReachabilityTTL** | `time.Duration` | 10s | 成功或失败观察的有效期，过期回到 Unknown |
 | **WithActorSystemClusterLaunchDelay** | `time.Duration` | 随机 50–999ms | 启动 Gossip 前的延迟，分散节点同时启动的压力 |
 | **WithActorSystemClusterGossipInterval** | `time.Duration` | 200ms | 周期交换成员视图与本地稳定采样的间隔，应设置为正值 |
@@ -63,3 +65,7 @@ system := bootstrap.NewActorSystem(
 Up 节点会持续联络配置的种子地址，和可联络成员一起按地址去重，共享 `GossipPeersCount` 的每轮数量限制。本地声明机房后，空闲观察额度先按机房、再按地址轮换；其余发送名额独立按发送历史轮换机房和地址。本地未声明时，新观察按全体地址轮换，其余发送随机选择。旧实例退出不影响该种子地址的后续联络；退出期间不再探测种子。
 
 `MaxConcurrentProbes` 独立限制未完成观察的地址数量，可大于或小于 `GossipPeersCount`；两项默认均为 5，修改一项不会自动修改另一项。额度满时仍交换成员视图；增大观察并发不会增加每轮发送数量，但会保留更多等待记录。可达性使用与配置建议见[本地可达性](/docs/cluster/runtime/reachability)。
+
+未知成员先向目标地址核实当前实例，核实请求的并发也受 `MaxConcurrentProbes` 限制，与可达性观察分别计数。已有成员的普通视图合并不增加这次往返。满额不接纳新地址；同地址的新实例核实后替换旧记录。
+
+超过 `MemberRetention` 未获新鲜直接应答的记录与版本会周期回收，转发视图不能续期。保留时间应覆盖节点规模下的直接观察间隔及预期网络波动；过短会增加重新核实成本。长分区后需依靠保留的种子或存活成员重新发现，回收不修改协调投票表或业务归属。

@@ -94,6 +94,7 @@ func TestActor_GossipDataCenterInvalidNewMember(t *testing.T) {
 		version.Update(invalid.ID(), 1)
 		a.onPong(ctx, gossipmessages.NewPong(a.opts.Name, gossipmessages.GossipTypeCycleSYNC, invalid, members, version))
 		require.Len(t, a.view.Members().List(), 1, "标识无效的直接应答不能进入视图")
+		a.confirmMember(relay, 1, time.Now())
 		a.onPong(ctx, gossipmessages.NewPong(a.opts.Name, gossipmessages.GossipTypeCycleSYNC, relay, members, version))
 		require.Len(t, a.view.Members().List(), 2, "有效转发者可以进入视图")
 		assert.Nil(t, a.view.Members().Get(invalid.ID()))
@@ -115,6 +116,7 @@ func TestActor_GossipDataCenterHistory(t *testing.T) {
 	members.Upsert(next)
 	version := versionvector.New()
 	version.Update(next.ID(), 1)
+	a.confirmMember(next, 1, time.Now())
 	a.onPong(ctx, gossipmessages.NewPong(a.opts.Name, gossipmessages.GossipTypeCycleSYNC, next, members, version))
 	require.Len(t, ctx.stream.events, 1)
 	snapshot := ctx.stream.events[0].(ves.ClusterMembersChangedEvent).Snapshot

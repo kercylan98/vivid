@@ -32,7 +32,7 @@ func TestActor_GossipOutboundViewDelayedEncoding(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, system.Stop(3*time.Second)) })
 		systems = append(systems, system)
 	}
-	member := gossip.New(vivid.NewActorSystemClusterOptions(
+	member := gossip.NewSnapshotActor(vivid.NewActorSystemClusterOptions(
 		vivid.WithActorSystemClusterName("vivid-test"),
 		vivid.WithActorSystemClusterDataCenter("dc-a"),
 		vivid.WithActorSystemClusterLaunchDelay(0),
@@ -43,24 +43,43 @@ func TestActor_GossipOutboundViewDelayedEncoding(t *testing.T) {
 	require.NoError(t, err)
 	_, err = member.Readiness().Wait(systems[0], time.Second).Result()
 	require.NoError(t, err)
+	ready := make(chan *endpoint.Information, 1)
+	var currentRemote *endpoint.Information
 	echo, err := systems[1].ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
-		if pong, ok := ctx.Message().(*gossipmessages.Pong); ok {
-			ctx.Reply(pong)
+		switch message := ctx.Message().(type) {
+		case *vivid.OnLaunch:
+			currentRemote = endpoint.NewInformation(ctx.Ref(), time.Unix(1, 0))
+			currentRemote.DataCenter, currentRemote.Status = "dc-b", endpoint.StatusUp
+			ready <- currentRemote.Clone()
+		case *gossipmessages.Pong:
+			ctx.Reply(message)
+		case *gossipmessages.MembershipRequest:
+			ctx.Reply(&gossipmessages.MembershipResponse{ClusterName: message.ClusterName, OriginID: message.OriginID, Sequence: message.Sequence, Info: currentRemote.Clone(), Revision: 1})
 		}
 	}), vivid.WithActorName("@gossip"))
 	require.NoError(t, err)
-	remote := endpoint.NewInformation(echo, time.Unix(1, 0))
-	remote.DataCenter, remote.Status = "dc-b", endpoint.StatusUp
+	var remote *endpoint.Information
+	select {
+	case remote = <-ready:
+	case <-time.After(time.Second):
+		t.Fatal("echo not ready")
+	}
 	members, version := memberlist.New(log.GetDefault()), versionvector.New()
 	members.Upsert(remote)
 	version.Update(remote.ID(), 1)
 	ping := gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, remote, members, version)
+	_, err = systems[0].Ask(ref, ping, time.Second).Result()
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		message, queryErr := systems[0].Ask(ref, gossip.TestSnapshotRequest{}, time.Second).Result()
+		return queryErr == nil && message.(gossip.SnapshotResponse).View.Members().Get(remote.ID()) != nil
+	}, 3*time.Second, 10*time.Millisecond)
 	ping.ProbeSequence = 17
 	message, err := systems[0].Ask(ref, ping, time.Second).Result()
 	require.NoError(t, err)
 	first := message.(*gossipmessages.Pong)
 	// 本地请求保留原始发送对象，直到后续成员合并后才交给真实远程编码。
-	ping = gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeJoin, remote, members, version)
+	ping = gossipmessages.NewPing("vivid-test", gossipmessages.GossipTypeCycleSYNC, remote, members, version)
 	ping.ProbeSequence = 19
 	message, err = systems[0].Ask(ref, ping, time.Second).Result()
 	require.NoError(t, err)
