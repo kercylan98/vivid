@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'Short acceptance, repeated faults or continuous actor load'
+        description: 'Short acceptance, repeated faults, continuous load or three-region drill'
         type: choice
-        options: [short, soak, load]
+        options: [short, soak, load, multiregion]
         default: short
       repetitions:
         description: 'Repeat each test (1-100); soak uses at least 20'
@@ -41,6 +41,10 @@ on:
         description: 'Single-writer workers (1-16, no more than actors); load profile only'
         type: number
         default: 2
+      region_delay_ms:
+        description: 'Interregion per-frame delay (0-100 ms), jitter is 40%; multiregion profile only'
+        type: number
+        default: 50
 
 permissions:
   contents: read
@@ -81,7 +85,7 @@ jobs:
         env:
           ACCEPTANCE_INPUTS: ${{ toJSON(inputs) }}
         run: |
-          $parameters = @{ profile='short'; repetitions=1; seed='1'; max_procs=2; storage_rounds=8; load_seconds=120; load_actors=8; load_workers=2 }
+          $parameters = @{ profile='short'; repetitions=1; seed='1'; max_procs=2; storage_rounds=8; load_seconds=120; load_actors=8; load_workers=2; region_delay_ms=50 }
           $requested = $env:ACCEPTANCE_INPUTS | ConvertFrom-Json -AsHashtable
           foreach ($key in $requested.Keys) { $parameters[$key] = $requested[$key] }
           New-Item -ItemType Directory -Force '${{ runner.temp }}/vivid-validation' | Out-Null
@@ -101,6 +105,9 @@ jobs:
             if ($count -ne 1) { throw 'Load profile requires repetitions=1.' }
             $timeout = [Math]::Max(15, [int][Math]::Ceiling([int]$parameters.load_seconds / 60.0) + 3)
             ./scripts/validate.ps1 -Mode Load -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -LoadSeconds ([int]$parameters.load_seconds) -LoadActors ([int]$parameters.load_actors) -LoadWorkers ([int]$parameters.load_workers) -TimeoutMinutes $timeout -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
+          } elseif ($parameters.profile -eq 'multiregion') {
+            if ($count -ne 1) { throw 'Multiregion profile requires repetitions=1.' }
+            ./scripts/validate.ps1 -Mode MultiRegion -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -RegionDelayMilliseconds ([int]$parameters.region_delay_ms) -TimeoutMinutes 15 -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
           } else {
             ./scripts/validate.ps1 -Mode Acceptance -Count $count -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -StorageRounds $rounds -TimeoutMinutes $timeout -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
           }
