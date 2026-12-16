@@ -3,6 +3,7 @@ package actor
 import (
 	"bufio"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,6 +205,7 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 	require.True(t, exists)
 	require.True(t, session.Fenced)
 	n.partition()
+	n.leader(t, 1, 2, 3)
 	unblock()
 	require.False(t, receiveRetryResult(t, lateWrite), "已开始的旧回调仍由资源端代次拒绝写入")
 	require.NoError(t, oldRequest.Wait())
@@ -215,12 +217,7 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 	// 原物理引用不能重新执行；新会话只服务新的独立激活。
 	previous.Tell(physical.(vivid.ActorRef), previous.Ref())
 	rejoined := newFailoverSystem(t, n, 7, virtualClusterTestOptions{GroupID: "runtime", Members: members, FirstCandidates: map[string]string{"worker": previous.Ref().GetAddress()}}, nil)
-	require.Eventually(t, func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		response, err := rejoined.virtualCoordinator.cluster.client.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, "rejoin-ready")
-		return err == nil && response.Record().Err == nil
-	}, 5*time.Second, 20*time.Millisecond)
+	waitVirtualControlReady(t, previous, rejoined)
 	// 新调用方使用默认五秒路由预算，外层等待也覆盖该完整预算。
 	result, err := rejoined.Ask(rejoined.VirtualRef("worker", "after-rejoin"), rejoined.Ref(), 6*time.Second).Result()
 	require.NoError(t, err)
@@ -366,8 +363,13 @@ func TestVirtualFailover_TCPConcurrentReclaimPreservesNextGeneration(t *testing.
 	close(failures)
 	require.EqualValues(t, 1, successes.Load())
 	for err := range failures {
-		require.ErrorIs(t, err, clusterstore.ErrVirtualOwnershipConflict)
+		// 真实 TCP 竞争还可能遇到换届或超时；不能把这些结果当作已经明确比较失败。
+		require.True(t, errors.Is(err, clusterstore.ErrVirtualOwnershipConflict) || errors.Is(err, clusterstore.ErrRaftNotLeader) ||
+			errors.Is(err, clusterstore.ErrRaftOutcomeUnknown) || errors.Is(err, context.DeadlineExceeded), "回收返回意外错误: %v", err)
 	}
+	_, exists, err := c.lookup(context.Background(), virtualKey{"worker", "one"})
+	require.NoError(t, err)
+	require.False(t, exists, "单次回收请求结束后，以一致性读取核对原归属确已释放，不重发未知删除")
 	replacement, err := clusterstore.NewVirtualOwner("new.example:9001")
 	require.NoError(t, err)
 	openOwnershipSession(t, n.systems[leader], n.refs[leader], replacement)

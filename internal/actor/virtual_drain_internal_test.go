@@ -199,16 +199,17 @@ func TestVirtualDrain_TCPQueueReleaseAndNewOwner(t *testing.T) {
 	o := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), address)
 	// 排空节点同时托管协调服务；成功后仍可发送逻辑请求并查询归属。
 	owner := publicVirtualSystem(t, address, testCoordinationOption(o), recoveryProvider(),
-		testVirtualRoutingOption(virtualClusterTestOptions{FirstCandidates: map[string]string{"worker": address}}))
+		testVirtualRoutingOption(virtualClusterTestOptions{FirstCandidates: map[string]string{"worker": address}, GossipInterval: 50 * time.Millisecond}))
 	waitCoordinationLeader(t, owner)
-	_ = publicVirtualSystem(t, target, recoveryProvider(), testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members}))
+	next := publicVirtualSystem(t, target, recoveryProvider(), testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members, GossipInterval: 50 * time.Millisecond}))
 	first := publicVirtualSystem(t, admissionSystemAddress(t), testVirtualRoutingOption(virtualClusterTestOptions{
-		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": address}, RoutingConcurrency: 32,
+		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": address}, RoutingConcurrency: 32, GossipInterval: 50 * time.Millisecond,
 	}))
 	// 下一入口在调用方显式配置；已有归属仍指向旧所有者，不需要热改配置。
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), testVirtualRoutingOption(virtualClusterTestOptions{
-		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": target},
+		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": target}, GossipInterval: 50 * time.Millisecond,
 	}))
+	waitVirtualControlReady(t, owner, next, first, caller)
 	identity := first.VirtualRef("worker", "one")
 	require.NoError(t, first.Ask(identity, first.Ref(), 3*time.Second).Wait())
 	require.NoError(t, caller.Ask(identity, caller.Ref(), 3*time.Second).Wait())

@@ -22,10 +22,14 @@ type virtualClusterTestOptions struct {
 	CacheCapacity, RoutingConcurrency int
 	Timeout                           time.Duration
 	HeartbeatInterval, FailureTimeout time.Duration
+	GossipInterval                    time.Duration
 }
 
 func testVirtualRoutingOption(o virtualClusterTestOptions) vivid.ActorSystemOption {
-	options := []vivid.ActorSystemClusterOption{vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(5 * time.Millisecond), vivid.WithActorSystemClusterGracefulShutdownTimeout(300 * time.Millisecond),
+	if o.GossipInterval == 0 {
+		o.GossipInterval = 5 * time.Millisecond
+	}
+	options := []vivid.ActorSystemClusterOption{vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(o.GossipInterval), vivid.WithActorSystemClusterGracefulShutdownTimeout(300 * time.Millisecond),
 		vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{FirstCandidates: o.FirstCandidates,
 			CacheCapacity: o.CacheCapacity, RoutingConcurrency: o.RoutingConcurrency, Timeout: o.Timeout,
 			HeartbeatInterval: o.HeartbeatInterval, FailureTimeout: o.FailureTimeout})}
@@ -48,6 +52,26 @@ func publicVirtualSystem(t testing.TB, address string, options ...vivid.ActorSys
 		}
 	})
 	return s
+}
+
+func waitVirtualControlReady(t testing.TB, systems ...*System) {
+	t.Helper()
+	for _, system := range systems {
+		client := system.virtualCoordinator.cluster.client
+		// 业务准入不是启动重试；先以只读请求确认该调用方的真实控制链路可用。
+		require.Eventually(t, func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			result, err := client.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, "virtual-test-ready")
+			return err == nil && result.Record().Err == nil
+		}, 3*time.Second, 10*time.Millisecond)
+		if len(system.options.VirtualActorProviders) > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			err := client.session.ensure(ctx)
+			cancel()
+			require.NoError(t, err)
+		}
+	}
 }
 
 func TestVirtualCluster_PublicTellAskAndManagedRelease(t *testing.T) {
