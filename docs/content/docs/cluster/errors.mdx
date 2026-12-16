@@ -17,11 +17,15 @@ description: 集群启动、加入与本地查询的实际错误
 | `vivid.ErrorActorSystemStopped` | 100006 | 系统停止后查询 |
 | `vivid.ErrorFutureTimeout` | 110000 | 查询或就绪等待超时；也可作为加入失败的底层原因 |
 
-查询失败示例：
+以下诊断示例需引入 `github.com/kercylan98/vivid/pkg/clusteradmin`：
 
 ```go
 func queryCluster(system vivid.ActorSystem) error {
-    _, err := system.Cluster().Snapshot(time.Second).Result()
+    admin, err := clusteradmin.New(system)
+    if err != nil {
+        return err
+    }
+    _, err = admin.Snapshot(time.Second).Result()
     if errors.Is(err, vivid.ErrorClusterNotEnabled) {
         return nil
     }
@@ -29,6 +33,6 @@ func queryCluster(system vivid.ActorSystem) error {
 }
 ```
 
-初始加入全部失败时，`Cluster().Ready()` 返回 `ErrorClusterJoinFailed`，并保留每个去重种子的地址与最终原因。同一错误可同时匹配 `ErrorClusterNameMismatch` 和 `ErrorFutureTimeout`；可用 `errors.As` 提取底层类型错误，重发不会重复记录同一种子。
+初始加入全部失败时，`clusteradmin.Client.Ready()` 返回 `ErrorClusterJoinFailed`，并保留每个去重种子的地址与最终原因。同一错误可同时匹配 `ErrorClusterNameMismatch` 和 `ErrorFutureTimeout`；可用 `errors.As` 提取底层类型错误，重发不会重复记录同一种子。
 
 先判断 `ErrorClusterJoinFailed`，再检查底层原因，以区分种子超时与本次等待超时。等待超时只结束当前调用，不会取消加入。参数错误通过 `Start()` 返回，使用 `errors.Is(err, vivid.ErrorIllegalArgument)` 判断。完整错误体系见[错误处理](/docs/config/errors)，成员查询见[本地成员查询](/docs/cluster/runtime/context)。

@@ -110,7 +110,7 @@ vivid.WithActorSystemClusterOptions(
 )
 ```
 
-各节点启用 Remoting，使用相同集群名称与协调成员表。业务节点注册 `counter` 的 Provider，发送节点无需注册；参与投票的节点另配置[协调存储](/docs/cluster/coordination)。没有显式 Seeds 时，协调成员同时作为默认发现入口。首次调用前等待 `Cluster().Ready()`，并确保本地成员视图已包含托管节点；加入成功不保证所有成员都已传播，也不代表多数派授权。
+各节点启用 Remoting，使用相同集群名称与协调成员表。业务节点注册 `counter` 的 Provider，发送节点无需注册；参与投票的节点另配置[协调存储](/docs/cluster/coordination)。没有显式 Seeds 时，协调成员同时作为默认发现入口。首次激活、归属查询与故障接管由框架按需完成，业务直接向逻辑引用投递消息。
 
 调用仍为 `Tell(system.Cluster().VirtualRef(...), message)` 或 `Ask`。启用后，本机和远程逻辑投递都按归属路由；协调失败时不会降级成本地激活。跨节点请求与应答需注册业务类型或配置外部 Codec，完整示例见 `examples/virtual-cluster`：
 
@@ -121,7 +121,7 @@ go run ./examples/virtual-cluster -path node.wal
 
 示例在一个进程内运行两个独立系统并通过本机 TCP 通信，单成员协调仅用于演示，没有节点故障容错。
 
-位置缓存默认最多 4096 项、在途路由默认最多 16 次，通过 `CacheCapacity`、`RoutingConcurrency` 调整；满额立即拒绝，Ask 返回 `ErrorVirtualRouteOverloaded`。`Timeout` 默认 5s，覆盖归属查询、成员查询与发现、激活和准入。三个字段为 0 使用默认值，负值无效；缓存命中仍须由接收端复核归属。
+位置缓存默认最多 4096 项、在途路由默认最多 16 次，通过 `CacheCapacity`、`RoutingConcurrency` 调整；满额立即拒绝，Ask 返回 `ErrorVirtualRouteOverloaded`。`Timeout` 默认 5s，覆盖归属查询、首次发现时等待初始加入、成员查询与发现、激活和准入。业务无需预先调用 `Ready`；初始加入完成不表示全部成员或协调多数派可用。三个字段为 0 使用默认值，负值无效；缓存命中仍须由接收端复核归属。
 
 Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时，路由阶段仍受 `Timeout` 限制，入队后可以继续等待业务应答。取消或超时不撤回已发出的请求。Tell 不等待路由，失败记录日志，接纳后异步失败同时进入死信。路由独立并行，不保证多次调用的到达顺序；需要业务顺序时通过应答串联或业务序号控制。
 

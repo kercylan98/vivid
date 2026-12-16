@@ -53,7 +53,7 @@ func (s ClusterMemberStatus) String() string {
 	}
 }
 
-// ClusterMember 是本地观察到的成员实例副本，同一地址可以保留多个实例。
+// ClusterMember 是本地观察到的当前成员实例副本，不表示实时健康。
 type ClusterMember struct {
 	ID           string              // 本次启动的实例 ID
 	Address      string              // Remoting 广告地址
@@ -69,7 +69,7 @@ type ClusterMember struct {
 type ClusterSnapshot interface {
 	LocalID() string                        // 当前观察节点的实例 ID
 	Revision() uint64                       // 本地视图的变更序号
-	Len() int                               // 包含历史实例及退出记录的成员数
+	Len() int                               // 当前保留的成员数，可能包含尚未回收的退出记录
 	Member(id string) (ClusterMember, bool) // 按实例 ID 获取值副本
 	Members() []ClusterMember               // 按实例 ID 排序的独立切片，可由调用方修改
 }

@@ -359,7 +359,7 @@ func TestVirtualCluster_PublicThreeNodeLeaderChange(t *testing.T) {
 	}))
 	// 同一份协调成员表也作为发现入口，验证投票节点和业务节点都能完成加入。
 	for _, s := range []*System{n.systems[1], n.systems[2], n.systems[3], owner, caller} {
-		require.NoError(t, s.Cluster().Ready(5*time.Second).Wait())
+		require.NoError(t, s.clusterReady(5*time.Second).Wait())
 	}
 	identity := caller.Cluster().VirtualRef("worker", "one")
 	first, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()

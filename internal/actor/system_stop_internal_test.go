@@ -104,7 +104,7 @@ func TestSystem_StopTimeoutContinues(t *testing.T) {
 	require.NoError(t, system.options.Context.Err(), "等待超时不能提前取消尚在执行的有序关闭")
 	_, err = system.ActorOf(vivid.ActorFN(func(vivid.ActorContext) {}))
 	require.ErrorIs(t, err, vivid.ErrorActorSystemStopped)
-	_, err = system.Cluster().Ready().Result()
+	_, err = system.clusterReady().Result()
 	require.ErrorIs(t, err, vivid.ErrorActorSystemStopped)
 	require.ErrorIs(t, system.Start(), vivid.ErrorActorSystemAlreadyStopped)
 

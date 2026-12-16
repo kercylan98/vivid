@@ -89,7 +89,7 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 		return system
 	}
 	caller := startCaller()
-	require.NoError(t, caller.Cluster().Ready(3*time.Second).Wait())
+	require.NoError(t, caller.clusterReady(3*time.Second).Wait())
 	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "before"), 1, 3*time.Second).Wait())
 	require.Eventually(t, func() bool {
 		status, err := target.coordinationStatus(time.Second).Result()
@@ -108,7 +108,7 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "after-removal"), 3, 3*time.Second).Wait(), "已发现入口在初始节点退出后继续有效")
 	require.NoError(t, caller.Stop(3*time.Second))
 	caller = startCaller()
-	require.NoError(t, caller.Cluster().Ready(3*time.Second).Wait())
+	require.NoError(t, caller.clusterReady(3*time.Second).Wait())
 	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "cold-client"), 4, 3*time.Second).Wait(), "新客户端须经成员视图寻找原始入口外的登记来源")
 	drop.Store(true)
 	lost, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)

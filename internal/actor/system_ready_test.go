@@ -42,17 +42,17 @@ func TestSystem_ClusterReady(t *testing.T) {
 		system := pendingClusterSystem(t, clusterTestAddress(t),
 			vivid.WithActorSystemClusterLaunchDelay(vivid.DefaultAskTimeout+100*time.Millisecond),
 		)
-		result, err := system.Cluster().Ready().Result()
+		result, err := clusterReady(system).Result()
 		require.NoError(t, err)
 		assert.True(t, result.Bootstrapped)
 	})
 	t.Run("bootstrap", func(t *testing.T) {
 		system := pendingClusterSystem(t, clusterTestAddress(t))
-		result, err := system.Cluster().Ready(time.Second).Result()
+		result, err := clusterReady(system, time.Second).Result()
 		require.NoError(t, err)
 		assert.True(t, result.Bootstrapped)
 		assert.Empty(t, result.SeedAddress)
-		snapshot, err := system.Cluster().Snapshot(time.Second).Result()
+		snapshot, err := clusterSnapshot(system, time.Second).Result()
 		require.NoError(t, err)
 		assert.Equal(t, snapshot.LocalID(), result.LocalID)
 		member, found := snapshot.Member(result.LocalID)
@@ -63,27 +63,27 @@ func TestSystem_ClusterReady(t *testing.T) {
 		address := clusterTestAddress(t)
 		seed := startClusterTestSystem(t, address, 0)
 		joiner := pendingClusterSystem(t, clusterTestAddress(t), vivid.WithActorSystemClusterSeeds(address))
-		result, err := joiner.Cluster().Ready(time.Second).Result()
+		result, err := clusterReady(joiner, time.Second).Result()
 		require.NoError(t, err)
 		assert.False(t, result.Bootstrapped)
 		assert.Equal(t, address, result.SeedAddress)
-		snapshot, err := joiner.Cluster().Snapshot(time.Second).Result()
+		snapshot, err := clusterSnapshot(joiner, time.Second).Result()
 		require.NoError(t, err)
 		assert.Equal(t, 2, snapshot.Len())
-		seedResult, err := seed.Cluster().Ready(time.Second).Result()
+		seedResult, err := clusterReady(seed, time.Second).Result()
 		require.NoError(t, err)
 		assert.NotEqual(t, seedResult.LocalID, result.LocalID)
 	})
 	t.Run("failure", func(t *testing.T) {
 		system := pendingClusterSystem(t, clusterTestAddress(t), vivid.WithActorSystemClusterSeeds(clusterTestAddress(t)))
-		_, err := system.Cluster().Ready(time.Second).Result()
+		_, err := clusterReady(system, time.Second).Result()
 		assert.ErrorIs(t, err, vivid.ErrorClusterJoinFailed)
 		assert.ErrorIs(t, err, vivid.ErrorFutureTimeout)
-		snapshot, err := system.Cluster().Snapshot(time.Second).Result()
+		snapshot, err := clusterSnapshot(system, time.Second).Result()
 		require.NoError(t, err)
 		local, _ := snapshot.Member(snapshot.LocalID())
 		assert.Equal(t, vivid.ClusterMemberStatusJoining, local.Status)
-		_, err = system.Cluster().Ready(time.Second).Result()
+		_, err = clusterReady(system, time.Second).Result()
 		assert.ErrorIs(t, err, vivid.ErrorClusterJoinFailed, "重复等待同一次初始结果，不暗中重新加入")
 	})
 	t.Run("explicit_bootstrap", func(t *testing.T) {
@@ -92,24 +92,24 @@ func TestSystem_ClusterReady(t *testing.T) {
 			vivid.WithActorSystemClusterBootstrap(true),
 			vivid.WithActorSystemClusterJoinTimeout(time.Hour),
 		)
-		result, err := system.Cluster().Ready(time.Second).Result()
+		result, err := clusterReady(system, time.Second).Result()
 		require.NoError(t, err)
 		assert.True(t, result.Bootstrapped)
 	})
 	t.Run("independent_waiters", func(t *testing.T) {
 		system := pendingClusterSystem(t, clusterTestAddress(t), vivid.WithActorSystemClusterLaunchDelay(250*time.Millisecond))
-		canceled := system.Cluster().Ready(time.Second)
+		canceled := clusterReady(system, time.Second)
 		canceled.Close(context.Canceled)
 		_, err := canceled.Result()
 		assert.ErrorIs(t, err, context.Canceled)
-		_, err = system.Cluster().Ready(time.Millisecond).Result()
+		_, err = clusterReady(system, time.Millisecond).Result()
 		assert.ErrorIs(t, err, vivid.ErrorFutureTimeout)
 		var wait sync.WaitGroup
 		for range 20 {
 			wait.Add(1)
 			go func() {
 				defer wait.Done()
-				result, err := system.Cluster().Ready(time.Second).Result()
+				result, err := clusterReady(system, time.Second).Result()
 				assert.NoError(t, err)
 				assert.True(t, result.Bootstrapped)
 			}()
@@ -125,10 +125,10 @@ func TestSystem_ClusterReady(t *testing.T) {
 		joiner := pendingClusterSystem(t, clusterTestAddress(t),
 			vivid.WithActorSystemClusterSeeds(" "+addresses[1]+" ", addresses[0], addresses[0], addresses[1]),
 		)
-		result, err := joiner.Cluster().Ready(2 * time.Second).Result()
+		result, err := clusterReady(joiner, 2*time.Second).Result()
 		require.NoError(t, err, "较早种子失败后仍可加入后续种子")
 		assert.Equal(t, addresses[1], result.SeedAddress)
-		seedReady, err := seed.Cluster().Ready(time.Second).Result()
+		seedReady, err := clusterReady(seed, time.Second).Result()
 		require.NoError(t, err)
 		assert.NotEqual(t, seedReady.LocalID, result.LocalID)
 	})
@@ -139,12 +139,12 @@ func TestSystem_ClusterReady(t *testing.T) {
 		_, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch message := ctx.Message().(type) {
 			case *vivid.OnLaunch:
-				ctx.System().Cluster().Ready(time.Second).PipeTo(ctx.Ref().ToActorRefs())
+				clusterReady(ctx.System(), time.Second).PipeTo(ctx.Ref().ToActorRefs())
 			case *vivid.PipeResult:
 				results <- message
 				forwarded++
 				if forwarded == 1 {
-					ctx.System().Cluster().Ready(time.Second).PipeTo(ctx.Ref().ToActorRefs())
+					clusterReady(ctx.System(), time.Second).PipeTo(ctx.Ref().ToActorRefs())
 				}
 			}
 		}))
@@ -173,8 +173,8 @@ func TestSystem_ClusterReady(t *testing.T) {
 				options = append(options, vivid.WithActorSystemClusterLaunchDelay(time.Hour))
 			}
 			system := pendingClusterSystem(t, clusterTestAddress(t), options...)
-			waiting := system.Cluster().Ready(0)
-			snapshot, err := system.Cluster().Snapshot(time.Second).Result()
+			waiting := clusterReady(system, 0)
+			snapshot, err := clusterSnapshot(system, time.Second).Result()
 			require.NoError(t, err)
 			local, _ := snapshot.Member(snapshot.LocalID())
 			if delay {
@@ -185,7 +185,7 @@ func TestSystem_ClusterReady(t *testing.T) {
 			require.NoError(t, system.Stop(time.Second), "停止不能等待启动延迟或种子超时")
 			_, err = waiting.Result()
 			assert.ErrorIs(t, err, vivid.ErrorActorSystemStopped)
-			_, err = system.Cluster().Ready().Result()
+			_, err = clusterReady(system).Result()
 			assert.ErrorIs(t, err, vivid.ErrorActorSystemStopped)
 		})
 	}
@@ -193,10 +193,10 @@ func TestSystem_ClusterReady(t *testing.T) {
 
 func TestSystem_ClusterReadyErrors(t *testing.T) {
 	system := actor.NewSystem()
-	_, err := system.Cluster().Ready().Result()
+	_, err := clusterReady(system).Result()
 	assert.ErrorIs(t, err, vivid.ErrorActorSystemNotStarted)
 	require.NoError(t, system.Start())
-	_, err = system.Cluster().Ready().Result()
+	_, err = clusterReady(system).Result()
 	assert.ErrorIs(t, err, vivid.ErrorClusterNotEnabled)
 	require.NoError(t, system.Stop())
 }

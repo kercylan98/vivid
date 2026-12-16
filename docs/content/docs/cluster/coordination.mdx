@@ -88,7 +88,7 @@ system := bootstrap.NewActorSystem(
 
 ## 运维工具
 
-业务使用 `system.Cluster()` 查询成员、等待加入和创建虚拟引用。协调副本的诊断、扩缩容与人工恢复由独立的 `pkg/clusteradmin` 工具提供，按需引入：
+业务使用 `system.Cluster().VirtualRef(kind, name)` 创建虚拟引用。加入诊断、成员查询、协调副本维护与人工恢复由独立的 `pkg/clusteradmin` 工具提供，按需引入：
 
 ```go
 import "github.com/kercylan98/vivid/pkg/clusteradmin"
@@ -106,7 +106,7 @@ fmt.Println(status.NodeID, status.Role, status.Leader)
 
 工具绑定本地 Vivid 系统，不负责远程部署进程或提供运维认证。变更操作在本地托管 Leader 上执行，不自动转发或重试。`Status`、`Configuration` 和 `Node` 是本地观察，不提供线性一致读、持续健康或多数派授权；等待规则与 Ask 相同。
 
-`Start()` 只确认本地监听和 WAL 初始化，`Cluster().Ready()` 等待初始成员加入，都不表示协调组已能读写。`Status` 可查看 Leader、配置版本、Learner、Bootstrapping 和 Removed 状态；`Configuration` 返回当前稳定配置、未完成目标及替换进度。
+`Start()` 只确认本地监听和 WAL 初始化，`clusteradmin.Client.Ready()` 等待初始成员加入，都不表示协调组已能读写。`Status` 可查看 Leader、配置版本、Learner、Bootstrapping 和 Removed 状态；`Configuration` 返回当前稳定配置、未完成目标及替换进度。
 
 ## 增加节点
 

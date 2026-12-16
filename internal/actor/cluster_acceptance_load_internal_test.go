@@ -95,7 +95,7 @@ func restartAcceptanceLoadCoordinator(t *testing.T, n *raftRuntimeNetwork, membe
 	require.NoError(t, n.systems[id].Start())
 	// 本地引用缓存绑定旧邮箱；重建后使用本次实例的协调引用查询状态。
 	n.refs[id] = n.systems[id].coordinationRef
-	require.NoError(t, n.systems[id].Cluster().Ready(3*time.Second).Wait())
+	require.NoError(t, n.systems[id].clusterReady(3*time.Second).Wait())
 }
 
 func TestClusterAcceptanceLoad_CoordinatorRestartReleasesOldSystems(t *testing.T) {

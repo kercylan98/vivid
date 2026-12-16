@@ -51,7 +51,7 @@ func TestClient_NodeLifecycle(t *testing.T) {
 	_, err = admin.Status().Result()
 	require.ErrorIs(t, err, vivid.ErrorActorSystemNotStarted)
 	require.NoError(t, source.Start())
-	require.NoError(t, source.Cluster().Ready(time.Second).Wait())
+	require.NoError(t, admin.Ready(time.Second).Wait())
 	require.Eventually(t, func() bool {
 		status, statusErr := admin.Status(time.Second).Result()
 		return statusErr == nil && status.Role == vivid.CoordinationLeader && status.RegistrationRevision != 0

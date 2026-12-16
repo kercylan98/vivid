@@ -16,10 +16,10 @@ import (
 
 func waitPlacementMembers(t testing.TB, s *System, addresses ...string) []vivid.ClusterMember {
 	t.Helper()
-	require.NoError(t, s.Cluster().Ready(3*time.Second).Wait())
+	require.NoError(t, s.clusterReady(3*time.Second).Wait())
 	var members []vivid.ClusterMember
 	require.Eventually(t, func() bool {
-		snapshot, err := s.Cluster().Snapshot(time.Second).Result()
+		snapshot, err := s.clusterSnapshot(time.Second).Result()
 		if err != nil {
 			return false
 		}

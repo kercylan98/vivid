@@ -285,7 +285,7 @@ func TestVirtualRecovery_ThreeNodeMajorityRequired(t *testing.T) {
 	}
 	leader := n.leader(t, 1, 2, 3)
 	for _, s := range n.systems {
-		require.NoError(t, s.Cluster().Ready(3*time.Second).Wait())
+		require.NoError(t, s.clusterReady(3*time.Second).Wait())
 	}
 	owner, err := clusterstore.NewVirtualOwner("127.0.0.1:1")
 	require.NoError(t, err)

@@ -118,10 +118,6 @@ func run() (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, client.Stop(5*time.Second)) }()
-	// 首次选址使用本地成员视图，先等待加入包含业务节点的集群。
-	if err = client.Cluster().Ready(5 * time.Second).Wait(); err != nil {
-		return err
-	}
 	result, err := client.Ask(client.Cluster().VirtualRef("counter", "one"), &counterMessage{Delta: 2}, 5*time.Second).Result()
 	if err != nil {
 		return err

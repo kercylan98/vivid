@@ -20,6 +20,18 @@ func New(system vivid.ActorSystem) (*Client, error) {
 	return &Client{management: management}, nil
 }
 
+// Ready 等待本次启动的初始加入结果。它属于启动编排和诊断，不是业务请求前置条件。
+// 省略或非正超时持续等待；超时或关闭 Future 仅结束本次等待，不取消节点加入。
+func (c *Client) Ready(timeout ...time.Duration) vivid.Future[vivid.ClusterJoinResult] {
+	return c.management.Ready(timeout...)
+}
+
+// Snapshot 查询本地成员及可达性观察。它用于诊断和管理，不提供写入或接管授权。
+// 等待规则与 Ask 相同，返回的快照不随后续成员变化而更新。
+func (c *Client) Snapshot(timeout ...time.Duration) vivid.Future[vivid.ClusterSnapshot] {
+	return c.management.Snapshot(timeout...)
+}
+
 // NodeRequest 登记新节点的稳定编号和广告地址；超时默认 5 秒，包含内部排队。
 type NodeRequest = clusterstore.CoordinationLearnerRequest
 

@@ -3,13 +3,13 @@ title: 成员事件
 description: 订阅本地成员与可达性变更，处理快照与事件顺序
 ---
 
-通过 `system.Cluster().Snapshot()` 查询本地成员视图，通过 `ves.ClusterMembersChangedEvent` 订阅成员变更，通过 `ves.ClusterReachabilityChangedEvent` 订阅可达性变化。这些结果反映本节点已知的信息，不表示实时健康、多数派确认或接管资格。
+诊断工具通过 `clusteradmin.Client.Snapshot()` 查询本地成员视图，通过 `ves.ClusterMembersChangedEvent` 订阅成员变更，通过 `ves.ClusterReachabilityChangedEvent` 订阅可达性变化。这些结果反映本节点已知的信息，不表示实时健康、多数派确认或接管资格。
 
 查询方法及成员字段见[本地成员查询](/docs/cluster/runtime/context)。
 
 ## 订阅变更
 
-在 Actor 中订阅值类型事件，响应使用现有的 `PipeTo` 投递回本 Actor：
+在诊断 Actor 中订阅值类型事件，响应使用现有的 `PipeTo` 投递回本 Actor。示例需引入 `github.com/kercylan98/vivid/pkg/clusteradmin`：
 
 ```go
 type Observer struct{}
@@ -19,7 +19,12 @@ func (a *Observer) OnReceive(ctx vivid.ActorContext) {
     case *vivid.OnLaunch:
         ctx.EventStream().Subscribe(ctx, ves.ClusterMembersChangedEvent{})
         ctx.EventStream().Subscribe(ctx, ves.ClusterReachabilityChangedEvent{})
-        ctx.System().Cluster().Snapshot(time.Second).PipeTo(ctx.Ref().ToActorRefs())
+        admin, err := clusteradmin.New(ctx.System())
+        if err != nil {
+            ctx.Logger().Error("cluster diagnostics failed", log.Any("error", err))
+            return
+        }
+        admin.Snapshot(time.Second).PipeTo(ctx.Ref().ToActorRefs())
     case *vivid.PipeResult:
         if message.Error != nil {
             ctx.Logger().Error("cluster snapshot failed", log.Any("error", message.Error))

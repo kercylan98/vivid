@@ -19,6 +19,16 @@ func NewClusterManagement(system vivid.ActorSystem) (*ClusterManagement, error) 
 	return &ClusterManagement{system: s}, nil
 }
 
+// Ready 等待本次启动的初始加入结果，属于启动编排和诊断能力。
+func (c *ClusterManagement) Ready(timeout ...time.Duration) vivid.Future[vivid.ClusterJoinResult] {
+	return c.system.clusterReady(timeout...)
+}
+
+// Snapshot 查询本地成员及可达性观察，属于诊断能力。
+func (c *ClusterManagement) Snapshot(timeout ...time.Duration) vivid.Future[vivid.ClusterSnapshot] {
+	return c.system.clusterSnapshot(timeout...)
+}
+
 func (c *ClusterManagement) Status(timeout ...time.Duration) vivid.Future[vivid.CoordinationStatus] {
 	return c.system.coordinationStatus(timeout...)
 }

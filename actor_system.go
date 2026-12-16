@@ -28,7 +28,7 @@ type ActorSystem interface {
 
 	// Start 同步初始化 ActorSystem 运行时及内部组件。
 	// 启用 Remoting 时，成功返回表示监听已创建；监听失败返回包含底层原因的启动错误。
-	// Actor 的 OnLaunch 和集群加入仍异步执行，初始加入结果通过 Cluster().Ready 等待。
+	// Actor 的 OnLaunch 和集群加入仍异步执行，集群路由自行协调首次发现。
 	// 启动失败会尝试停止已创建的组件；失败实例不可重启，应重新创建系统。
 	Start() error
 
@@ -73,7 +73,7 @@ type ActorSystem interface {
 	Probe(ref ActorRef, timeout ...time.Duration) Future[*Heartbeat]
 
 	// Cluster 返回本系统固定的集群入口，可在启动前取得并保留。
-	// 未启用成员发现时，Ready 和 Snapshot 返回 ErrorClusterNotEnabled；VirtualRef 仍可用于单进程运行。
+	// 通过逻辑身份使用虚拟 Actor，不需要预先查询成员或等待加入；也可用于单进程运行。
 	Cluster() Cluster
 }
 

@@ -23,7 +23,7 @@ func BenchmarkVirtualRecoveryLookupTCP(b *testing.B) {
 	control := publicVirtualSystem(b, addresses[0], testCoordinationOption(o))
 	waitCoordinationLeader(b, control)
 	caller := publicVirtualSystem(b, addresses[1], testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members}))
-	require.NoError(b, caller.Cluster().Ready(3*time.Second).Wait())
+	require.NoError(b, caller.clusterReady(3*time.Second).Wait())
 	api := caller
 	require.NoError(b, api.lookupVirtualActorOwnership("worker", "one").Wait())
 	b.ReportAllocs()

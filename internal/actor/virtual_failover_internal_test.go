@@ -119,7 +119,7 @@ func newFailoverNetwork(t *testing.T) (*raftRuntimeNetwork, map[uint64]string) {
 		n.systems[id] = publicVirtualSystem(t, n.backends[id], vivid.WithActorSystemRemoting(n.backends[id], members[id]), testCoordinationOption(o),
 			vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(id == 1), vivid.WithActorSystemClusterSeeds(members[1]), vivid.WithActorSystemClusterGossipInterval(50*time.Millisecond)))
 		// 固定使用已启动的首节点加入，不让随机地址排序选中尚未就绪的种子。
-		require.NoError(t, n.systems[id].Cluster().Ready(3*time.Second).Wait())
+		require.NoError(t, n.systems[id].clusterReady(3*time.Second).Wait())
 	}
 	n.leader(t, 1, 2, 3)
 	return n, members

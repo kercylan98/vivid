@@ -32,7 +32,7 @@ func BenchmarkVirtualClusterTCPAsk(b *testing.B) {
 	caller := publicVirtualSystem(b, addresses[1], testVirtualRoutingOption(virtualClusterTestOptions{
 		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": addresses[0]},
 	}))
-	require.NoError(b, caller.Cluster().Ready(3*time.Second).Wait())
+	require.NoError(b, caller.clusterReady(3*time.Second).Wait())
 	identity := caller.Cluster().VirtualRef("worker", "one")
 	require.NoError(b, caller.Ask(identity, caller.Ref(), time.Second).Wait())
 	b.ReportAllocs()

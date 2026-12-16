@@ -7,13 +7,13 @@ description: 统一配置成员发现、协调存储与虚拟 Actor 路由
 
 ## 启动与通信
 
-每个节点使用 Remoting 的广告地址进行通信，每次启动生成独立的成员实例 ID。无种子时独立启动；配置种子后默认必须加入成功，失败不会自动自举。主动建立新组可显式启用 Bootstrap。`Start()` 启动运行时，`Cluster().Ready()` 提供初始加入结果。
+每个节点使用 Remoting 的广告地址进行通信，每次启动生成独立的成员实例 ID。无种子时独立启动；配置种子后默认必须加入成功，失败不会自动自举。主动建立新组可显式启用 Bootstrap。`Start()` 启动运行时，加入与虚拟 Actor 路由由框架管理。
 
 集群内部消息的编解码由框架注册。跨节点业务消息仍使用常规 Tell、Ask 等 API，并需要配置业务消息的编解码。业务无需导入 `internal` 包。
 
 ## 当前能力范围
 
-当前实现提供成员发现、成员视图同步、退出状态传播，以及初始加入结果等待。通过 `system.Cluster().Snapshot()` 查询本地成员、实例声明的机房与直接往返观察，通过成员事件和可达性事件订阅变化。连接认证使用 Remoting 的 TLS/mTLS。
+当前实现提供成员发现、成员视图同步、退出状态传播和虚拟 Actor 路由。业务使用 `system.Cluster().VirtualRef(kind, name)` 取得逻辑引用；需要成员诊断与运维时，显式引入 `pkg/clusteradmin`，见[本地成员查询](/docs/cluster/runtime/context)。连接认证使用 Remoting 的 TLS/mTLS。
 
 成员状态、版本向量和本地视图稳定都不能作为实时健康或写入资格的依据。在同一集群配置中启用[协调节点](/docs/cluster/coordination)与[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)，共用集群名称和协调成员表；无需另外建立虚拟 Actor 集群。失效会话可按需自动接管，跨机房业务仍需持久状态与资源端代次校验。
 
