@@ -105,7 +105,9 @@ type endpointReaderStopped struct {
 }
 
 func newEndpoint(availableSignal <-chan struct{}, address string, endpointManager *EndpointManager, codec *serialization.VividCodec, envelopHandler NetworkEnvelopHandler, advertiseAddr string, bufferPolicy endpointBufferPolicy, retryPolicy endpointRetryPolicy, associationPolicy endpointAssociationPolicy) *endpoint {
+	address, channel := splitChannelKey(address)
 	return &endpoint{
+		channel:           channel,
 		availableSignal:   availableSignal,
 		address:           address,
 		endpointManager:   endpointManager,
@@ -119,6 +121,7 @@ func newEndpoint(availableSignal <-chan struct{}, address string, endpointManage
 }
 
 type endpoint struct {
+	channel           uint8
 	availableSignal   <-chan struct{}
 	address           string
 	endpointManager   *EndpointManager
@@ -137,6 +140,7 @@ type endpoint struct {
 	connectTask       *pendingConnection
 	dialRequest       *outboundDial // 等待或执行中的出站拨号请求
 	writing           bool
+	inFlight          int    // 已交给当前 writer 的前缀；断线后视为未知，不重发。
 	retryCount        int    // 当前重试次数
 	retryScheduled    bool   // 是否已调度重试
 	retryAttempt      uint64 // 当前重试调度代次，不随重试次数预算重置
@@ -195,7 +199,7 @@ func (e *endpoint) stop(ctx vivid.ActorContext, reason string) {
 		return
 	}
 	e.stopping = true
-	e.stopReceived = max(e.received, e.endpointManager.detachEndpoint(e.address, ctx.Ref()))
+	e.stopReceived = max(e.received, e.endpointManager.detachEndpoint(channelKey(e.address, e.channel), ctx.Ref()))
 	e.stopReason = reason
 	e.cancelDial()
 	e.cancelRetry(ctx)
@@ -218,7 +222,7 @@ func (e *endpoint) retireIfIdle(ctx vivid.ActorContext) {
 		e.connecting || e.connectTask != nil || e.dialRequest != nil || e.retryScheduled || e.writing || !e.outboundBuffer.Empty() {
 		return
 	}
-	if e.endpointManager.retireEndpoint(e.address, ctx.Ref(), e.received) {
+	if e.endpointManager.retireEndpoint(channelKey(e.address, e.channel), ctx.Ref(), e.received) {
 		e.stopping = true
 		ctx.Kill(ctx.Ref(), false, "idle endpoint")
 	}
@@ -275,7 +279,7 @@ func (e *endpoint) onAttachSession(ctx vivid.ActorContext, message endpointAttac
 	e.cancelDial()
 	e.connecting = false
 	ctx.Entrust(0, vivid.EntrustTaskFN(func() (vivid.Message, error) {
-		response := &Handshake{AdvertiseAddr: message.session.localAddress}
+		response := &Handshake{AdvertiseAddr: message.session.localAddress, Channel: e.channel, Channels: uint8(businessChannels(e.associationPolicy.channels))}
 		return &endpointInboundReady{session: message.session, err: response.Send(message.session.Conn())}, nil
 	})).PipeTo(ctx.Ref().ToActorRefs())
 }
@@ -390,7 +394,7 @@ func (e *endpoint) dial(task *pendingConnection) (net.Conn, error) {
 			return nil, err
 		}
 	}
-	h := &Handshake{AdvertiseAddr: e.advertiseAddr}
+	h := &Handshake{AdvertiseAddr: e.advertiseAddr, Channel: e.channel, Channels: uint8(businessChannels(e.associationPolicy.channels))}
 	if err := h.Send(conn); err != nil {
 		if closeErr := closeConnection(conn); closeErr != nil {
 			return nil, errors.Join(err, closeErr)
@@ -404,7 +408,7 @@ func (e *endpoint) dial(task *pendingConnection) (net.Conn, error) {
 		}
 		return nil, err
 	}
-	if response.AdvertiseAddr != addr {
+	if response.AdvertiseAddr != addr || response.Channel != h.Channel || response.Channels != h.Channels {
 		mismatchErr := vivid.ErrorRemotingHandshake.WithMessage("remote advertise address mismatch")
 		if closeErr := closeConnection(conn); closeErr != nil {
 			return nil, errors.Join(mismatchErr, closeErr)
@@ -551,11 +555,12 @@ func (e *endpoint) onWriterAck(ctx vivid.ActorContext, message endpointWriterAck
 	}
 	if e.outboundBuffer.Empty() {
 		e.writing = false
+		e.inFlight = 0
 		return
 	}
-	completeOutboundEnvelop(e.outboundBuffer.Pop())
-	ctx.Metrics().Gauge(metrics.RemotingPendingEnvelopsGauge).Dec()
+	e.completePrefix(ctx, max(1, message.count))
 	e.writing = false
+	e.inFlight = 0
 	e.retryCount = 0
 	e.trySend(ctx)
 }
@@ -568,7 +573,9 @@ func (e *endpoint) onWriterFailed(ctx vivid.ActorContext, message endpointWriter
 		return
 	}
 
+	e.completePrefix(ctx, message.completed)
 	e.writing = false
+	e.inFlight = 0
 	if !e.outboundBuffer.Empty() && message.dropCurrent {
 		if current := e.outboundBuffer.Pop(); current != nil {
 			ctx.Metrics().Gauge(metrics.RemotingPendingEnvelopsGauge).Dec()
@@ -592,6 +599,11 @@ func (e *endpoint) onWriterFailed(ctx vivid.ActorContext, message endpointWriter
 		PeerClosed: false,
 		Error:      message.err,
 	})
+	// 当前帧可能已部分或全部到达；仅未尝试的尾部可在新连接继续。
+	if current := e.outboundBuffer.Pop(); current != nil {
+		ctx.Metrics().Gauge(metrics.RemotingPendingEnvelopsGauge).Dec()
+		failOutboundEnvelop(e.envelopHandler, current)
+	}
 	e.closeCurrentSession(ctx, false, "writer failed")
 	e.scheduleRetry(ctx, message.err)
 }
@@ -625,19 +637,16 @@ func (e *endpoint) onKilled(ctx vivid.ActorContext, message *vivid.OnKilled) {
 		return
 	}
 	if e.association != nil && e.association.ownsReader(message.Ref) {
-		e.writing = false
 		e.association.reader = nil
 		e.closeCurrentSession(ctx, false, "reader actor killed")
 		e.ensureSession(ctx)
 	}
 	if e.association != nil && e.association.ownsWriter(message.Ref) {
-		e.writing = false
 		e.association.writer = nil
 		e.closeCurrentSession(ctx, false, "writer actor killed")
 		e.ensureSession(ctx)
 	}
 	if e.association != nil && e.association.ownsHeartbeat(message.Ref) {
-		e.writing = false
 		e.association.heartbeat = nil
 		e.closeCurrentSession(ctx, false, "heartbeat actor killed")
 		e.ensureSession(ctx)
@@ -647,7 +656,7 @@ func (e *endpoint) onKilled(ctx vivid.ActorContext, message *vivid.OnKilled) {
 func (e *endpoint) onKill(ctx vivid.ActorContext) {
 	e.stopping = true
 	e.stopReason = ""
-	e.endpointManager.unregisterEndpoint(e.address, ctx.Ref())
+	e.endpointManager.unregisterEndpoint(channelKey(e.address, e.channel), ctx.Ref())
 	e.cancelDial()
 	ctx.Metrics().Gauge(metrics.RemotingOutboundEndpointsGauge).Dec()
 	e.cancelRetry(ctx)
@@ -688,7 +697,9 @@ func (e *endpoint) trySend(ctx vivid.ActorContext) {
 		return
 	}
 	e.writing = true
-	ctx.Tell(e.association.writer, endpointWriterSend{envelop: current})
+	batch := e.outboundBuffer.Batch()
+	e.inFlight = len(batch)
+	ctx.Tell(e.association.writer, endpointWriterSend{envelops: batch})
 }
 
 func (e *endpoint) activateSession(ctx vivid.ActorContext, next *session) error {
@@ -699,7 +710,6 @@ func (e *endpoint) activateSession(ctx vivid.ActorContext, next *session) error 
 	e.cancelRetry(ctx)
 	e.connecting = false
 	e.retryCount = 0
-	e.writing = false
 
 	if e.association != nil && e.association.session != next {
 		e.closeCurrentSession(ctx, true, "session replaced")
@@ -801,10 +811,26 @@ func (e *endpoint) failPending(ctx vivid.ActorContext) {
 }
 
 func (e *endpoint) closeCurrentSession(ctx vivid.ActorContext, graceful bool, reason string) {
+	if e.writing {
+		for range e.inFlight {
+			if current := e.outboundBuffer.Pop(); current != nil {
+				ctx.Metrics().Gauge(metrics.RemotingPendingEnvelopsGauge).Dec()
+				failOutboundEnvelop(e.envelopHandler, current)
+			}
+		}
+	}
 	e.writing = false
+	e.inFlight = 0
 	if e.association != nil {
 		e.association.close(ctx, e.address, graceful, reason)
 		e.association = nil
+	}
+}
+
+func (e *endpoint) completePrefix(ctx vivid.ActorContext, count int) {
+	for range min(count, e.outboundBuffer.Len()) {
+		completeOutboundEnvelop(e.outboundBuffer.Pop())
+		ctx.Metrics().Gauge(metrics.RemotingPendingEnvelopsGauge).Dec()
 	}
 }
 

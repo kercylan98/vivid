@@ -90,7 +90,7 @@ const (
 	// RemotingBytesReceivedTotalCounter Remoting 接收的字节总数（含帧头），用于流量与速率统计。
 	RemotingBytesReceivedTotalCounter = "remoting_bytes_received_total"
 
-	// RemotingOutboundEndpointsGauge 当前出站 Endpoint 数量（每个远程地址一个 Endpoint，Launch +1、Kill -1）。
+	// RemotingOutboundEndpointsGauge 当前物理通道 Endpoint 数量（Launch +1、Kill -1）。
 	RemotingOutboundEndpointsGauge = "remoting_outbound_endpoints"
 
 	// RemotingPendingEnvelopsGauge 当前待发送的 Envelop 总数（各 Endpoint 出站队列之和）。

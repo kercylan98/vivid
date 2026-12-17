@@ -16,6 +16,29 @@ type pendingConnection struct {
 	conn    net.Conn
 	timer   *time.Timer
 	done    bool
+	inbound bool
+}
+
+func (e *EndpointManager) setInboundNotify(notify func()) {
+	e.mu.Lock()
+	if !e.stopped {
+		e.inboundNotify = notify
+	}
+	e.mu.Unlock()
+}
+
+// newInboundConnection 保留完整候选生命周期的名额；交给端点不等于完成握手。
+func (e *EndpointManager) newInboundConnection() *pendingConnection {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stopped || e.inboundCount >= maxPendingHandshakes {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &pendingConnection{manager: e, ctx: ctx, cancel: cancel, inbound: true}
+	e.pending[p] = struct{}{}
+	e.inboundCount++
+	return p
 }
 
 func (e *EndpointManager) newPendingConnection(timeout time.Duration) *pendingConnection {
@@ -82,6 +105,17 @@ func (p *pendingConnection) finish(closeConn bool) bool {
 	}
 	p.manager.mu.Lock()
 	delete(p.manager.pending, p)
+	var notify func()
+	if p.inbound {
+		p.manager.inboundCount--
+		if !p.manager.stopped {
+			notify = p.manager.inboundNotify
+		}
+	}
 	p.manager.mu.Unlock()
+	// 名额归还与唤醒分开；投递可能重入管理器，不能持锁调用。
+	if notify != nil {
+		notify()
+	}
 	return true
 }

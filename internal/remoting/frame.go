@@ -47,7 +47,7 @@ var (
 )
 
 func NewHandshakeFrame(advertiseAddr string) Frame {
-	return Frame{Type: FrameCtrlHandshake, Data: []byte(advertiseAddr)}
+	return Frame{Type: FrameCtrlHandshake, ControlData: []byte{2, 0, 4}, Data: []byte(advertiseAddr)}
 }
 
 func NewHeartbeatFrame() Frame {

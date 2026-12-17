@@ -23,6 +23,7 @@ description: ActorSystemOptions 与系统级选项一览
 | **WithActorSystemRemotingOptions** | 远程高级选项（如重试策略、读取超时、解码预算）。详见 [远程通讯](/zh/docs/config/remoting) |
 | **WithActorSystemRemotingOption** | 远程选项的链式增量配置（如 ReconnectLimit、ReconnectInitialDelay 等），可传多个 Option。详见 [远程通讯](/zh/docs/config/remoting) |
 | **WithActorSystemRemotingDecodeLimits** | 单个接收信封的解码预算，通过 WithActorSystemRemotingOption 传入；默认 64 层、累计 1048576 个集合元素和 64 MiB 分配预算。详见 [远程通讯](/zh/docs/config/remoting) |
+| **WithActorSystemRemotingConnectionsPerAddress** | 通过 WithActorSystemRemotingOption 设置每地址业务连接数，默认 4，接受 1–16，双方需一致；另按需创建一条控制连接。详见[远程通讯](/zh/docs/config/remoting#连接与消息顺序) |
 | **WithActorSystemClusterOptions** | 配置并启用集群，需设置集群名称并启用 Remoting。详见 [集群](/zh/docs/cluster) |
 | **WithActorSystemVirtualActorProvider** | 按 kind 注册接收逻辑身份的 Provider。详见 [虚拟 Actor](/zh/docs/basics/virtual-actor) |
 | **WithActorSystemVirtualActorOptions** | 配置本地虚拟 Actor 的空闲钝化、激活并发、等待容量和身份登记上限。详见 [虚拟 Actor](/zh/docs/basics/virtual-actor) |

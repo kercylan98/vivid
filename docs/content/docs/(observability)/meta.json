@@ -3,6 +3,7 @@
   "pages": [
     "../testing",
     "../config/metrics",
-    "../benchmarks"
+    "../benchmarks",
+    "../remoting-transport"
   ]
 }

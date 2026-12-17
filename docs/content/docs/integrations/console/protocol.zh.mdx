@@ -36,6 +36,14 @@ PUT 接受 `{"value":"text","expectedRevision":""}`；省略或空版本表示�
 
 配置 `StreamUpgrade` 后，`/stream` 可提供成员增量与事件。协议也定义 `edge_flow`、`va_flight`、`metrics` 帧；对应真实测量由适配器提供，不表示 Vivid 自动跟踪所有业务消息。
 
+## 指标与采集范围
+
+`internalActorProcessedPerSec` 包含运行时全部 Actor 处理、框架协议及采集开销，不能作为业务 TPS。Remoting 信封与字节速率同样包含采集和集群流量。`businessRequestsPerSec` 是可空值，须由 `businessScope` 声明的真实业务入口计数；参考网关只统计收到的 `demo.virtualTick` 请求，包含保存失败的尝试，不从运行时总量推导业务请求或提交数。
+
+节点样本携带 `sampledAt`、`windowMs` 与 `ratesKnown`，首次观察和计数重置没有有效速率。聚合点列出采样节点数、有效速率节点数和各节点采样窗口并集，不代表全群同步测量。队列仅统计端点待发信封，不是全部入口或 Actor 邮箱积压；准入拒绝来自实际拒绝事件，未测量的协调延迟保留 `null`。
+
+参考节点默认开启主动遥测（`VIVID_TELEMETRY_ENABLED=true`、`VIVID_TELEMETRY_INTERVAL=1600ms`），演示 Actor 写入与初始记录须显式设置 `VIVID_DEMO_TRAFFIC_ENABLED=true`。遥测可独立关闭，其本身会增加运行时与网络开销；快照 `telemetry` 声明相应模式。没有按边流量埋点时，`edge_flow.observation` 为 `unknown`，不能从归属或成员视图推算协议速率与调用方；没有动画也不代表没有网络流量。
+
 快照是局部观察，已知 Leader 不能证明多数派可用。列表只含已跟踪的身份与键，不是全群扫描。撤销归属前须停止或可靠隔离旧所有者，见[运维工具](/zh/docs/cluster/coordination)。
 
 准备请求通过 `dataCenter` 登记新副本地域，无需更改初始目录；目标须使用相同地域与返回的凭据启动。迁移计划及退出检查只需读取权限，不发送管理修改。

@@ -10,6 +10,7 @@ import (
 func newEndpointManager(opts ...vivid.ActorSystemRemotingOptions) *EndpointManager {
 	options := vivid.NewActorSystemRemotingOptions()
 	if len(opts) > 0 {
+		options.ConnectionsPerAddress = opts[0].ConnectionsPerAddress
 		if opts[0].MaxConcurrentDials > 0 {
 			options.MaxConcurrentDials = opts[0].MaxConcurrentDials
 		}
@@ -18,6 +19,7 @@ func newEndpointManager(opts ...vivid.ActorSystemRemotingOptions) *EndpointManag
 		}
 	}
 	return &EndpointManager{
+		channels:  businessChannels(options.ConnectionsPerAddress),
 		endpoints: make(map[string]endpointRegistration),
 		pending:   make(map[*pendingConnection]struct{}),
 		dials:     make(map[*outboundDial]struct{}),
@@ -27,15 +29,18 @@ func newEndpointManager(opts ...vivid.ActorSystemRemotingOptions) *EndpointManag
 }
 
 type EndpointManager struct {
-	endpoints map[string]endpointRegistration // endpoint-address -> endpoint-ref 与已投递数量
-	pending   map[*pendingConnection]struct{}
-	dials     map[*outboundDial]struct{}
-	waitDials list.List // 等待拨号名额的请求，按入队顺序分配
-	dialLimit int
-	waitLimit int
-	dialCount int // 已分配的名额，包含通知尚未处理的请求与取消后尚未退出的任务
-	stopped   bool
-	mu        sync.RWMutex
+	channels      int
+	endpoints     map[string]endpointRegistration // endpoint-address -> endpoint-ref 与已投递数量
+	pending       map[*pendingConnection]struct{}
+	inboundCount  int // 包含 Accept、握手读取及等待端点确认的全部入站候选。
+	inboundNotify func()
+	dials         map[*outboundDial]struct{}
+	waitDials     list.List // 等待拨号名额的请求，按入队顺序分配
+	dialLimit     int
+	waitLimit     int
+	dialCount     int // 已分配的名额，包含通知尚未处理的请求与取消后尚未退出的任务
+	stopped       bool
+	mu            sync.RWMutex
 }
 
 type endpointRegistration struct {
@@ -66,6 +71,7 @@ func (e *EndpointManager) detachEndpoint(address string, endpoint vivid.ActorRef
 func (e *EndpointManager) Stop() {
 	e.mu.Lock()
 	e.stopped = true
+	e.inboundNotify = nil
 	for dial := range e.dials {
 		if !dial.started {
 			dial.removeLocked()
@@ -140,6 +146,9 @@ func (e *EndpointManager) retireEndpoint(address string, endpoint vivid.ActorRef
 }
 
 func (e *EndpointManager) EmitToEndpoint(ctx vivid.ActorContext, envelop vivid.Envelop, spawn func(address string) (vivid.ActorRef, error)) error {
+	if e.Stopped() {
+		return vivid.ErrorRemotingStopped
+	}
 	receiver := envelop.Receiver()
 	if receiver == nil {
 		return vivid.ErrorIllegalArgument.WithMessage("receiver is nil")
@@ -148,5 +157,5 @@ func (e *EndpointManager) EmitToEndpoint(ctx vivid.ActorContext, envelop vivid.E
 	if address == "" {
 		return vivid.ErrorIllegalArgument.WithMessage("receiver address is empty")
 	}
-	return e.emitToAddress(ctx, address, envelop, spawn)
+	return e.emitToAddress(ctx, channelKey(address, envelopChannel(envelop, e.channels)), envelop, spawn)
 }

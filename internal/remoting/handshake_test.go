@@ -79,7 +79,7 @@ func TestAcceptor_InvalidHandshakeCleanup(t *testing.T) {
 				if late {
 					a.onKill(ctx)
 				}
-				a.onHandshakeCompleted(ctx, &acceptHandshakeCompleted{seq: 1, conn: conn, peerAddr: peerAddr, err: err}, nil)
+				a.onHandshakeCompleted(ctx, &acceptHandshakeCompleted{seq: 1, conn: conn, peerAddr: peerAddr.AdvertiseAddr, err: err}, nil)
 				assert.Empty(t, a.pendingHandshakes)
 				assert.Empty(t, manager.pending)
 				assert.Empty(t, manager.endpoints, "无效握手不能创建端点身份")
@@ -102,7 +102,7 @@ func TestAcceptor_HandshakeAdmission(t *testing.T) {
 	address, err := a.doHandshake(conn)
 	require.NoError(t, err)
 	require.NoError(t, <-sent)
-	assert.Equal(t, "peer:1234", address)
+	assert.Equal(t, "peer:1234", address.AdvertiseAddr)
 	// 接收请求不代表接受会话；Endpoint 仲裁前，对端不得收到可发送数据的确认。
 	require.NoError(t, peer.SetReadDeadline(time.Now().Add(20*time.Millisecond)))
 	_, err = ReadFrame(peer, nil, FrameReadLimits{MaxDataLen: 4096})

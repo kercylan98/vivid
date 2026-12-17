@@ -42,6 +42,7 @@ func newAdmissionSystem(t *testing.T, config *tls.Config, perAddress, total int)
 	system := NewSystem(
 		vivid.WithActorSystemRemoting(admissionSystemAddress(t)),
 		vivid.WithActorSystemRemotingOption(
+			vivid.WithActorSystemRemotingConnectionsPerAddress(1),
 			vivid.WithActorSystemRemotingMaxPendingEnvelops(perAddress),
 			vivid.WithActorSystemRemotingMaxTotalPendingEnvelops(total),
 			vivid.WithActorSystemRemotingTLSConfig(config),
@@ -79,6 +80,17 @@ func TestSystem_RemotingAdmissionBeforeMailbox(t *testing.T) {
 				remoteContext := value.(*Context)
 				remoteContext.mailbox.Pause()
 				t.Cleanup(remoteContext.mailbox.Resume)
+				// 控制入口独立消费；本测试固定两个入口都尚未消费的准入窗口。
+				controlRef, err := system.CreateRef(system.Ref().GetAddress(), system.remotingRef.GetPath()+"/control")
+				require.NoError(t, err)
+				var controlValue any
+				require.Eventually(t, func() bool {
+					controlValue, exists = system.actorContexts.Load(controlRef.GetPath())
+					return exists
+				}, time.Second, time.Millisecond)
+				controlContext := controlValue.(*Context)
+				controlContext.mailbox.Pause()
+				t.Cleanup(controlContext.mailbox.Resume)
 				var targets []vivid.ActorRef
 				accepted := make(chan net.Conn, 4)
 				for range 2 {
@@ -86,9 +98,12 @@ func TestSystem_RemotingAdmissionBeforeMailbox(t *testing.T) {
 					require.NoError(t, err)
 					t.Cleanup(func() { _ = listener.Close() })
 					go func() {
-						conn, err := listener.Accept()
-						if err == nil {
-							accepted <- conn // 保持静默，让消息一直占用写入前的名额。
+						for {
+							conn, err := listener.Accept()
+							if err != nil {
+								return
+							}
+							accepted <- conn // 每个物理通道保持静默，名额持续保留。
 						}
 					}()
 					ref, err := system.CreateRef(listener.Addr().String(), "/blocked")
@@ -121,7 +136,8 @@ func TestSystem_RemotingAdmissionBeforeMailbox(t *testing.T) {
 					system.Kill(system.remotingRef, false, "admission stop test")
 				} else {
 					remoteContext.mailbox.Resume()
-					for range 2 {
+					controlContext.mailbox.Resume()
+					for range 3 {
 						conn := receiveRetryResult(t, accepted)
 						require.NoError(t, conn.Close())
 					}

@@ -23,6 +23,7 @@ Configure system behavior with **`vivid.ActorSystemOption`** when creating an **
 | **WithActorSystemRemotingOptions** | Advanced remoting options, including retries, read timeout, and decode budgets. See [Remoting](/docs/config/remoting). |
 | **WithActorSystemRemotingOption** | Incremental remoting options such as ReconnectLimit and ReconnectInitialDelay; accepts multiple options. See [Remoting](/docs/config/remoting). |
 | **WithActorSystemRemotingDecodeLimits** | Decode budget per received envelope, passed through WithActorSystemRemotingOption. Defaults: 64 levels, 1048576 cumulative collection elements, and 64 MiB allocation budget. See [Remoting](/docs/config/remoting). |
+| **WithActorSystemRemotingConnectionsPerAddress** | Business connections per remote address, passed through WithActorSystemRemotingOption; default 4, accepts 1–16. Both peers must match. One additional control connection is created as needed. See [Remoting](/docs/config/remoting#connections-and-ordering). |
 | **WithActorSystemClusterOptions** | Configures and enables the cluster; requires a cluster name and Remoting. See [Cluster](/docs/cluster). |
 | **WithActorSystemVirtualActorProvider** | Registers a provider by kind that receives a logical identity. See [Virtual Actors](/docs/basics/virtual-actor). |
 | **WithActorSystemVirtualActorOptions** | Configures local virtual Actor idle passivation, concurrent activation, waiting capacity, and identity registration limits. See [Virtual Actors](/docs/basics/virtual-actor). |

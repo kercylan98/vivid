@@ -10,14 +10,17 @@ import (
 // OutboundAdmission 在消息进入远程邮箱前保留名额，覆盖排队、重连与写入的整个过程。
 // 同一系统的所有远程邮箱共享该实例，回调在锁外执行。
 type OutboundAdmission struct {
-	mu         sync.Mutex
-	pending    map[*outboundEnvelop]struct{}
-	addresses  map[string]int
-	perAddress int
-	total      int
-	stopped    bool
-	handler    FailedEnvelopHandler
-	onRejected func(vivid.Envelop, error)
+	mu                sync.Mutex
+	pending           map[*outboundEnvelop]struct{}
+	addresses         map[string]int
+	businessAddresses map[string]int
+	businessPending   int
+	controlRef        vivid.ActorRef
+	perAddress        int
+	total             int
+	stopped           bool
+	handler           FailedEnvelopHandler
+	onRejected        func(vivid.Envelop, error)
 }
 
 func NewOutboundAdmission(options vivid.ActorSystemRemotingOptions, handler FailedEnvelopHandler, onRejected func(vivid.Envelop, error)) *OutboundAdmission {
@@ -29,12 +32,13 @@ func NewOutboundAdmission(options vivid.ActorSystemRemotingOptions, handler Fail
 		options.MaxTotalPendingEnvelops = defaults.MaxTotalPendingEnvelops
 	}
 	return &OutboundAdmission{
-		pending:    make(map[*outboundEnvelop]struct{}),
-		addresses:  make(map[string]int),
-		perAddress: options.MaxPendingEnvelops,
-		total:      options.MaxTotalPendingEnvelops,
-		handler:    handler,
-		onRejected: onRejected,
+		pending:           make(map[*outboundEnvelop]struct{}),
+		addresses:         make(map[string]int),
+		businessAddresses: make(map[string]int),
+		perAddress:        options.MaxPendingEnvelops,
+		total:             options.MaxTotalPendingEnvelops,
+		handler:           handler,
+		onRejected:        onRejected,
 	}
 }
 
@@ -45,6 +49,7 @@ type outboundEnvelop struct {
 	admission *OutboundAdmission
 	address   string // 本次准入占用的地址，仅用于计数与释放，不作为位置缓存
 	done      atomic.Bool
+	control   bool
 }
 
 func (a *OutboundAdmission) reserve(envelop vivid.Envelop) (*outboundEnvelop, error) {
@@ -52,6 +57,7 @@ func (a *OutboundAdmission) reserve(envelop vivid.Envelop) (*outboundEnvelop, er
 	if address == "" {
 		return nil, vivid.ErrorIllegalArgument.WithMessage("remote receiver address is empty")
 	}
+	control := controlEnvelop(envelop)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
@@ -63,7 +69,17 @@ func (a *OutboundAdmission) reserve(envelop vivid.Envelop) (*outboundEnvelop, er
 	if len(a.pending) >= a.total {
 		return nil, vivid.ErrorRemotingTotalPendingEnvelopsFull
 	}
-	pending := &outboundEnvelop{Envelop: envelop, admission: a, address: address}
+	if !control {
+		if a.businessAddresses[address] >= a.perAddress-a.perAddress/16 {
+			return nil, vivid.ErrorRemotingPendingEnvelopsFull
+		}
+		if a.businessPending >= a.total-a.total/16 {
+			return nil, vivid.ErrorRemotingTotalPendingEnvelopsFull
+		}
+		a.businessAddresses[address]++
+		a.businessPending++
+	}
+	pending := &outboundEnvelop{Envelop: envelop, admission: a, address: address, control: control}
 	a.pending[pending] = struct{}{}
 	a.addresses[address]++
 	return pending, nil
@@ -106,6 +122,13 @@ func finishOutboundEnvelop(envelop vivid.Envelop, written bool) (vivid.Envelop, 
 		delete(a.pending, pending)
 		pending.done.Store(true)
 		a.addresses[pending.address]--
+		if !pending.control {
+			a.businessPending--
+			a.businessAddresses[pending.address]--
+			if a.businessAddresses[pending.address] == 0 {
+				delete(a.businessAddresses, pending.address)
+			}
+		}
 		if a.addresses[pending.address] == 0 {
 			delete(a.addresses, pending.address)
 		}
@@ -116,6 +139,25 @@ func finishOutboundEnvelop(envelop vivid.Envelop, written bool) (vivid.Envelop, 
 		return owned.Envelop, owned.finish(written)
 	}
 	return envelop, true
+}
+
+func (a *OutboundAdmission) setControlRef(ref vivid.ActorRef) {
+	a.mu.Lock()
+	a.controlRef = ref
+	a.mu.Unlock()
+}
+
+func (a *OutboundAdmission) ingress(pending *outboundEnvelop, fallback vivid.ActorRef) vivid.ActorRef {
+	if !pending.control {
+		return fallback
+	}
+	a.mu.Lock()
+	ref := a.controlRef
+	a.mu.Unlock()
+	if ref == nil {
+		return fallback
+	}
+	return ref
 }
 
 func outboundEnvelopActive(envelop vivid.Envelop) bool {

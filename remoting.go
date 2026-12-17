@@ -12,6 +12,7 @@ type ActorSystemRemotingOption func(options *ActorSystemRemotingOptions)
 
 func NewActorSystemRemotingOptions(opts ...ActorSystemRemotingOption) ActorSystemRemotingOptions {
 	options := &ActorSystemRemotingOptions{
+		ConnectionsPerAddress:   4,
 		ReconnectLimit:          10,
 		ReconnectInitialDelay:   500 * time.Millisecond,
 		ReconnectMaxDelay:       10 * time.Second,
@@ -35,6 +36,10 @@ func NewActorSystemRemotingOptions(opts ...ActorSystemRemotingOption) ActorSyste
 // ActorSystemRemotingOptions 封装了 ActorSystem 远程通信组件在运行时的选项参数。
 // 新增远程相关的可扩展参数时，建议集中在本结构体内按需扩展，以实现更好的向前兼容和配置集中管理。
 type ActorSystemRemotingOptions struct {
+	// ConnectionsPerAddress 每个远程节点的业务物理通道数，默认 4，最多 16；双方配置须一致。
+	// 控制通信另有一条按需连接；启动后不可修改，同一发送方与目标路径对稳定分流。
+	ConnectionsPerAddress int
+
 	// ReconnectLimit 用于配置首次连接失败后的重试次数；0 表示不重试。
 	ReconnectLimit int
 
@@ -78,6 +83,15 @@ type ActorSystemRemotingOptions struct {
 
 	// StopTimeout 停止超时时间，用于配置远程通信组件的停止超时时间。
 	StopTimeout time.Duration
+}
+
+// WithActorSystemRemotingConnectionsPerAddress 配置每节点业务连接数；有效范围为 1 到 16。
+func WithActorSystemRemotingConnectionsPerAddress(count int) ActorSystemRemotingOption {
+	return func(opts *ActorSystemRemotingOptions) {
+		if count >= 1 && count <= 16 {
+			opts.ConnectionsPerAddress = count
+		}
+	}
 }
 
 // WithActorSystemRemotingOptions 返回一个 ActorSystemOption，用于批量配置 ActorSystem 远程通信的高级选项。

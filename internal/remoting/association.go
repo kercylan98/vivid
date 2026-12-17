@@ -22,6 +22,7 @@ type endpointAssociation struct {
 }
 
 type endpointAssociationPolicy struct {
+	channels          int
 	readTimeout       time.Duration
 	heartbeatInterval time.Duration
 	tlsConfig         *tls.Config
@@ -34,12 +35,14 @@ const (
 
 func newEndpointAssociationPolicy(opts *vivid.ActorSystemRemotingOptions) endpointAssociationPolicy {
 	policy := endpointAssociationPolicy{
+		channels:          4,
 		readTimeout:       defaultAssociationReadTimeout,
 		heartbeatInterval: defaultAssociationHeartbeatInterval,
 	}
 	if opts == nil {
 		return policy
 	}
+	policy.channels = businessChannels(opts.ConnectionsPerAddress)
 	if opts.ReadTimeout > 0 {
 		policy.readTimeout = opts.ReadTimeout
 	}
