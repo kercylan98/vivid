@@ -11,6 +11,7 @@ import (
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
 	"github.com/kercylan98/vivid/internal/virtual"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,7 +57,20 @@ func TestVirtualSharding_TCPStatePartitionAndSessionIsolation(t *testing.T) {
 	host, standby, caller := business(4, true), business(5, true), business(6, false)
 	waitPlacementMembers(t, caller, host.Ref().GetAddress(), standby.Ref().GetAddress())
 	for _, s := range []*System{host, standby} {
-		for _, v := range s.virtualCoordinators() {
+		for shard, v := range s.virtualCoordinators() {
+			// 控制组就绪不代表各数据片已当选；先确认本客户端的真实 TCP 多数派读取。
+			require.EventuallyWithT(t, func(check *assert.CollectT) {
+				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				defer cancel()
+				response, err := v.cluster.client.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, "shard-ready")
+				if !assert.NoError(check, err, "host=%s shard=%d", s.Ref().GetAddress(), shard) {
+					return
+				}
+				record := response.Record()
+				assert.NoError(check, record.Err, "host=%s shard=%d record=%+v", s.Ref().GetAddress(), shard, record)
+				assert.NotZero(check, record.Term)
+				assert.NotZero(check, record.Index)
+			}, 5*time.Second, 20*time.Millisecond)
 			require.NoError(t, v.cluster.client.session.ensure(context.Background()))
 		}
 	}

@@ -80,6 +80,7 @@ func TestRaftControl_RemoteOwnershipSurvivesLeaderChange(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, client.validate(ctx, first))
 	require.Equal(t, old, client.control.leader.Load())
+	cancel()
 	n.partition(old)
 	var majority []uint64
 	for id := uint64(1); id <= 3; id++ {
@@ -88,6 +89,9 @@ func TestRaftControl_RemoteOwnershipSurvivesLeaderChange(t *testing.T) {
 		}
 	}
 	leader := n.leader(t, majority...)
+	// 选主等待属于故障准备，后续独立请求使用完整的原有五秒预算。
+	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	// 已缓存旧 Leader 的客户端先定位，旧入口不可达时可安全联络其他成员。
 	require.NoError(t, client.validate(ctx, first))
 	require.Equal(t, leader, client.control.leader.Load())

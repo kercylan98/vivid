@@ -49,6 +49,17 @@ jobs:
       - name: Test
         if: always() && steps.go.outcome == 'success'
         run: ./scripts/validate.ps1 -Mode Test -OutputDirectory '${{ runner.temp }}/vivid-validation/test'
+      # 常规测试结束即发布证据，不等待后续指针检查完成才定位失败。
+      - name: Upload test stage logs
+        if: always() && steps.go.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-stage-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/vivid-validation/vet
+            ${{ runner.temp }}/vivid-validation/test
+          if-no-files-found: error
+          retention-days: 14
       - name: Check pointers
         if: always() && steps.go.outcome == 'success'
         run: ./scripts/validate.ps1 -Mode Checkptr -TimeoutMinutes 10 -OutputDirectory '${{ runner.temp }}/vivid-validation/checkptr'
