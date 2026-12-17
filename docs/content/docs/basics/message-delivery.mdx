@@ -86,3 +86,21 @@ After the owning system finishes stopping, new Ask calls immediately return `Err
 ## Waiting for business results inside an Actor
 
 Use [`ctx.Async().Request`](/docs/basics/async-business) to return results to a mailbox continuation, with a correlation ID, cancellation handle, and explicit in-flight capacity rejection. Continuations retain the original sender; use DeferReply when another goroutine must reply. Calling Future.Result or Wait in OnReceive blocks the current Actor.
+
+## Rejection and unknown outcomes
+
+`vivid.RequestOutcomeOf(err)` distinguishes a successful API result, an explicit rejection before business delivery, and an unknown outcome. `vivid.IsOverloaded(err)` reports capacity pressure independently: an overloaded operation may still have an unknown result.
+
+```go
+result, err := system.Ask(target, command).Result()
+switch vivid.RequestOutcomeOf(err) {
+case vivid.RequestOutcomeSucceeded:
+    useResult(result)
+case vivid.RequestOutcomeRejected:
+    reportNotAccepted(err)
+case vivid.RequestOutcomeUnknown:
+    reconcileByOperationID()
+}
+```
+
+Success has the completion boundary documented by the called API; it does not always mean durable business completion. Cancellation, timeout, connection loss, and unrecognized business errors are conservatively unknown. Apply this classification to framework request errors; a business handler returning an identically named error is not proof that it never ran. Capacity feedback does not authorize automatic replay of a side-effecting request. Preserve the operation ID and reconcile before retrying an unknown result.

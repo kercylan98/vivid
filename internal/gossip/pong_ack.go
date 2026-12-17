@@ -11,6 +11,7 @@ import (
 func (a *Actor) replyPongAck(ctx vivid.ActorContext, ping *gossipmessages.Ping) {
 	view := a.currentOutboundView()
 	ack := &gossipmessages.PongAck{
+		Digest:      view.digest,
 		ClusterName: a.opts.Name, GossipType: ping.GossipType, Timestamp: time.Now(),
 		Info: view.info, Revision: view.version.Get(view.info.ID()), ProbeSequence: ping.ProbeSequence,
 	}
@@ -33,5 +34,7 @@ func (a *Actor) onPongAck(ctx vivid.ActorContext, ack *gossipmessages.PongAck) {
 	}
 	now := time.Now()
 	a.refreshReachability(ctx, now)
+	a.observeExchange(ack.Info, ack.Digest)
+	a.repairExchange(ctx, ack.Info, ack.Digest, now)
 	a.observeResponse(ctx, ack.Info, ack.ProbeSequence, ack.ProbeOriginID, ack.Revision, now)
 }

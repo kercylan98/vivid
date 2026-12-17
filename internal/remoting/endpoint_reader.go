@@ -145,7 +145,15 @@ func (e *endpointReader) onReadFrame(ctx vivid.ActorContext) {
 		ctx.Metrics().Counter(metrics.RemotingBytesReceivedTotalCounter).Add(frameBytes)
 		ctx.Metrics().Counter(metrics.RemotingEnvelopReceivedTotalCounter).Inc()
 		ctx.Metrics().Histogram(metrics.RemotingEnvelopSizeBytesHistogram).Observe(float64(len(frame.Data)))
-		if handleErr := e.envelopHandler.HandleRemotingEnvelop(system, sender, receiver, messageInstance); handleErr != nil {
+		var handleErr error
+		if sized, ok := e.envelopHandler.(interface {
+			HandleSizedRemotingEnvelop(bool, string, string, any, int) error
+		}); ok {
+			handleErr = sized.HandleSizedRemotingEnvelop(system, sender, receiver, messageInstance, len(frame.Data))
+		} else {
+			handleErr = e.envelopHandler.HandleRemotingEnvelop(system, sender, receiver, messageInstance)
+		}
+		if handleErr != nil {
 			ctx.Logger().Warn("handle remoting envelop failed", log.String("address", e.session.address), log.Any("error", handleErr))
 		}
 	case FrameCtrlClose:

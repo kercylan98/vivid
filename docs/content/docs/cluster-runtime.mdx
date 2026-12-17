@@ -1,0 +1,56 @@
+---
+title: Cluster runtime measurements
+description: Stable membership traffic, receive budgets, and virtual ownership validation measurements
+---
+
+These results distinguish network messages, internal Actor processing, and individual operations. None represents business TPS or a supported deployment capacity. Each graph and table comes from the same [raw report](/benchmarks/cluster-runtime.json), including source fingerprint, runtime, all samples and benchmark logs.
+
+## Stable membership traffic
+
+The test starts 5 or 20 ActorSystems in one process, waits for all members to reach Up, and records three 2-second windows with no membership polling during each window. Both modes use a 200 ms Gossip interval and fanout of 5. `tcp` uses lightweight exchanges over Remoting; `hybrid` enables authenticated UDP and retains reliable checks. There is no application traffic, Raft group, TLS or injected network impairment. Local ports do not model geographic distance.
+
+The totals below include **both TCP and UDP**. UDP counters measure application datagram bytes; TCP counters measure Vivid frame bytes. IP, TCP, UDP and TLS overhead is excluded. Message count alone does not measure cost or useful work.
+
+<ClusterRuntimeResults group="gossip-messages" />
+<ClusterRuntimeResults group="gossip-bytes" />
+
+Internal Actor processing includes protocol handling and local scheduling; it is a separate metric from network traffic. Allocation includes all systems and runtime activity within the window. These short observations do not establish retained memory or absence of leaks.
+
+<ClusterRuntimeResults group="gossip-internal" />
+<ClusterRuntimeResults group="gossip-allocation" />
+
+In these samples, hybrid mode reduces internal Actor processing while increasing allocation; at 20 nodes it also sends more total bytes. UDP is disabled by default. Evaluate both network and runtime costs for the intended topology before enabling it.
+
+## Encoding cost
+
+`full`, `digest` and `delta4` encode a complete member view, a lightweight summary, or a summary with four changes. Membership count is part of each case name. The benchmark includes writer acquisition and release but excludes network transfer. UDP packet measurements include authenticated encoding and decoding, excluding socket I/O and key derivation.
+
+<ClusterRuntimeResults group="encoding" />
+<ClusterRuntimeResults group="encoding-size" />
+<ClusterRuntimeResults group="udp-codec" />
+
+## Receive and execution validation
+
+Receive-budget results measure only reserving and releasing one message's count and byte allowance. They exclude decoding, mailbox delivery, callback execution and network transfer.
+
+<ClusterRuntimeResults group="receive" />
+
+The condition cases distinguish building an ownership condition from accessing its prepared immutable form. The TCP validation cases **both execute a new consistent read** against one voting replica over local TCP. Preparation does not cache ownership authorization. These are not complete virtual Actor request timings and do not measure a multi-replica or cross-region majority.
+
+<ClusterRuntimeResults group="virtual-condition" />
+<ClusterRuntimeResults group="virtual-validation" />
+
+The complete round-trip cases use three ActorSystems: one voting coordination replica with a WAL, one remote virtual Actor host, and one caller. Each request passes through logical routing, a fresh execution ownership check, the business callback, and a TCP reply. `LogicalAsk` uses ordinary Ask; `OrderedCall` uses the bounded reply-ordered stream. Connections and activation are warmed before timing. Each flow has one request in flight, uses an ActorRef payload, and checks the responding Actor identity. Gossip runs every 200 ms; the coordination test heartbeat is 5 ms. There is no business state persistence, TLS, fault injection, or multi-replica quorum, and allocation counts include background activity in the same process.
+
+<ClusterRuntimeResults group="virtual-roundtrip" />
+
+## Reproduce
+
+From the repository root with PowerShell 7 and Go 1.27, without concurrent builds, tests or profiling:
+
+```powershell
+./scripts/measure-cluster-runtime.ps1 -MaxProcs 4 -OutputDirectory ./validation/runtime
+node ./scripts/publish-cluster-runtime.mjs ./validation/runtime
+```
+
+The publisher rejects incomplete results and source changes during measurement. See [Remoting TCP measurements](/docs/remoting-transport) for complete Actor round trips, and [Console integration](/docs/integrations/console) for the distinction between runtime counters and business requests.

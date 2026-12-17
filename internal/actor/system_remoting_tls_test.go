@@ -400,11 +400,18 @@ func TestSystem_RemotingTLSClusterRecovery(t *testing.T) {
 		return err == nil && message.Equals(result.(vivid.ActorRef))
 	}, 5*time.Second, 50*time.Millisecond, "恢复后必须有新的跨节点业务应答，旧成员视图不能证明链路已恢复")
 	for _, system := range systems {
-		snapshot, err := clusterSnapshot(system, time.Second).Result()
-		require.NoError(t, err)
-		require.Equal(t, 2, snapshot.Len())
-		for _, member := range snapshot.Members() {
-			require.Equal(t, vivid.ClusterMemberStatusUp, member.Status)
-		}
+		// 业务链路恢复不等于成员摘要已经完成可靠修复，分别等待两个边界。
+		require.Eventually(t, func() bool {
+			snapshot, err := clusterSnapshot(system, time.Second).Result()
+			if err != nil || snapshot.Len() != 2 {
+				return false
+			}
+			for _, member := range snapshot.Members() {
+				if member.Status != vivid.ClusterMemberStatusUp {
+					return false
+				}
+			}
+			return true
+		}, 5*time.Second, 20*time.Millisecond, "成员视图须在链路恢复后重新收敛")
 	}
 }

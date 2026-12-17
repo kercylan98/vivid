@@ -139,7 +139,9 @@ func TestActor_GossipDataCenterOrdinarySends(t *testing.T) {
 					round[address], seen[address] = true, true
 					groups[a.reachability.dataCenters.addresses[address]] = true
 					roundGroups[a.reachability.dataCenters.addresses[address]] = true
-					assert.Len(t, send.ping.MemberList.List(), 7)
+					assert.True(t, send.ping.Lightweight)
+					assert.Nil(t, send.ping.MemberList)
+					assert.Equal(t, a.currentOutboundView().digest, send.ping.Digest)
 					if send.ping.ProbeSequence != 0 {
 						assert.Equal(t, waiting[address].sequence, send.ping.ProbeSequence, "等待请求沿用原序号")
 					}

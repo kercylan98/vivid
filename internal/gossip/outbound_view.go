@@ -9,6 +9,7 @@ import (
 // outboundView 仅在 Actor 线程内构造，交给异步发送后不再修改或复用成员与版本存储。
 // 成员或版本变化时丢弃缓存引用，已投递消息仍持有各自的旧视图。
 type outboundView struct {
+	digest  [32]byte
 	info    *endpoint.Information
 	members *memberlist.MemberList
 	version *versionvector.VersionVector
@@ -44,7 +45,7 @@ func (v *outboundView) matches(members *memberlist.MemberList, version *versionv
 			return false
 		}
 		known := v.members.At(index)
-		if known.DataCenter != member.DataCenter || known.Status != member.Status || known.CreatedAt.UnixNano() != member.CreatedAt.UnixNano() ||
+		if known.DataCenter != member.DataCenter || known.UDPAddress != member.UDPAddress || known.UDPSession != member.UDPSession || known.Status != member.Status || known.CreatedAt.UnixNano() != member.CreatedAt.UnixNano() ||
 			known.ActorRef.GetAddress() != member.ActorRef.GetAddress() || known.ActorRef.GetPath() != member.ActorRef.GetPath() || known.ActorRef.IsVirtual() != member.ActorRef.IsVirtual() {
 			return false
 		}
@@ -60,6 +61,7 @@ func (a *Actor) currentOutboundView() *outboundView {
 			members: a.view.Members().Clone(),
 			version: a.view.Version().Clone(),
 		}
+		a.outboundView.digest = a.outboundView.computeDigest()
 	}
 	return a.outboundView
 }

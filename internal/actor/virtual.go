@@ -403,8 +403,9 @@ type virtualMailbox struct {
 	coordinator  *virtualCoordinator
 	entry        *virtualActivation
 	ctx          *Context
-	state        *virtualState // 仅由邮箱消费者切换；保存句柄绑定当前实例
-	generation   uint64        // 构造期固定，释放或复用激活登记不得改变已发布的代次
+	state        *virtualState               // 仅由邮箱消费者切换；保存句柄绑定当前实例
+	generation   uint64                      // 构造期固定，释放或复用激活登记不得改变已发布的代次
+	validation   *virtualExecutionValidation // 仅缓存固定条件的编码，不缓存多数派确认。
 	pending      int
 	lastActivity time.Time
 	closing      bool
@@ -449,7 +450,7 @@ func (m *virtualMailbox) enqueueLocked(envelope vivid.Envelop) error {
 	return nil
 }
 func (m *virtualMailbox) TryEnqueue(envelope vivid.Envelop) error {
-	if _, ok := envelope.(*mailbox.Envelop); !ok && !mailbox.IsContinuation(envelope) {
+	if _, ok := envelope.(*mailbox.Envelop); !ok && !mailbox.IsContinuation(envelope) && !mailbox.IsReceived(envelope) {
 		envelope = mailbox.NewEnvelop(envelope.System(), envelope.Sender(), envelope.Receiver(), envelope.Message())
 	}
 	v := m.coordinator
@@ -467,6 +468,9 @@ func (m *virtualMailbox) Enqueue(envelope vivid.Envelop) {
 }
 
 func (m *virtualMailbox) HandleEnvelop(envelope vivid.Envelop) {
+	if mailbox.IsReceived(envelope) {
+		defer mailbox.ReleaseReceived(envelope)
+	}
 	if check, ok := envelope.Message().(*virtualMove); ok {
 		m.prepareMove(check)
 		return

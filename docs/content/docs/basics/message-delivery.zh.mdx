@@ -89,3 +89,21 @@ Actor 收尾期间仍可发起 **Ask**，但不保证目标仍可处理；收尾
 ## 在 Actor 内等待业务结果
 
 使用 [`ctx.Async().Request`](/zh/docs/basics/async-business) 将结果送回邮箱续接，可取得请求关联 ID、取消句柄和明确的在途容量拒绝。续接保留原发送者；需要交给其他协程回复时使用 `DeferReply`。在 `OnReceive` 内调用 Future 的 `Result()` 或 `Wait()` 会阻塞当前 Actor。
+
+## 明确拒绝与结果未知
+
+`vivid.RequestOutcomeOf(err)` 区分 API 成功、业务投递前明确拒绝以及结果未知。`vivid.IsOverloaded(err)` 单独报告容量压力：出现过载原因的操作仍可能结果未知。
+
+```go
+result, err := system.Ask(target, command).Result()
+switch vivid.RequestOutcomeOf(err) {
+case vivid.RequestOutcomeSucceeded:
+    useResult(result)
+case vivid.RequestOutcomeRejected:
+    reportNotAccepted(err)
+case vivid.RequestOutcomeUnknown:
+    reconcileByOperationID()
+}
+```
+
+成功的完成边界以所调用 API 的说明为准，不一定表示业务已经持久化。取消、超时、断线以及无法识别的业务错误保守视为未知。此分类用于框架请求错误；业务自行返回同名错误，不能证明业务未执行。容量反馈不授权自动重放有副作用的请求；结果未知时保留操作编号，先核对再决定是否重试。

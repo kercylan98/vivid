@@ -452,6 +452,9 @@ func (c *Context) Available() bool {
 }
 
 func (c *Context) HandleEnvelop(envelop vivid.Envelop) {
+	if mailbox.IsReceived(envelop) {
+		defer mailbox.ReleaseReceived(envelop)
+	}
 	switch event := envelop.Message().(type) {
 	case *deliveryEvent:
 		if !event.valid() {

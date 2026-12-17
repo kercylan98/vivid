@@ -107,6 +107,11 @@ func (c *virtualOwnershipClient) validate(ctx context.Context, ownership cluster
 	if err != nil {
 		return err
 	}
+	return c.validateCommand(ctx, ownership, guard)
+}
+
+// validateCommand 的条件可复用，但每次调用仍独立经过多数派读取及会话复核。
+func (c *virtualOwnershipClient) validateCommand(ctx context.Context, ownership clusterstore.VirtualOwnership, guard clusterstore.Command) error {
 	result, err := c.control.call(ctx, clusterstore.RaftControlValidate, guard, "")
 	if err != nil {
 		return err

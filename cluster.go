@@ -41,6 +41,11 @@ func cloneClusterOptions(options *ActorSystemClusterOptions) *ActorSystemCluster
 	copy.Coordination = cloneCoordinationOptions(options.Coordination)
 	copy.Sharding = cloneShardingOptions(options.Sharding)
 	copy.VirtualActors = cloneVirtualRoutingOptions(options.VirtualActors)
+	if options.GossipUDP != nil {
+		udp := *options.GossipUDP
+		udp.Key = slices.Clone(udp.Key)
+		copy.GossipUDP = &udp
+	}
 	return &copy
 }
 
@@ -59,6 +64,7 @@ type ActorSystemClusterOptions struct {
 	ReachabilityTTL         time.Duration               // 可达性观察结果的有效期，默认 10 秒
 	MemberRetention         time.Duration               // 未得到新鲜直接应答的成员保留时间，默认 10 分钟；不代表故障判定
 	MemberLimit             int                         // 本地成员登记上限（含自身），默认 65536
+	GossipUDP               *ClusterGossipUDPOptions    // 可选的认证 UDP 探测；nil 使用可靠传输
 	CoordinationMembers     map[uint64]string           // 初始登记协调成员，编号跨重启稳定，不根据成员发现自动扩缩容
 	CoordinationLearners    []uint64                    // 初始不投票成员的编号，其余登记成员初始为 voter
 	Coordination            *ClusterCoordinationOptions // 本节点托管协调副本；nil 不托管
@@ -86,6 +92,9 @@ func (o *ActorSystemClusterOptions) Validate() error {
 	}
 	if o.MemberRetention <= o.ProbeTimeout || o.MemberLimit < 1 {
 		return ErrorIllegalArgument.WithMessage("cluster member retention must exceed probe timeout and member limit must be positive")
+	}
+	if err := o.GossipUDP.validate(); err != nil {
+		return err
 	}
 	for _, seed := range o.Seeds {
 		if _, ok := utils.NormalizeRemoteAddress(seed); !ok {

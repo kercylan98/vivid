@@ -9,6 +9,8 @@ Seed addresses must match the target node's advertised address: a non-wildcard h
 
 The framework registers codecs for cluster protocol messages. Business code needs no extra registration for them. Business messages sent across nodes still require message registration or an external Codec; see [Remoting](/docs/config/remoting).
 
+Membership exchanges send lightweight summaries and bounded changes; joining and full repair use Remoting. Optional [authenticated UDP](/docs/cluster/config/options#optional-udp-exchange) carries small membership exchanges while reliable checks continue. UDP success does not prove that TCP or a consensus majority is available.
+
 Gossip and Raft replication use Remoting's separate control connection and reserved send capacity. Business messages and shared-storage requests use the business connections. All communicating nodes must configure the same business connection count; the default is four. Connections, CPU, and network capacity remain bounded resources; separate transport does not establish cluster health or a quorum. See [Connections and ordering](/docs/config/remoting#connections-and-ordering).
 
 An established Remoting connection only means the transport session is available. `Start()` starts the runtime; business completion still requires an application reply protocol. See [Startup and join readiness](/docs/cluster/runtime/readiness) when deployment diagnostics need the initial join result.

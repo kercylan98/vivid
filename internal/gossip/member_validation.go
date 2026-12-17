@@ -18,9 +18,12 @@ func (a *Actor) validMember(info *endpoint.Information) bool {
 	// 已接收实例复核固定声明，地址格式无需在每次状态传播时重新解析。
 	if known != nil {
 		// 传播可能跳过中间阶段，但更高版本也不能恢复已退出的实例。
-		return info.Status >= known.Status && known.ActorRef.GetAddress() == address && known.DataCenter == info.DataCenter && known.CreatedAt.Equal(info.CreatedAt)
+		return info.Status >= known.Status && known.ActorRef.GetAddress() == address && known.DataCenter == info.DataCenter && known.UDPAddress == info.UDPAddress && known.UDPSession == info.UDPSession && known.CreatedAt.Equal(info.CreatedAt)
 	}
 	if info.DataCenter != "" && !utils.IsValidClusterLabel(info.DataCenter) {
+		return false
+	}
+	if !validUDPInformation(info) {
 		return false
 	}
 	normalized, ok := utils.NormalizeRemoteAddress(address)

@@ -22,6 +22,10 @@ func NewActorSystemRemotingOptions(opts ...ActorSystemRemotingOption) ActorSyste
 		MaxTotalPendingEnvelops: 16384,
 		MaxConcurrentDials:      64,
 		MaxPendingDials:         1024,
+		ReceiveCapacity:         8192,
+		ReceiveMaxBytes:         64 << 20,
+		ReceiveActorCapacity:    256,
+		ReceiveActorMaxBytes:    8 << 20,
 		ReadTimeout:             30 * time.Second,
 		HeartbeatInterval:       10 * time.Second, // 默认启用心跳，避免空闲连接读超时
 		StopTimeout:             10 * time.Minute,
@@ -39,6 +43,15 @@ type ActorSystemRemotingOptions struct {
 	// ConnectionsPerAddress 每个远程节点的业务物理通道数，默认 4，最多 16；双方配置须一致。
 	// 控制通信另有一条按需连接；启动后不可修改，同一发送方与目标路径对稳定分流。
 	ConnectionsPerAddress int
+
+	// ReceiveCapacity 与 ReceiveMaxBytes 限制本系统框架邮箱中尚未结束回调的远程业务信封。
+	// 字节按线上编码负载计量，不是解码对象或进程堆上限；非正值使用默认 8192 条、64 MiB。
+	ReceiveCapacity int
+	ReceiveMaxBytes int
+	// ReceiveActorCapacity 与 ReceiveActorMaxBytes 限制单个框架邮箱的远程业务积压。
+	// 非正值使用默认 256 条、8 MiB；本地消息、Stash、异步业务与自定义邮箱另行限制。
+	ReceiveActorCapacity int
+	ReceiveActorMaxBytes int
 
 	// ReconnectLimit 用于配置首次连接失败后的重试次数；0 表示不重试。
 	ReconnectLimit int

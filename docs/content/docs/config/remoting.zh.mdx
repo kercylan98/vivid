@@ -269,6 +269,10 @@ system := bootstrap.NewActorSystem(
 
 本地写入完成或消息失败后归还额度，等待重连仍占用额度。系统停止时处理剩余待发消息；停止不保证消息已交付，失败时也不能证明远端没有执行。限制按消息条数统计，不限制单条业务对象大小，也不限制本地邮箱、死信和事件订阅者的积压，不能视为进程内存上限。
 
+### 接收额度
+
+远程业务消息另受接收额度限制：默认每系统 8192 条 / 64 MiB，每框架邮箱 256 条 / 8 MiB。额度覆盖排队到首次回调返回，满额立即拒绝新请求，不阻塞网络读取。配置方式及自定义邮箱、Stash、异步任务的边界见[背压](/zh/docs/basics/backpressure#远程接收额度)。
+
 ### 连接失败重试
 
 向远程节点发送消息时，连接失败后按 **ActorSystemRemotingOptions** 中的策略有限重试。**NewActorSystemRemotingOptions()** 默认提供：额外重试 10 次、初始延迟 500ms、最大延迟 10s、退避因子 2.5，启用随机抖动。可通过 **WithActorSystemRemotingOption** 配置单项或使用 **WithActorSystemRemotingReconnect** 批量配置：

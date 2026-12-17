@@ -4,6 +4,7 @@
     "../testing",
     "../config/metrics",
     "../benchmarks",
-    "../remoting-transport"
+    "../remoting-transport",
+    "../cluster-runtime"
   ]
 }

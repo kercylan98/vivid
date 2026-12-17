@@ -193,3 +193,26 @@ Use system.Stop for normal application shutdown. To stop virtual hosting while k
 ## Explicit recovery after abnormal exit
 
 Session takeover drives normal automatic recovery. Manually revoking ownership is an operational recovery action. First stop or reliably fence the old owner and its external writes, then inspect ownership with the separate tool; see [Coordination nodes and operations](/docs/cluster/coordination). Network timeout, Gossip unreachability, or a new process at the same address cannot substitute for this fencing.
+
+## Ordered calls
+
+Use `VirtualCalls` when requests to one logical identity must follow the previous business reply. Reuse the handle; each call returns a Future and the next request is sent only after the previous request completes.
+
+```go
+calls, err := system.Cluster().VirtualCalls("counter", "one",
+    vivid.VirtualCallOptions{Capacity: 32})
+if err != nil {
+    return err
+}
+defer calls.Close()
+
+ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+defer cancel()
+result, err := calls.Call(ctx, increment).Result()
+```
+
+Concurrent calls are ordered by admission to this handle. Separate handles and ordinary Tell/Ask have no shared order. A reply must mean the preceding work has reached the business boundary required by the next request; an early reply followed by background work does not serialize that work.
+
+Capacity includes the active request and queued requests. Zero uses 32; the range is 1–1024. All handles in one system share a limit of 1024 pending requests and 1024 active streams. Queue exhaustion rejects immediately. A context deadline covers queueing, routing, and the reply; without one, the system's positive default Ask timeout is used, falling back to `DefaultAskTimeout`. Keep the message immutable until its Future finishes.
+
+Canceling a queued request rejects only that request. Canceling an active request or receiving an unknown result permanently closes the handle and rejects its unsent queue. Already sent work cannot be recalled; reconcile its outcome before creating another handle. System shutdown also closes active streams. Migration continues through the logical identity without resending a request whose outcome is unknown. This is reply-based sequencing, not a durable message log or an exactly-once guarantee.

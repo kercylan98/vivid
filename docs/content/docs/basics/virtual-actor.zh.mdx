@@ -193,3 +193,26 @@ vivid.VirtualActorRoutingOptions{
 ## 异常退出后的显式恢复
 
 正常故障恢复由会话接管自动推进。人工撤销归属属于运维恢复操作，必须先停止或可靠隔离旧所有者及外部写入，再通过独立工具核对归属；见[协调节点与运维工具](/zh/docs/cluster/coordination)。网络超时、Gossip 不可达或同地址新进程不能代替这一隔离条件。
+
+## 顺序调用
+
+同一逻辑身份的请求需要等待上一条业务应答后再发送时，使用并复用 `VirtualCalls` 句柄。每次调用返回 Future；上一条请求结束后才会发送下一条。
+
+```go
+calls, err := system.Cluster().VirtualCalls("counter", "one",
+    vivid.VirtualCallOptions{Capacity: 32})
+if err != nil {
+    return err
+}
+defer calls.Close()
+
+ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+defer cancel()
+result, err := calls.Call(ctx, increment).Result()
+```
+
+并发调用按同一句柄内的实际接纳顺序处理。不同句柄、普通 Tell/Ask 之间没有共同顺序。业务应答必须表示上一条操作已到达后续请求所需的完成边界；提前应答后继续后台工作，不会让这些后台工作串行执行。
+
+容量包含在途及排队请求，零使用 32，范围为 1–1024。同一系统的所有句柄共享 1024 条待处理请求、1024 个活动调用流的上限。满额立即拒绝。Context 期限覆盖排队、路由及业务应答；未设置期限时使用系统的正数默认 Ask 超时，否则回退到 `DefaultAskTimeout`。Future 结束前保持消息不变。
+
+取消排队请求只拒绝该条请求。取消在途请求或得到未知结果，会永久关闭句柄并拒绝尚未发送的队列。已经发送的操作不能撤回；重新创建句柄前须核对业务结果。系统关闭也会关闭活动调用流。迁移时沿逻辑身份继续调用，不重发结果未知的操作。此能力按业务应答串联请求，不提供持久消息日志或恰好一次执行保证。

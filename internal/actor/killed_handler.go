@@ -117,6 +117,9 @@ func (h *killedHandler) cleanupIfNotRestarting() {
 	}
 
 	h.ctx.closeEventStream()
+	if receiving, ok := h.ctx.mailbox.(interface{ CloseReceive() }); ok {
+		receiving.CloseReceive()
+	}
 	h.ctx.system.removeActorContext(h.ctx)
 
 	// 通知所有监听者

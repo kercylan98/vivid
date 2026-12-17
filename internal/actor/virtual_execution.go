@@ -15,6 +15,28 @@ import (
 	"github.com/kercylan98/vivid/pkg/ves"
 )
 
+type virtualExecutionValidation struct {
+	ownership clusterstore.VirtualOwnership
+	command   clusterstore.Command
+}
+
+// validateExecution 只在邮箱消费者中更新不可变条件，归属或会话结论绝不跨消息复用。
+func (m *virtualMailbox) validateExecution(ctx context.Context, state *virtualOwnershipState) error {
+	backend := m.coordinator.gate.backend
+	client, ok := backend.(*virtualOwnershipClient)
+	if !ok {
+		return backend.validate(ctx, state.value)
+	}
+	if m.validation == nil || m.validation.ownership != state.value {
+		command, err := clusterstore.VirtualOwnershipValidation(state.value)
+		if err != nil {
+			return err
+		}
+		m.validation = &virtualExecutionValidation{ownership: state.value, command: command}
+	}
+	return client.validateCommand(ctx, state.value, m.validation.command)
+}
+
 // allowExecution 在邮箱消费时复核固定代次，物理引用、自投递和旧队列不能复用入队授权。
 // 查询与业务回调并非原子操作；收尾和已运行回调的外部写入仍须由业务存储校验代次。
 func (m *virtualMailbox) allowExecution(envelope vivid.Envelop) bool {
@@ -46,7 +68,7 @@ func (m *virtualMailbox) allowExecution(envelope vivid.Envelop) bool {
 		select {
 		case gate.executing <- struct{}{}:
 			if err = ctx.Err(); err == nil {
-				err = gate.backend.validate(ctx, state.value)
+				err = m.validateExecution(ctx, state)
 				if err == nil {
 					err = ctx.Err()
 				}

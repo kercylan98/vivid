@@ -64,7 +64,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 	system.options.Context, system.cancel = context.WithCancel(system.options.Context)
 
 	system.eventStream = newEventStream(system)
-	system.remotingEnvelopHandler = remoting.NewActorSystemEnvelopHandler(system, system)
+	system.remotingEnvelopHandler = remoting.NewActorSystemEnvelopHandler(system, system, *opts.RemotingOptions)
 	// 在任何 Actor 回调启动前固定协调器引用，启动期间不再并发替换路由入口。
 	system.virtualCoordinator = newVirtualCoordinator(system)
 	system.virtualCoordinator.clusterError = system.initializeVirtualCluster()
@@ -422,6 +422,7 @@ func (s *System) stop(checkLog bool, timeout ...time.Duration) error {
 }
 
 func (s *System) finishStop() {
+	s.cluster.closeVirtualCalls()
 	s.topics.close()
 	s.deliveries.close()
 	<-s.startCompleted
@@ -460,6 +461,7 @@ func (s *System) finishStop() {
 	s.topics.workers.Wait()
 	s.deliveries.workers.Wait()
 	s.closeFutureRequests()
+	s.cluster.callsWorkers.Wait()
 	if s.remotingAdmission != nil {
 		s.remotingAdmission.Stop()
 	}

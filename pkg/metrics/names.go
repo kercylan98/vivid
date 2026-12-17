@@ -1,5 +1,19 @@
 package metrics
 
+// Gossip 数据报指标独立于 Remoting，避免切换传输后隐藏流量。Bytes 包含 UDP 负载，不含 IP/UDP 头。
+const (
+	GossipUDPSentTotalCounter           = "gossip_udp_sent_total"     // 成功交给本地 UDP socket 的报文数
+	GossipUDPReceivedTotalCounter       = "gossip_udp_received_total" // socket 收到的所有报文，包含无效报文
+	GossipUDPSentBytesTotalCounter      = "gossip_udp_bytes_sent_total"
+	GossipUDPReceivedBytesTotalCounter  = "gossip_udp_bytes_received_total"
+	GossipUDPAcceptedTotalCounter       = "gossip_udp_accepted_total"  // 接纳到本地有界发送队列
+	GossipUDPValidatedTotalCounter      = "gossip_udp_validated_total" // 通过身份与重放检查
+	GossipUDPDroppedTotalCounter        = "gossip_udp_dropped_total"
+	GossipUDPReplayedTotalCounter       = "gossip_udp_replayed_total"
+	GossipUDPReliableChecksTotalCounter = "gossip_udp_reliable_checks_total"
+	GossipFullRepairsTotalCounter       = "gossip_full_repairs_total"
+)
+
 // 系统
 const (
 	// MessagesProcessedTotalCounter 已投递并进入 Actor OnReceive 的消息总数（不含系统消息如 OnLaunch/OnKill）。

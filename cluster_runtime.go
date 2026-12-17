@@ -14,4 +14,8 @@ type Cluster interface {
 	// 未配置集群虚拟路由时仅在发送系统本地激活，启用后按集群归属路由。
 	// 业务状态恢复与外部写入隔离由业务实现。
 	VirtualRef(kind, name string) ActorRef
+
+	// VirtualCalls 为一个虚拟身份创建独立的有界调用流；调用方应复用该句柄。
+	// 并发 Call 按实际接纳顺序处理，未知结果或显式 Close 后不可重新打开。
+	VirtualCalls(kind, name string, options ...VirtualCallOptions) (VirtualCallStream, error)
 }

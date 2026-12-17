@@ -205,8 +205,14 @@ func (c *systemChains) initializeCluster(system *System) chain.Chain {
 			return vivid.ErrorGossipRequires.WithMessage("remoting is not initialized")
 		}
 
-		// 创建 gossip actor
-		gossip := gossip.New(system.options.ClusterOptions, func(instance string) {
+		// UDP 监听沿用本地绑定地址，广告地址仅用于其他节点访问。
+		clusterOptions := vivid.NewActorSystemClusterOptions(func(options *vivid.ActorSystemClusterOptions) {
+			*options = *system.options.ClusterOptions
+		})
+		if clusterOptions.GossipUDP != nil && clusterOptions.GossipUDP.BindAddress == "" {
+			clusterOptions.GossipUDP.BindAddress = system.options.RemotingBindAddress
+		}
+		gossip := gossip.New(clusterOptions, func(instance string) {
 			system.topics.mu.Lock()
 			system.topics.instance = instance
 			system.topics.mu.Unlock()

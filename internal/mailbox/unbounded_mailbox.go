@@ -20,6 +20,7 @@ func NewUnboundedMailbox(initialSize int64, handler vivid.EnvelopHandler) *Unbou
 }
 
 type UnboundedMailbox struct {
+	ReceiveState
 	buffer          []vivid.Envelop // 普通消息队列
 	continuationNum atomic.Int32
 	continuations   []vivid.Envelop      // 已在 Actor 异步入口预留额度

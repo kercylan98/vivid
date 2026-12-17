@@ -5,6 +5,8 @@ description: 查询成员实例的直接往返观察，区分超时、过期与�
 
 诊断工具通过 `clusteradmin.Client.Snapshot()` 返回成员的 `Reachability`，无需单独启动探测。观察复用已有 Gossip 往返，不增加独立探测消息；查询只读取本地结果。视图一致时的轻量应答沿用相同的直接观察校验，不会更新成员或状态版本。
 
+启用可选 UDP 后，公开观察仍来自可靠 Remoting 往返，UDP 应答不刷新它；UDP 交换正常时，TCP 仍可能显示 Unreachable，见 [UDP 配置](/zh/docs/cluster/config/options#可选-udp-交换)。
+
 示例需引入 `github.com/kercylan98/vivid/pkg/clusteradmin`：
 
 ```go

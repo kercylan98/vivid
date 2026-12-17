@@ -25,19 +25,42 @@ type ActorSystemEnvelopTarget interface {
 	Logger() log.Logger
 }
 
-func NewActorSystemEnvelopHandler(target ActorSystemEnvelopTarget, failedHandler FailedEnvelopHandler) NetworkEnvelopHandler {
+func NewActorSystemEnvelopHandler(target ActorSystemEnvelopTarget, failedHandler FailedEnvelopHandler, options ...vivid.ActorSystemRemotingOptions) NetworkEnvelopHandler {
+	opts := vivid.NewActorSystemRemotingOptions()
+	if len(options) > 0 {
+		provided := options[0]
+		if provided.ReceiveCapacity > 0 {
+			opts.ReceiveCapacity = provided.ReceiveCapacity
+		}
+		if provided.ReceiveMaxBytes > 0 {
+			opts.ReceiveMaxBytes = provided.ReceiveMaxBytes
+		}
+		if provided.ReceiveActorCapacity > 0 {
+			opts.ReceiveActorCapacity = provided.ReceiveActorCapacity
+		}
+		if provided.ReceiveActorMaxBytes > 0 {
+			opts.ReceiveActorMaxBytes = provided.ReceiveActorMaxBytes
+		}
+	}
 	return &actorSystemEnvelopHandler{
 		target:        target,
 		failedHandler: failedHandler,
+		receiving:     mailbox.NewReceiveBudget(opts.ReceiveCapacity, opts.ReceiveMaxBytes, opts.ReceiveActorCapacity, opts.ReceiveActorMaxBytes),
 	}
 }
 
 type actorSystemEnvelopHandler struct {
 	target        ActorSystemEnvelopTarget
 	failedHandler FailedEnvelopHandler
+	receiving     *mailbox.ReceiveBudget
 }
 
 func (h *actorSystemEnvelopHandler) HandleRemotingEnvelop(system bool, sender, receiver string, messageInstance any) error {
+	return h.HandleSizedRemotingEnvelop(system, sender, receiver, messageInstance, 0)
+}
+
+// HandleSizedRemotingEnvelop 的字节数来自已校验的线上信封，解码预算仍独立执行。
+func (h *actorSystemEnvelopHandler) HandleSizedRemotingEnvelop(system bool, sender, receiver string, messageInstance any, size int) error {
 	if h.target == nil {
 		return vivid.ErrorIllegalArgument.WithMessage("actor system envelop target is nil")
 	}
@@ -66,7 +89,24 @@ func (h *actorSystemEnvelopHandler) HandleRemotingEnvelop(system bool, sender, r
 	}
 
 	receiverMailbox := h.target.ResolveMailbox(receiverRef)
-	receiverMailbox.Enqueue(mailbox.NewEnvelop(system, senderRef, receiverRef, messageInstance))
+	var envelope vivid.Envelop = mailbox.NewEnvelop(system, senderRef, receiverRef, messageInstance)
+	if !controlEnvelop(envelope) {
+		if receiving, ok := receiverMailbox.(interface {
+			ReserveReceive(vivid.Envelop, int, *mailbox.ReceiveBudget) (vivid.Envelop, error)
+		}); ok {
+			envelope, err = receiving.ReserveReceive(envelope, size, h.receiving)
+			if err != nil {
+				original := mailbox.NewEnvelop(system, senderRef, receiverRef, messageInstance)
+				if rejected, ok := h.target.(interface{ RejectRemoteEnvelop(vivid.Envelop, error) }); ok {
+					rejected.RejectRemoteEnvelop(original, err)
+				} else if h.failedHandler != nil {
+					h.failedHandler.HandleFailedRemotingEnvelop(original)
+				}
+				return nil
+			}
+		}
+	}
+	receiverMailbox.Enqueue(envelope)
 	return nil
 }
 

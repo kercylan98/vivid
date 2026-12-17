@@ -24,6 +24,8 @@ type Information struct {
 	ActorRef   vivid.ActorRef // 节点对应的 Actor 引用，仅用于通信
 	Status     Status         // 当前生命周期状态
 	CreatedAt  time.Time      // 节点创建时间，用于计算协调者节点 ID
+	UDPAddress string         // 可选的认证 UDP 探测地址，仅经可靠实例核实接纳
+	UDPSession string         // 本次 UDP 启动的随机会话，隔离重启前的数据报
 }
 
 // Clone 深拷贝当前端点信息，保留实例身份。
@@ -34,6 +36,8 @@ func (i *Information) Clone() *Information {
 		ActorRef:   i.ActorRef.Clone(),
 		Status:     i.Status,
 		CreatedAt:  i.CreatedAt,
+		UDPAddress: i.UDPAddress,
+		UDPSession: i.UDPSession,
 	}
 }
 

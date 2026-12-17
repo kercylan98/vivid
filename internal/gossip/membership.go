@@ -1,6 +1,7 @@
 package gossip
 
 import (
+	"slices"
 	"time"
 
 	"github.com/kercylan98/vivid"
@@ -134,6 +135,13 @@ func (a *Actor) considerMembers(ctx vivid.ActorContext, members *memberlist.Memb
 
 func (a *Actor) removeMembers(ids map[string]bool) {
 	for id := range ids {
+		if a.exchange != nil {
+			delete(a.exchange.peers, id)
+			a.exchange.changes = slices.DeleteFunc(a.exchange.changes, func(change gossipmessages.Change) bool { return change.Info.ID() == id })
+		}
+		if a.udp != nil {
+			a.udp.forget(id)
+		}
 		if member := a.view.Members().Get(id); member != nil {
 			address := member.ActorRef.GetAddress()
 			delete(a.history.addresses, address)

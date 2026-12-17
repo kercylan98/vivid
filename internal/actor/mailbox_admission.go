@@ -23,6 +23,7 @@ func (c *Context) rejectMailbox(e vivid.Envelop) {
 	c.rejectMailboxWith(e, vivid.ErrorMailboxOverloaded)
 }
 func (c *Context) rejectMailboxWith(e vivid.Envelop, err error) {
+	defer mailbox.ReleaseReceived(e)
 	if sender := e.Sender(); sender != nil {
 		name := path.Base(sender.GetPath())
 		if strings.HasPrefix(name, agentFutureMarker) {
@@ -33,6 +34,9 @@ func (c *Context) rejectMailboxWith(e vivid.Envelop, err error) {
 	}
 	c.system.HandleFailedRemotingEnvelop(e)
 }
+
+// RejectRemoteEnvelop 将接收端明确拒绝反馈给框架请求；普通 Tell 保留死信语义。
+func (s *System) RejectRemoteEnvelop(e vivid.Envelop, err error) { s.Context.rejectMailboxWith(e, err) }
 func (c *Context) TryTell(recipient vivid.ActorRef, message vivid.Message) error {
 	if c.system.requestsStopped() {
 		return vivid.ErrorActorSystemStopped

@@ -9,6 +9,8 @@ description: 集群通信依赖、地址与就绪边界
 
 集群协议消息由框架注册编解码，业务无需额外注册。跨节点业务消息仍需配置消息注册或外部 Codec，详见[远程通讯](/zh/docs/config/remoting)。
 
+成员交换使用轻量摘要和有界增量，加入及完整修复仍走 Remoting。可选的[认证 UDP](/zh/docs/cluster/config/options#可选-udp-交换)用于小报文交换，同时保留可靠探测；UDP 成功不能证明 TCP 或共识多数派可用。
+
 Gossip 与 Raft 复制使用 Remoting 的独立控制连接及保留发送额度，业务消息和共享存储请求使用业务连接。通信节点的业务连接数必须一致，默认为 4。连接、CPU 和网络容量仍有限，独立传输不能证明集群健康或多数派可用，见[连接与消息顺序](/zh/docs/config/remoting#连接与消息顺序)。
 
 Remoting 连接建立只表示传输会话可用。`Start()` 启动运行时，业务处理完成仍需自己的应答协议。部署诊断需要检查初始加入结果时，见[启动与加入就绪](/zh/docs/cluster/runtime/readiness)。

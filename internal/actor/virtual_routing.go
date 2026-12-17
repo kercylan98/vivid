@@ -64,6 +64,9 @@ func (c *virtualOwnershipClient) deliver(ctx context.Context, ownership clusters
 	defer stop()
 	result, err := future.Result()
 	if err != nil {
+		if errors.Is(err, vivid.ErrorRemotingReceiveOverloaded) {
+			return virtual.DeliveryOverloaded, nil
+		}
 		return 0, errors.Join(errVirtualDeliveryUnknown, err)
 	}
 	response, ok := result.(*virtual.DeliveryResult)
@@ -96,10 +99,12 @@ func (m *virtualIngressMailbox) Enqueue(envelope vivid.Envelop) {
 	v := m.coordinator
 	request, ok := envelope.Message().(*virtual.RoutedDelivery)
 	if !ok || !request.Valid() || envelope.Sender() == nil {
+		mailbox.ReleaseReceived(envelope)
 		v.system.TellSelf(ves.DeathLetterEvent{Envelope: envelope, Time: time.Now()})
 		return
 	}
 	delivery := virtualRouteDelivery{request: *request, reply: envelope.Sender()}
+	delivery.received = envelope
 	sender, err := ParseRef(request.Sender)
 	if err != nil || envelope.System() || envelope.Receiver() == nil || envelope.Receiver().GetAddress() != v.system.Ref().GetAddress() || envelope.Receiver().GetPath() != virtualDeliveryPath {
 		v.replyRoute(delivery, virtual.DeliveryInvalid)
@@ -133,6 +138,7 @@ func (m *virtualIngressMailbox) Enqueue(envelope vivid.Envelop) {
 }
 
 type virtualRouteDelivery struct {
+	received   vivid.Envelop // 网络接收额度随归属复核转入业务邮箱，拒绝时归还
 	status     virtual.DeliveryStatus
 	request    virtual.RoutedDelivery
 	sender     vivid.ActorRef
@@ -191,7 +197,8 @@ func (v *virtualCoordinator) checkRoute(batch *virtualRouteBatch) {
 			if delivery.activation != nil {
 				batch.deliveries[index].generation = batch.state.value.Generation
 			} else {
-				if err := batch.entry.mailbox.deliverLocked(virtualDelivery{sender: delivery.sender, message: delivery.request.Message}); err != nil {
+				envelope := mailbox.NewEnvelop(false, delivery.sender, batch.entry.mailbox.ctx.ref, delivery.request.Message)
+				if err := batch.entry.mailbox.enqueueLocked(mailbox.TransferReceived(delivery.received, envelope)); err != nil {
 					batch.deliveries[index].status = virtual.DeliveryOverloaded
 				}
 			}
@@ -230,6 +237,9 @@ func (v *virtualCoordinator) checkRoute(batch *virtualRouteBatch) {
 }
 
 func (v *virtualCoordinator) replyRoute(delivery virtualRouteDelivery, status virtual.DeliveryStatus) {
+	if status != virtual.DeliveryAccepted {
+		mailbox.ReleaseReceived(delivery.received)
+	}
 	if delivery.activation != nil {
 		activation := virtual.ActivationUnavailable
 		switch status {

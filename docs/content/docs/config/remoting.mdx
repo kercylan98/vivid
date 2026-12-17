@@ -269,6 +269,10 @@ One sixteenth of each limit is reserved for control traffic: **64 per address an
 
 Capacity is released after a local write completes or the message fails. Messages awaiting reconnection keep their slots. Shutdown handles remaining messages but does not guarantee delivery; a failure does not prove the remote side did not execute. Limits count messages, not individual object sizes, and do not bound local mailboxes, dead letters, or event subscriber queues. They are not a process memory limit.
 
+### Receive limits
+
+Remote business messages also share receive budgets: 8192 messages / 64 MiB per system and 256 messages / 8 MiB per framework mailbox by default. Capacity stays occupied through queueing and the first callback; full budgets reject new work without blocking the reader. Configuration and the boundaries for custom mailboxes, Stash, and asynchronous work are described in [Backpressure](/docs/basics/backpressure#remote-receive-limits).
+
 ### Retrying connection failures
 
 Connection failures use bounded retries from **ActorSystemRemotingOptions**. **NewActorSystemRemotingOptions()** defaults to 10 additional attempts, 500ms initial delay, 10s maximum delay, factor 2.5, and random jitter. Set individual values with **WithActorSystemRemotingOption**, or use **WithActorSystemRemotingReconnect** together:
