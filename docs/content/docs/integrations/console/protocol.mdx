@@ -1,65 +1,28 @@
 ---
-title: 开放网关协议 (v1)
-description: Vivid Admin Gateway Protocol v1 的 HTTP REST、WebSocket 实时流与跨节点聚合契约
+title: Console gateway protocol
+description: REST operations, complete shared-storage revisions, and optional observation frames
 ---
 
-Vivid Console 与后端之间完全通过标准的 **HTTP + WebSocket JSON 协议 (`v1`)** 通信。任何开发者均可直接基于 `pkg/clusteradmin`、`pkg/metrics`、`pkg/ves` 与 `system.Cluster().Store` 实现自己的网关适配器，自由集成至现有框架或企业网关。
+Console uses the separate gateway's HTTP and WebSocket JSON protocol `v1`. See `PROTOCOL.md` in [vivid-console](https://github.com/kercylan98/vivid-console) for the full schema. HTTP requests use a Bearer token; browser WebSocket access can supply `?token=...`.
 
-## 认证与权限头
+Paths below follow `/api/v1`:
 
-- **HTTP 请求**：通过 `Authorization: Bearer <token>` 传递令牌。
-- **WebSocket 连接**：通过查询参数 `?token=<token>` 传递令牌（或由前置代理如 Cloudflare Access / mTLS 网关完成鉴权）。
-- **只读保护**：当网关配置为只读模式（`accessMode: "readonly"`）或令牌角色为 `viewer` 时，所有写接口必须返回 `403 Forbidden`。
+| Method and path | Purpose |
+| --- | --- |
+| `GET /health` | Protocol, cluster name and gateway access mode |
+| `GET /auth/me` | Verify the supplied gateway identity |
+| `GET /snapshot` | Membership and available observation baseline |
+| `GET /store/{namespace}/{key}` | Majority-consistent read of one shared record |
+| `PUT /store/{namespace}/{key}` | Create or compare-and-swap a text value |
+| `DELETE /store/{namespace}/{key}?revision=TOKEN` | Conditional deletion using a URL-encoded complete revision |
+| `POST /nodes/{id}/drain` | Local drain, or forwarding through configured `RemoteDrain` |
+| `POST /virtual-actors/{kind}/{name}/revoke` | Conditional administrative ownership revocation |
+| `POST /coordination/promote` | Promote a Learner in the selected control group |
 
-## HTTP REST 端点
+PUT accepts `{"value":"text","expectedRevision":""}`. An omitted or empty expected revision creates a missing key; an existing record requires the complete string returned by GET or the previous mutation. Store revision strings retain consensus-group identity and index. Do not convert them to numbers or reuse them across keys, shards, or disaster-recovery histories. Observation revisions remain numeric.
 
-基础路径默认为 `/api/v1`：
+Store errors distinguish conflicts (409), capacity (507), admission limits (429), and unavailability (503). An unknown write returns 503 with `outcome:"unknown"`; read to reconcile before deciding its result. Do not resend automatically. This text editor does not represent arbitrary binary values losslessly.
 
-| 方法与路径 | 所需权限 | 对应 Vivid 能力 |
-| --- | --- | --- |
-| `GET /health` | 公开 / 任意有效令牌 | 返回协议版本、`clusterName`、`accessMode`、`localNodeId` 与当前 `revision` |
-| `GET /snapshot` | `cluster:read` | 返回完整集群快照（成员列表、虚拟 Actor、协调组状态、KV 列表、近期事件与指标） |
-| `POST /nodes/{id}/drain` | `node:drain` | 对本机或经 Remoting 转发至目标节点执行 `admin.DrainVirtualActors()` |
-| `POST /virtual-actors/{kind}/{name}/revoke` | `actor:revoke` | `admin.LookupOwnership` 核对后调用 `admin.RevokeOwnership` 人工恢复 |
-| `POST /coordination/promote` | `coord:promote` | 读取 `admin.Configuration()` 并调用 `admin.ChangeMembers` 将指定 Learner 晋升为 Voter |
-| `PUT /store/{namespace}/{key}` | `store:write` | `expectedRevision == 0` 调用 `Store.Create`，否则调用 `Store.CompareAndSwap` |
-| `DELETE /store/{namespace}/{key}?revision=N` | `store:write` | 按预期版本执行 `Store.Delete(ctx, key, revision)` |
+When `StreamUpgrade` is configured, `/stream` provides membership patches and events. The protocol also defines `edge_flow`, `va_flight`, and `metrics` frames; an adapter must provide corresponding real measurements. These frame types do not imply that Vivid automatically traces every business message.
 
-<Callout type="info" title="当前 API 能力边界说明">
-`pkg/clusteradmin` 与 `ClusterStore` 保持极简边界：目前提供单条 `LookupOwnership` 与单键 KV 读写，不内置全量扫描。若需在控制台展示全量活跃虚拟 Actor 清单或常用 KV 列表，建议在业务侧 `VirtualActorProvider` 的生命周期钩子或网关层维护轻量只读索引。
-</Callout>
-
-## WebSocket 实时流 (`WS /api/v1/stream`)
-
-为避免高频 Actor 业务消息打爆浏览器连接，实时流采用 **“控制面精确事件 + 数据面窗口聚合”** 分级推送模型：
-
-| 帧类型 (`type`) | 触发方式 | 用途 |
-| --- | --- | --- |
-| `snapshot_patch` | 成员/协调状态变更时精确推送 | 增量同步 `nodes`、`virtualActors`、`coordination` 与最新 `revision` |
-| `event` | `EventStream` 事件触发时精确推送 | 写入底部 `EventStream` 实时事件流与完整观测日志 |
-| `va_flight` | 虚拟 Actor 排空/再平衡/故障接管时推送 | 在拓扑画布上精确演绎迁徙弧线与 `Gen old → new` 浮标 |
-| `edge_flow` | 每 `250ms–500ms` 窗口聚合推送 | 携带 `(fromNodeId, toNodeId, kind, rate)`，前端按对数速率映射为 60fps 弧形流光光带 |
-| `metrics` | 每 `1s–2s` 推送 | 更新 `pkg/metrics` 吞吐与延迟曲线 |
-| `ping` | 服务端每 `30s` 心跳 | 客户端自动回复 `{"type":"pong","ts":...}`，断线时指数退避重连（`1s → 15s`） |
-
-### `edge_flow` 聚合帧示例
-
-```json
-{
-  "type": "edge_flow",
-  "windowMs": 400,
-  "flows": [
-    { "fromNodeId": "node-east-01", "toNodeId": "node-west-02", "kind": "raft", "rate": 20 },
-    { "fromNodeId": "node-west-w1", "toNodeId": "node-east-w1", "kind": "business", "rate": 840 },
-    { "fromNodeId": "node-east-01", "toNodeId": "node-south-w1", "kind": "gossip", "rate": 5 }
-  ]
-}
-```
-
-## 跨节点聚合模式 (`@console-agent`)
-
-由于 `ClusterReachability`、`pkg/metrics` 与 `DrainVirtualActors` 均为节点本地视角，多节点集群推荐采用 Vivid 原生位置透明能力聚合数据，无需额外部署 Prometheus 或 Sidecar：
-
-1. 每个节点注册一个轻量的内部运维 Actor（例如 `@console-agent`），负责读取本机的 `pkg/metrics` 快照、本地可达性及接收本机 `DrainVirtualActors` 指令。
-2. 挂载 HTTP Gateway 的节点通过 `admin.Snapshot()` 取得当前所有 `UP` 成员广告地址，定时通过 Vivid 原生 mTLS Remoting `Ask` 向各节点 `@console-agent` 汇总状态。
-3. 当运维通过控制台下发 `POST /api/v1/nodes/{id}/drain` 且目标非本机时，Gateway 通过 `Config.RemoteDrain` 回调将排空指令 `Ask` 路由至目标节点执行。
+Snapshots are local observations. A known Leader is not proof of an available majority. Lists contain tracked identities and keys, not global scans. Ownership revocation requires stopping or reliably isolating the old owner first; see [administration](/docs/cluster/coordination).

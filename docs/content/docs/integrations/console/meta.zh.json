@@ -1,0 +1,9 @@
+{
+  "title": "控制台",
+  "pages": [
+    "index",
+    "quick-start",
+    "protocol",
+    "rbac-and-deploy"
+  ]
+}
