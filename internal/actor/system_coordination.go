@@ -27,6 +27,9 @@ func (s *System) validateCoordination() error {
 	localAddress := s.options.ClusterOptions.CoordinationMembers[o.NodeID]
 	if o.Bootstrap != nil {
 		localAddress = o.Bootstrap.Address
+		if o.Bootstrap.DataCenter != "" && o.Bootstrap.DataCenter != s.options.ClusterOptions.DataCenter {
+			return vivid.ErrorIllegalArgument.WithMessage("coordination local data center differs from bootstrap identity")
+		}
 	}
 	local, _ := utils.NormalizeRemoteAddress(localAddress)
 	if local != s.options.RemotingAdvertiseAddress {
@@ -57,7 +60,7 @@ func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 		}
 		config := coordinationInitialConfig(s.options.ClusterOptions, o.NodeID)
 		if bootstrap := o.Bootstrap; bootstrap != nil {
-			config.Bootstrap = &clusterstore.RaftBootstrap{Address: bootstrap.Address, Revision: bootstrap.Revision, Digest: bootstrap.Digest}
+			config.Bootstrap = &clusterstore.RaftBootstrap{Address: bootstrap.Address, DataCenter: bootstrap.DataCenter, Revision: bootstrap.Revision, Digest: bootstrap.Digest}
 			ref, err := NewRef(bootstrap.Address, "/"+coordinationActorName)
 			if err != nil {
 				return vivid.ErrorIllegalArgument.With(err)

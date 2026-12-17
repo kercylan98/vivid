@@ -102,6 +102,18 @@ func (c *ClusterManagement) Node(id uint64, timeout ...time.Duration) vivid.Futu
 	return vivid.NewTypedFuture[vivid.Message, clusterstore.CoordinationLearnerPreparation](c.system.Ask(ref, clusterstore.NewCoordinationLearnerQuery(id), timeout...))
 }
 
+// ObserveNode 在同一安全完成点取得分片与目标准备状态，避免业务写入使两次观察错位。
+func (c *ClusterManagement) ObserveNode(id uint64, timeout ...time.Duration) vivid.Future[clusterstore.ShardObservation] {
+	ref, err := c.target()
+	if err == nil && id == 0 {
+		err = vivid.ErrorIllegalArgument
+	}
+	if err != nil {
+		return future.NewFutureFail[clusterstore.ShardObservation](err)
+	}
+	return vivid.NewTypedFuture[vivid.Message, clusterstore.ShardObservation](c.system.Ask(ref, clusterstore.RaftObservationRequest{NodeID: id}, timeout...))
+}
+
 func (c *ClusterManagement) AddNode(id uint64, timeout time.Duration) vivid.Future[vivid.CoordinationConfigurationResult] {
 	ref, err := c.target()
 	if err == nil && (id == 0 || timeout < 0) {

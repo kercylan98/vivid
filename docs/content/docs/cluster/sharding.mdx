@@ -27,7 +27,7 @@ vivid.WithActorSystemClusterOptions(
 )
 ```
 
-Use the same cluster name, original member table, shard declaration, data-center map, and [storage policy](/docs/cluster/store#capacity-and-persistence) on replicas and callers. Only local `NodeID`, `Path`, `Create`, and first-start `Bootstraps` differ. A caller that hosts no replicas leaves NodeID and Path empty. Hosting shards does not also require a local coordination replica.
+Use the same cluster name, initial replica addresses and regions, shard declaration, and [storage policy](/docs/cluster/store#capacity-and-persistence) on replicas and callers. Only local `NodeID`, `Path`, `Create`, and first-start `Bootstraps` differ. A caller that hosts no replicas leaves NodeID and Path empty. Hosting shards does not also require a local coordination replica.
 
 Shard IDs are zero-based positions in `Shards`; there can be 1–256. Each voter or Learner must use a distinct stable ID from the unified member table. A node hosts the shards in whose initial membership it appears, plus shards for which it has explicit Learner bootstrap credentials. Their files are `Path/shard-<id>.wal`; retain the complete directory, including snapshots. Use `Create: false` when reopening existing data.
 
@@ -35,7 +35,7 @@ The complete initial manifest participates in durable identity and communication
 
 ## Choose the consistency region
 
-`DataCenters` is a stable deployment declaration by member ID. It is not derived from Gossip, and does not deploy nodes or verify their physical location.
+`DataCenters` declares initial replica regions by member ID. New replicas register their region through `PrepareNode`; they do not need to be listed before the cluster is created. The committed registration binds each ID to its address and region. Neither declaration is derived from Gossip or verifies physical location.
 
 | Setting | Meaning |
 | --- | --- |
@@ -62,7 +62,7 @@ if err != nil {
 configuration, err := shard.Configuration(time.Second).Result()
 ```
 
-Select a local hosted replica with `Shard(id)`, then use the existing administration flow: `PrepareNode`, target startup with that shard's `Bootstraps[id]`, `AddNode`, and `ChangeMembers`. Membership changes preserve the logical shard and its history. Use the selected shard's `ReplaceMember` for replacement. Region constraints apply to target voters. Predeclare future member regions in the initial manifest; changing that manifest on an existing WAL is rejected. Read observations and unknown outcomes have the same limits as [coordination administration](/docs/cluster/coordination).
+Select a local hosted replica with `Shard(id)`, then use `PrepareNode` with the target's ID, address and `DataCenter`, target startup with that shard's `Bootstraps[id]`, and `AddNode`. Membership changes preserve the logical shard and its history. `ChangeMembers` changes roles, while `ReplaceMember` records a replacement intent that can continue after restart. Region constraints are checked against committed registrations. Initial declarations remain unchanged; new identities are not inserted into the original member table. See [online expansion and retirement](/docs/cluster/expansion) for the complete operation flow and [coordination administration](/docs/cluster/coordination) for unknown outcomes.
 
 Shared-storage revisions include the group identity and log position. Preserve the complete returned revision for CAS or conditional deletion; values from another shard or restored cluster do not authorize writes. There are no cross-shard transactions or global revision ordering. Multi-shard backup records independent commit positions and does not establish a transactional instant across groups; see [backup and recovery](/docs/cluster/backup).
 

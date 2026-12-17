@@ -11,23 +11,25 @@ import (
 
 const (
 	memberRegistrationKey      = "coordination:members"
-	memberRegistrationMagic    = "VIVIDMR1"
+	memberRegistrationMagic    = "VIVIDMR2"
 	memberRegistrationHeader   = 10
 	maxMemberAddressBytes      = 512
-	maxMemberRegistrationBytes = memberRegistrationHeader + maxRaftMembers*(10+maxMemberAddressBytes)
+	maxMemberDataCenterBytes   = 128
+	maxMemberRegistrationBytes = memberRegistrationHeader + maxRaftMembers*(12+maxMemberAddressBytes+maxMemberDataCenterBytes)
 )
 
 var ErrMemberRegistrationConflict = errors.New("coordination member registration conflicts with existing identities")
 
-// RegisteredMember 保存稳定编号与联络地址，不包含角色，也不授予通信或投票资格。
-// 当前登记只允许追加；移除投票成员不能释放编号和地址供另一节点复用。
+// RegisteredMember 保存稳定编号、联络地址与地域，不包含角色，也不授予通信或投票资格。
+// 当前登记只允许追加；移除投票成员不能释放编号、地址或地域供另一节点复用。
 type RegisteredMember struct {
-	ID      uint64
-	Address string
+	ID         uint64
+	Address    string
+	DataCenter string
 }
 
 // RegisterMembersCommand 准备完整登记表，按编号规范排序并复制，不修改输入。
-// expectedRevision 比较登记表版本，0 要求尚未建立；原登记须全部保留且地址不变。
+// expectedRevision 比较登记表版本，0 要求尚未建立；原登记须全部保留且地址、地域不变。
 // 命令仍须由 Leader 提交并应用；不修改启动声明、路由或 Raft 成员配置。
 func RegisterMembersCommand(expectedRevision uint64, members []RegisteredMember) (Command, error) {
 	if len(members) == 0 || len(members) > maxRaftMembers {
@@ -46,11 +48,11 @@ func RegisterMembersCommand(expectedRevision uint64, members []RegisteredMember)
 	size := memberRegistrationHeader
 	addresses := make(map[string]bool, len(members))
 	for i, member := range members {
-		if member.ID == 0 || i > 0 && members[i-1].ID == member.ID || !validMemberAddress(member.Address) || addresses[member.Address] {
+		if member.ID == 0 || i > 0 && members[i-1].ID == member.ID || !validMemberAddress(member.Address) || !validMemberDataCenter(member.DataCenter) || addresses[member.Address] {
 			return Command{}, ErrInvalidCommand
 		}
 		addresses[member.Address] = true
-		size += 10 + len(member.Address)
+		size += 12 + len(member.Address) + len(member.DataCenter)
 	}
 	data := make([]byte, 0, size)
 	data = append(data, memberRegistrationMagic...)
@@ -58,7 +60,9 @@ func RegisterMembersCommand(expectedRevision uint64, members []RegisteredMember)
 	for _, member := range members {
 		data = binary.LittleEndian.AppendUint64(data, member.ID)
 		data = binary.LittleEndian.AppendUint16(data, uint16(len(member.Address)))
+		data = binary.LittleEndian.AppendUint16(data, uint16(len(member.DataCenter)))
 		data = append(data, member.Address...)
+		data = append(data, member.DataCenter...)
 	}
 	return Command{Operation: RegisterMembers, Key: memberRegistrationKey, Value: data, ExpectedRevision: expectedRevision}, nil
 }
@@ -81,6 +85,10 @@ func validMemberAddress(address string) bool {
 	return ok && normalized == address
 }
 
+func validMemberDataCenter(value string) bool {
+	return value == "" || utils.IsValidClusterLabel(value)
+}
+
 // decodeRegisteredMembers 先校验总量与每条长度，地址和返回切片均不借用输入。
 func decodeRegisteredMembers(data []byte) ([]RegisteredMember, error) {
 	if !validMemberRegistration(data) {
@@ -92,9 +100,10 @@ func decodeRegisteredMembers(data []byte) ([]RegisteredMember, error) {
 	for i := range members {
 		id := binary.LittleEndian.Uint64(data[position:])
 		size := int(binary.LittleEndian.Uint16(data[position+8:]))
-		position += 10
-		members[i] = RegisteredMember{ID: id, Address: string(data[position : position+size])}
-		position += size
+		dcBytes := int(binary.LittleEndian.Uint16(data[position+10:]))
+		position += 12
+		members[i] = RegisteredMember{ID: id, Address: string(data[position : position+size]), DataCenter: string(data[position+size : position+size+dcBytes])}
+		position += size + dcBytes
 	}
 	return members, nil
 }
@@ -106,48 +115,49 @@ func validMemberRegistration(data []byte) bool {
 		return false
 	}
 	count := int(binary.LittleEndian.Uint16(data[8:]))
-	if count == 0 || count > maxRaftMembers || count*11 > len(data)-memberRegistrationHeader {
+	if count == 0 || count > maxRaftMembers || count*13 > len(data)-memberRegistrationHeader {
 		return false
 	}
 	var previous uint64
 	position := memberRegistrationHeader
 	addresses := make(map[string]bool, count)
 	for range count {
-		if len(data)-position < 10 {
+		if len(data)-position < 12 {
 			return false
 		}
 		id := binary.LittleEndian.Uint64(data[position:])
 		size := int(binary.LittleEndian.Uint16(data[position+8:]))
-		position += 10
-		if id <= previous || size == 0 || size > maxMemberAddressBytes || size > len(data)-position {
+		dcBytes := int(binary.LittleEndian.Uint16(data[position+10:]))
+		position += 12
+		if id <= previous || size == 0 || size > maxMemberAddressBytes || dcBytes > maxMemberDataCenterBytes || size+dcBytes > len(data)-position {
 			return false
 		}
 		address := string(data[position : position+size])
-		if !validMemberAddress(address) || addresses[address] {
+		if !validMemberAddress(address) || !validMemberDataCenter(string(data[position+size:position+size+dcBytes])) || addresses[address] {
 			return false
 		}
 		addresses[address] = true
-		previous, position = id, position+size
+		previous, position = id, position+size+dcBytes
 	}
 	return position == len(data)
 }
 
-// extendsMemberRegistration 只比较已经校验的规范表，旧编号与地址不可删除或替换。
+// extendsMemberRegistration 只比较已经校验的规范表，旧编号、地址与地域不可删除或替换。
 func extendsMemberRegistration(previous, next []byte) bool {
 	oldPosition, newPosition := memberRegistrationHeader, memberRegistrationHeader
 	for oldPosition < len(previous) && newPosition < len(next) {
 		oldID, newID := binary.LittleEndian.Uint64(previous[oldPosition:]), binary.LittleEndian.Uint64(next[newPosition:])
-		oldSize, newSize := int(binary.LittleEndian.Uint16(previous[oldPosition+8:])), int(binary.LittleEndian.Uint16(next[newPosition+8:]))
+		oldSize, newSize := int(binary.LittleEndian.Uint16(previous[oldPosition+8:]))+int(binary.LittleEndian.Uint16(previous[oldPosition+10:])), int(binary.LittleEndian.Uint16(next[newPosition+8:]))+int(binary.LittleEndian.Uint16(next[newPosition+10:]))
 		if newID > oldID {
 			return false
 		}
 		if newID == oldID {
-			if !bytes.Equal(previous[oldPosition+10:oldPosition+10+oldSize], next[newPosition+10:newPosition+10+newSize]) {
+			if !bytes.Equal(previous[oldPosition+8:oldPosition+12+oldSize], next[newPosition+8:newPosition+12+newSize]) {
 				return false
 			}
-			oldPosition += 10 + oldSize
+			oldPosition += 12 + oldSize
 		}
-		newPosition += 10 + newSize
+		newPosition += 12 + newSize
 	}
 	return oldPosition == len(previous)
 }

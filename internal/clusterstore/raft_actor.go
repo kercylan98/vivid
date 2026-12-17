@@ -211,7 +211,7 @@ func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitte
 	}()
 	switch message := value.(type) {
 	case RaftObservationRequest:
-		ctx.Reply(a.observation())
+		ctx.Reply(a.observation(message.NodeID))
 	case RaftRuntimeLearnerPreparationRequest:
 		a.replyLearnerPreparation(ctx, ctx.Sender(), a.learnerPreparationStatus(message.ID), message.public)
 	case RaftRuntimeBootstrapRequest:

@@ -27,7 +27,7 @@ vivid.WithActorSystemClusterOptions(
 )
 ```
 
-副本与调用节点使用相同的集群名称、初始成员表、分片声明、地域表及[容量策略](/zh/docs/cluster/store#容量与持久化)，只有本地 `NodeID`、`Path`、`Create` 和首次启动的 `Bootstraps` 不同。纯调用节点不设置 NodeID 和 Path；托管分片不要求同时托管本地协调副本。
+副本与调用节点使用相同的集群名称、初始副本地址及地域、分片声明与[容量策略](/zh/docs/cluster/store#容量与持久化)，只有本地 `NodeID`、`Path`、`Create` 和首次启动的 `Bootstraps` 不同。纯调用节点不设置 NodeID 和 Path；托管分片不要求同时托管本地协调副本。
 
 分片编号为 `Shards` 中从零开始的位置，数量为 1–256。每片的投票与非投票副本使用统一成员表中的不同稳定编号。节点托管包含自己初始编号的分片，以及具有明确 Learner 引导凭据的分片。文件位于 `Path/shard-<id>.wal`，须连同快照保留完整目录。恢复原数据时使用 `Create: false`。
 
@@ -35,7 +35,7 @@ vivid.WithActorSystemClusterOptions(
 
 ## 选择一致性地域
 
-`DataCenters` 按稳定成员编号声明部署地域，不从 Gossip 推导，不负责部署节点或验证物理位置。
+`DataCenters` 按稳定成员编号声明初始副本地域。后续副本通过 `PrepareNode` 登记地域，无需在创建集群前预声明。已提交登记将编号与地址、地域绑定；这些声明不从 Gossip 推导，也不验证物理位置。
 
 | 配置 | 含义 |
 | --- | --- |
@@ -62,7 +62,7 @@ if err != nil {
 configuration, err := shard.Configuration(time.Second).Result()
 ```
 
-使用 `Shard(id)` 选择本地托管副本，再沿用原有流程：`PrepareNode`、目标通过该片 `Bootstraps[id]` 启动、`AddNode`、`ChangeMembers`。成员变更保持逻辑分片与历史不变，替换使用所选片的 `ReplaceMember`。目标投票副本仍须满足地域约束；未来编号的地域须在初始目录内预声明，不能直接修改已有 WAL 的声明。查询观察及未知结果的边界与[协调运维](/zh/docs/cluster/coordination)相同。
+使用 `Shard(id)` 选择本地托管副本，先通过 `PrepareNode` 登记目标编号、地址和 `DataCenter`，目标携带该片 `Bootstraps[id]` 启动后，再调用 `AddNode`。成员变更保持逻辑分片与历史不变；`ChangeMembers` 调整角色，`ReplaceMember` 保存可在重启后继续的替换意图。目标投票副本依据已提交登记校验地域约束。初始声明保持不变，不将新身份插入原成员表。完整流程见[在线扩容与节点退出](/zh/docs/cluster/expansion)，未知结果处理见[协调运维](/zh/docs/cluster/coordination)。
 
 共享存储版本同时包含组身份与日志位置。CAS 和条件删除使用完整返回值，其他片或灾备恢复后集群的版本不能授权本片写入。当前不提供跨片事务或全局版本顺序。多片备份记录各自提交位置，不构成跨组同一事务时刻，见[备份与恢复](/zh/docs/cluster/backup)。
 

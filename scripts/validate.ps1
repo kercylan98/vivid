@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load', 'MultiRegion', 'StorageMix', 'Sharding', 'ShardingMix')]
+    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load', 'MultiRegion', 'StorageMix', 'Sharding', 'ShardingMix', 'ShardingExpansion')]
     [string] $Mode = 'Acceptance',
     [ValidateRange(1, 100)] [int] $Count = 1,
     [ValidatePattern('^(off|0|[1-9][0-9]{0,17})$')] [string] $Seed = '1',
@@ -24,6 +24,7 @@ param(
     [ValidateRange(64, 61440)] [int] $ShardingMixStateBytes = 1024,
     [ValidateRange(1, 1024)] [int] $ShardingMixOperations = 8,
     [ValidateRange(1, 134217728)] [int] $ShardingMixCapacityBytes = 16777216,
+    [ValidateRange(15, 1800)] [int] $ExpansionSeconds = 60,
     [string] $OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ('vivid-validation-' + [guid]::NewGuid()))
 )
 
@@ -54,6 +55,7 @@ $summary = [ordered]@{
     shardingMixStateBytes = $ShardingMixStateBytes; shardingMixOperations = $ShardingMixOperations
     shardingMixCapacityBytes = $ShardingMixCapacityBytes
     shardingMixReport = $null; shardingMixChart = $null
+    expansionSeconds = $ExpansionSeconds; expansionReport = $null
     command = @(); exitCode = $null; packagesPassed = 0; testsPassed = 0
     failedTests = @(); missingScenarios = @(); error = $null
 }
@@ -96,7 +98,8 @@ foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'VIVID_STORAGE_ACCEPTANCE_ROUND
     'VIVID_STORAGE_MIX_OPERATIONS', 'VIVID_STORAGE_MIX_DELAY_MS', 'VIVID_STORAGE_MIX_CAPACITY_BYTES',
     'VIVID_SHARDING_MIX_ACCEPTANCE', 'VIVID_SHARDING_MIX_SHARDS', 'VIVID_SHARDING_MIX_REPLICAS',
     'VIVID_SHARDING_MIX_RECORDS', 'VIVID_SHARDING_MIX_VALUE_BYTES', 'VIVID_SHARDING_MIX_STATE_BYTES',
-    'VIVID_SHARDING_MIX_OPERATIONS', 'VIVID_SHARDING_MIX_CAPACITY_BYTES')) {
+    'VIVID_SHARDING_MIX_OPERATIONS', 'VIVID_SHARDING_MIX_CAPACITY_BYTES',
+    'VIVID_SHARDING_EXPANSION_ACCEPTANCE', 'VIVID_SHARDING_EXPANSION_SECONDS')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
@@ -106,6 +109,13 @@ try {
     Remove-Item Env:VIVID_MULTIREGION_ACCEPTANCE -ErrorAction SilentlyContinue
     Remove-Item Env:VIVID_STORAGE_MIX_ACCEPTANCE -ErrorAction SilentlyContinue
     Remove-Item Env:VIVID_SHARDING_MIX_ACCEPTANCE -ErrorAction SilentlyContinue
+    Remove-Item Env:VIVID_SHARDING_EXPANSION_ACCEPTANCE -ErrorAction SilentlyContinue
+    if ($Mode -eq 'ShardingExpansion') {
+        if ($Count -ne 1) { throw '在线扩容验收使用一个持续集群，Count 必须为 1。' }
+        if ($TimeoutMinutes * 60 -lt $ExpansionSeconds + 120) { throw '超时须比扩容负载时长至少多 120 秒。' }
+        $env:VIVID_SHARDING_EXPANSION_ACCEPTANCE = '1'
+        $env:VIVID_SHARDING_EXPANSION_SECONDS = "$ExpansionSeconds"
+    }
     if ($Mode -eq 'ShardingMix') {
         if ($Count -ne 1) { throw '分片混合验收使用一个集群运行，Count 必须为 1。' }
         $env:VIVID_SHARDING_MIX_ACCEPTANCE = '1'
@@ -198,6 +208,10 @@ try {
                 $packages = @('./internal/actor')
                 $goArguments += '-run=^TestClusterAcceptance_ShardingMix$'
             }
+            'ShardingExpansion' {
+                $packages = @('./internal/actor')
+                $goArguments += '-run=^TestClusterAcceptance_ShardingExpansion$'
+            }
         }
         $goArguments += $packages
     }
@@ -215,6 +229,7 @@ try {
         $regionOutput = [Text.StringBuilder]::new()
         $storageMixOutput = [Text.StringBuilder]::new()
         $shardingMixOutput = [Text.StringBuilder]::new()
+        $expansionOutput = [Text.StringBuilder]::new()
         foreach ($line in [IO.File]::ReadLines($stdoutPath)) {
             $event = $line | ConvertFrom-Json
             if ($Mode -eq 'Load' -and $event.Test -eq 'TestClusterAcceptance_ContinuousLoad' -and $event.Output) {
@@ -228,6 +243,9 @@ try {
             }
             if ($Mode -eq 'ShardingMix' -and $event.Test -eq 'TestClusterAcceptance_ShardingMix' -and $event.Output) {
                 [void]$shardingMixOutput.Append($event.Output)
+            }
+            if ($Mode -eq 'ShardingExpansion' -and $event.Test -eq 'TestClusterAcceptance_ShardingExpansion' -and $event.Output) {
+                [void]$expansionOutput.Append($event.Output)
             }
             if ($event.Action -eq 'pass') {
                 if ($event.Test) { $summary.testsPassed++; [void]$passedTests.Add($event.Test) }
@@ -354,6 +372,31 @@ document.getElementById('resources').innerHTML=report.resources.map(p=>`<tr><td>
 '@
             $summary.storageMixChart = 'storage-mix-chart.html'
             $chart.Replace('__PAYLOAD__', $payload) | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.storageMixChart)
+        }
+        if ($Mode -eq 'ShardingExpansion') {
+            $matches = [regex]::Matches($expansionOutput.ToString(), 'VIVID_SHARDING_EXPANSION_REPORT (\{[^\r\n]*\})')
+            if ($matches.Count -ne 1) { throw '在线扩容验收没有唯一报告。' }
+            $report = $matches[0].Groups[1].Value | ConvertFrom-Json
+            $summary.expansionReport = 'sharding-expansion-report.json'
+            $report | ConvertTo-Json -Depth 24 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.expansionReport)
+            if (-not $passedTests.Contains('TestClusterAcceptance_ShardingExpansion') -or
+                $report.requested_seconds -ne $ExpansionSeconds -or $report.duration_seconds -lt $ExpansionSeconds -or
+                $report.shards -ne 2 -or $report.actors -ne 4 -or $report.completed_replacements -ne 2 -or
+                $report.restarts -ne 3 -or $report.drained_hosts -ne 1 -or -not $report.cold_client_verified -or
+                $report.audited_records -ne 4 -or $report.audited_actors -ne 4 -or $report.resources.Count -lt 8 -or
+                ($report.phases.name -join ',') -ne 'baseline,replacement_declared,source_restarted,replicas_replaced,host_drained,replicas_restarted,steady') {
+                throw '在线扩容缺少持续业务、替换恢复、原节点退出、冷调用方发现或最终模型审计证据。'
+            }
+            foreach ($phase in $report.phases) {
+                if ($phase.seconds -le 0 -or $phase.series.Count -ne 6) { throw '在线扩容阶段不完整。' }
+                foreach ($series in $phase.series) {
+                    if ($series.attempted -lt 1 -or $series.confirmed -lt 1 -or
+                        $series.latency_nanoseconds.Count -ne $series.attempted -or
+                        $series.confirmed + $series.unknown + $series.failed -ne $series.attempted) {
+                        throw "阶段 $($phase.name) 缺少逐片混合请求和真实确认。"
+                    }
+                }
+            }
         }
         if ($Mode -eq 'ShardingMix') {
             $matches = [regex]::Matches($shardingMixOutput.ToString(), 'VIVID_SHARDING_MIX_REPORT (\{[^\r\n]*\})')

@@ -16,13 +16,14 @@ import (
 // raftControlClient 只缓存已登记成员的联系线索，不缓存归属地址或多数派授权。
 // 每次联络最多遍历一次成员；写入只有明确的提案前非 Leader 拒绝才允许另寻入口。
 type raftControlClient struct {
-	system   *System
-	group    [sha256.Size]byte
-	leader   atomic.Uint64
-	contact  time.Duration
-	initial  clusterstore.RaftConfig
-	path     string // 同组所有副本共用路径，新增成员发现不能退回全局控制组
-	contacts atomic.Pointer[raftControlContacts]
+	system    *System
+	group     [sha256.Size]byte
+	leader    atomic.Uint64
+	discovery atomic.Uint64 // 仅发现失败回退时轮换，避免短预算反复停在同一批非副本入口。
+	contact   time.Duration
+	initial   clusterstore.RaftConfig
+	path      string // 同组所有副本共用路径，新增成员发现不能退回全局控制组
+	contacts  atomic.Pointer[raftControlContacts]
 }
 
 type raftControlContacts struct {
@@ -251,7 +252,8 @@ func (c *raftControlClient) publishContacts(source vivid.ActorRef, response *clu
 	}
 }
 
-// discoverContacts 仅在已知入口耗尽后查询本地成员视图；最多串行尝试256个去重地址，共用原预算。
+// discoverContacts 仅在已知入口耗尽后查询本地成员视图，每次轮换至多八个去重地址。
+// 各入口共享剩余预算并为后续请求留出份额；短预算不能反复耗尽在固定前缀。
 func (c *raftControlClient) discoverContacts(ctx context.Context, visited map[uint64]bool) error {
 	if len(c.initial.Registration) == 0 {
 		return clusterstore.ErrRaftNotLeader
@@ -260,25 +262,39 @@ func (c *raftControlClient) discoverContacts(ctx context.Context, visited map[ui
 	if err != nil {
 		return err
 	}
-	seen := make(map[string]bool)
+	members := snapshot.Members()
+	if len(members) == 0 {
+		return clusterstore.ErrRaftNotLeader
+	}
+	const candidates = 8
+	start := (c.discovery.Add(candidates) - candidates) % uint64(len(members))
+	refs := make([]vivid.ActorRef, 0, candidates)
+	seen := make(map[string]bool, candidates)
 	var last error = clusterstore.ErrRaftNotLeader
-	for _, member := range snapshot.Members() {
+	for scanned := 0; scanned < len(members) && len(refs) < candidates; scanned++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		member := members[(int(start)+scanned)%len(members)]
 		address, ok := utils.NormalizeRemoteAddress(member.Address)
 		if !ok || member.Status != vivid.ClusterMemberStatusUp || seen[address] {
 			continue
-		}
-		if len(seen) == 256 {
-			break
 		}
 		seen[address] = true
 		ref, err := NewRef(address, c.path)
 		if err != nil {
 			continue
 		}
-		if err = c.discoverContact(ctx, ref); err == nil {
+		refs = append(refs, ref)
+	}
+	for i, ref := range refs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		attempt, cancel := context.WithTimeout(ctx, ownershipTimeout(ctx)/time.Duration(len(refs)-i+1))
+		err = c.discoverContact(attempt, ref)
+		cancel()
+		if err == nil {
 			for _, id := range c.contacts.Load().peers {
 				if !visited[id] {
 					return nil

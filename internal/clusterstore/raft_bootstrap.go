@@ -10,9 +10,10 @@ var ErrInvalidRaftBootstrap = errors.New("invalid raft replica bootstrap identit
 // RaftBootstrap 绑定一次已提交登记中的目标身份，不授予成员或投票资格。
 // Revision/Digest 标识引导依据；目标在完成显式接纳前始终是只接收副本。
 type RaftBootstrap struct {
-	Address  string
-	Revision uint64
-	Digest   [sha256.Size]byte
+	Address    string
+	DataCenter string
+	Revision   uint64
+	Digest     [sha256.Size]byte
 }
 
 // PrepareRaftBootstrap 从本地已应用登记准备接收副本身份，不创建文件或改变原节点。
@@ -33,7 +34,7 @@ func (s *Store) PrepareRaftBootstrap(initial RaftConfig, id uint64) (RaftConfig,
 	for _, member := range members {
 		if member.ID == id {
 			initial.NodeID = id
-			initial.Bootstrap = &RaftBootstrap{Address: member.Address, Revision: record.Revision, Digest: sha256.Sum256(record.Value)}
+			initial.Bootstrap = &RaftBootstrap{Address: member.Address, DataCenter: member.DataCenter, Revision: record.Revision, Digest: sha256.Sum256(record.Value)}
 			return initial, nil
 		}
 	}
@@ -56,7 +57,7 @@ func checkBootstrapRegistration(config RaftConfig, record Record) error {
 		return err
 	}
 	for _, member := range members {
-		if member.ID == config.NodeID && member.Address == bootstrap.Address {
+		if member.ID == config.NodeID && member.Address == bootstrap.Address && member.DataCenter == bootstrap.DataCenter {
 			return nil
 		}
 	}

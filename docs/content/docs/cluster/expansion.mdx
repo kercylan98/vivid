@@ -1,0 +1,74 @@
+---
+title: Online expansion and retirement
+description: Register new replica regions, resume member replacement and inspect local retirement conditions
+---
+
+Business code keeps the same virtual references and shared-storage namespaces while replica membership changes. Use `pkg/clusteradmin` from a deployment or management program. Operations address a local replica; connect to the current Leader for mutations. The tools do not deploy remote processes.
+
+## Add a replica in a new region
+
+Keep the original shard and initial replica declarations. Register the new ID, advertised address and region through the selected shard's Leader:
+
+```go
+shard, err := admin.Shard(0)
+if err != nil {
+    return err
+}
+prepared, err := shard.PrepareNode(clusteradmin.NodeRequest{
+    ID: 9, Address: "west-3:9101", DataCenter: "west",
+}).Result()
+if err != nil {
+    return err
+}
+```
+
+The new ID and region do not need to appear in the initial manifest. Registration is committed before first-start credentials are issued. Existing IDs retain their address and region, including after removal; use a new ID for a different replica. Data-center labels are deployment declarations, not geographic verification.
+
+Transfer `prepared.Bootstrap` through a trusted channel. The target uses the original cluster declaration, its own `NodeID` and storage path, `Bootstraps[0] = prepared.Bootstrap`, and `WithActorSystemClusterDataCenter(prepared.DataCenter)`. Its advertised address and region must match the credentials. Start with `Create: true` only once; preserve the credentials, WAL and snapshot directory for recovery with `Create: false`.
+
+After starting the target, call `shard.AddNode(9).Result()`. This admits a Learner, not a voter. Use `ChangeMembers` for a complete role change, or the replacement flow below. New voters must still satisfy `PrimaryDataCenter` and `MinDataCenters`.
+
+## Move a replica
+
+After preparing the target, record a replacement intent:
+
+```go
+intent, err := shard.ReplaceMember(vivid.CoordinationMemberReplacement{
+    OldID: 1, LearnerID: prepared.ID,
+}).Result()
+if err != nil {
+    return err
+}
+```
+
+Success means the intent is committed. Start and admit the target if needed. The existing protocol then waits for replication progress, commits the joint configuration, and removes the old member. An original-WAL restart or a Leader change can resume the committed intent. The group identity, shared-storage revisions and Actor state history remain in the same logical shard.
+
+Inspect progress without changing it:
+
+```go
+plan, err := shard.PlanMigration(1, prepared.ID, 2*time.Second)
+```
+
+Read `NextAction`, `Blockers`, `ConfigurationVersion` and `ExpectedRevision`. Actions distinguish preparation, declaring the intent, target startup/admission, waiting for catch-up or joint configuration, completion, blocking and unknown observations. A plan is a local sample, not permission to execute a later change. Follow the observed state after an unknown request; never resend a management write merely because its acknowledgment timed out.
+
+Only one replacement intent is active per group. Concurrent incompatible changes can invalidate an intent. Cancellation requires its observed revision and may be rejected after joint configuration begins. No new majority can be created by discarding an unavailable old majority.
+
+## Retire a whole process
+
+Migrate every hosted control/data replica first. Then call the existing `admin.DrainVirtualActors(...)` outside Actor callbacks to close virtual admission and release local activations. State remains in the shard and is restored when accessed on another eligible host. Keep a surviving discovery entry available to callers.
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+defer cancel()
+report, err := admin.Retirement(ctx)
+```
+
+The report lists local groups, remaining voting or receiving roles, pending configuration changes, and virtual drain completion. Unknown observations block `ReadyToStop`. Checking does not start a drain or stop a process. `ReadyToStop` describes the sampled framework state; it does not stop external work or reserve the configuration against later changes.
+
+New callers retain the original shard identity and use Seeds pointing to surviving members. Discovery supplies contact information, not voting rights. Existing callers learn added replicas on demand. Logical shard splitting and merging are separate from replica expansion and are not provided.
+
+## Verify under load
+
+Run the explicit `ShardingExpansion` profile to keep shared-storage updates, Actor state saves and ownership checks active during replacement, source restart, host drain and target-WAL recovery. See [cluster validation](/docs/cluster/validation) and the measured charts below. The exercise uses local TCP and WAL, not a geographically distributed deployment.
+
+<ShardingExpansionResults />

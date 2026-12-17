@@ -26,6 +26,7 @@ type CoordinationBootstrap struct {
 	ClusterName string
 	NodeID      uint64
 	Address     string
+	DataCenter  string
 	Revision    uint64
 	Digest      [32]byte
 }
@@ -35,7 +36,7 @@ func (b *CoordinationBootstrap) validate(clusterName string, nodeID uint64) erro
 		return nil
 	}
 	address, ok := utils.NormalizeRemoteAddress(b.Address)
-	if !utils.IsValidClusterLabel(b.ClusterName) || b.ClusterName != clusterName || b.NodeID != nodeID || !ok || address != b.Address || b.Revision == 0 || b.Digest == [32]byte{} {
+	if !utils.IsValidClusterLabel(b.ClusterName) || b.ClusterName != clusterName || b.NodeID != nodeID || !ok || address != b.Address || b.DataCenter != "" && !utils.IsValidClusterLabel(b.DataCenter) || b.Revision == 0 || b.Digest == [32]byte{} {
 		return ErrorIllegalArgument.WithMessage("invalid coordination bootstrap identity")
 	}
 	return nil

@@ -25,22 +25,41 @@ func NewShardPlacement(o *vivid.ActorSystemClusterOptions, shard uint32) *ShardP
 }
 
 func (a *RaftActor) validPlacement(voters []uint64) bool {
-	return a.opts.Placement == nil || a.opts.Placement.Policy.ValidatePlacement(a.opts.Placement.DataCenters, voters) == nil
+	if a.opts.Placement == nil {
+		return true
+	}
+	regions := make(map[uint64]string)
+	if a.store != nil {
+		members, _, err := a.store.RegisteredMembers()
+		if err != nil {
+			return false
+		}
+		for _, member := range members {
+			regions[member.ID] = member.DataCenter
+		}
+	}
+	return a.opts.Placement.Policy.ValidatePlacement(regions, voters) == nil
 }
 
-// ShardingManifest 固定初始目录、映射版本和地域策略，不包含本地托管参数。
+// ShardingManifest 固定初始目录、映射版本和地域策略，不包含本地托管或后续成员参数。
 func ShardingManifest(o *vivid.ActorSystemClusterOptions) [32]byte {
 	if o == nil || o.Sharding == nil {
 		return [32]byte{}
 	}
-	data := []byte("vivid/sharding/v1\x00")
+	data := []byte("vivid/sharding/v2\x00")
 	appendString := func(s string) {
 		data = binary.LittleEndian.AppendUint32(data, uint32(len(s)))
 		data = append(data, s...)
 	}
 	appendString(o.Name)
-	ids := make([]uint64, 0, len(o.CoordinationMembers))
-	for id := range o.CoordinationMembers {
+	initial := make(map[uint64]bool)
+	for _, shard := range o.Sharding.Shards {
+		for _, id := range slices.Concat(shard.Voters, shard.Learners) {
+			initial[id] = true
+		}
+	}
+	ids := make([]uint64, 0, len(initial))
+	for id := range initial {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
@@ -63,11 +82,6 @@ func ShardingManifest(o *vivid.ActorSystemClusterOptions) [32]byte {
 		appendString(shard.PrimaryDataCenter)
 		data = binary.LittleEndian.AppendUint32(data, uint32(shard.MinDataCenters))
 	}
-	ids = ids[:0]
-	for id := range o.Sharding.DataCenters {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
 	data = binary.LittleEndian.AppendUint32(data, uint32(len(ids)))
 	for _, id := range ids {
 		data = binary.LittleEndian.AppendUint64(data, id)
@@ -104,10 +118,10 @@ func ShardConfig(o *vivid.ActorSystemClusterOptions, shard uint32, nodeID uint64
 	config := RaftConfig{GroupID: ShardGroupID(manifest, shard), Manifest: manifest, NodeID: nodeID, Storage: o.Storage, Voters: slices.Clone(placement.Voters), Learners: slices.Clone(placement.Learners)}
 	for _, id := range slices.Concat(placement.Voters, placement.Learners) {
 		address, _ := utils.NormalizeRemoteAddress(o.CoordinationMembers[id])
-		config.Registration = append(config.Registration, RegisteredMember{ID: id, Address: address})
+		config.Registration = append(config.Registration, RegisteredMember{ID: id, Address: address, DataCenter: o.Sharding.DataCenters[id]})
 	}
 	if bootstrap := o.Sharding.Bootstraps[shard]; bootstrap != nil && bootstrap.NodeID == nodeID {
-		config.Bootstrap = &RaftBootstrap{Address: bootstrap.Address, Revision: bootstrap.Revision, Digest: bootstrap.Digest}
+		config.Bootstrap = &RaftBootstrap{Address: bootstrap.Address, DataCenter: bootstrap.DataCenter, Revision: bootstrap.Revision, Digest: bootstrap.Digest}
 	}
 	return config
 }

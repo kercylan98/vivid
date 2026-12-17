@@ -12,18 +12,19 @@ import (
 var ErrLearnerPreparationInProgress = errors.New("learner preparation is already in progress")
 
 // RaftRuntimePrepareLearner 在本地Leader依次提交登记与不可替换预留，不创建目标或授予角色。
-// Timeout默认5秒，包含排队；结果未知后可查询，再以相同编号和地址继续，不替换已有身份。
+// Timeout默认5秒，包含排队；结果未知后可查询，再以相同编号、地址和地域继续，不替换已有身份。
 type RaftRuntimePrepareLearner struct {
-	ID      uint64
-	Address string
-	Timeout time.Duration
-	public  bool
+	ID         uint64
+	Address    string
+	DataCenter string
+	Timeout    time.Duration
+	public     bool
 }
 
 // NewCoordinationLearnerRequest 规范化公共地址，沿用内部有界准备流程。
 func NewCoordinationLearnerRequest(request CoordinationLearnerRequest) RaftRuntimePrepareLearner {
 	address, _ := utils.NormalizeRemoteAddress(request.Address)
-	return RaftRuntimePrepareLearner{ID: request.ID, Address: address, Timeout: request.Timeout, public: true}
+	return RaftRuntimePrepareLearner{ID: request.ID, Address: address, DataCenter: request.DataCenter, Timeout: request.Timeout, public: true}
 }
 
 type RaftLearnerPreparationPhase uint8
@@ -50,6 +51,7 @@ func NewCoordinationLearnerQuery(id uint64) RaftRuntimeLearnerPreparationRequest
 type RaftRuntimeLearnerPreparation struct {
 	ID, Applied, RegistrationRevision, ReservationRevision uint64
 	Address                                                string
+	DataCenter                                             string
 	Phase                                                  RaftLearnerPreparationPhase
 	Config                                                 RaftConfig
 	Index, Term                                            uint64
@@ -86,7 +88,7 @@ func (a *RaftActor) learnerPreparationStatus(id uint64) RaftRuntimeLearnerPrepar
 	r.RegistrationRevision = revision
 	for _, member := range members {
 		if member.ID == id {
-			r.Address, r.Phase = member.Address, RaftLearnerRegistered
+			r.Address, r.DataCenter, r.Phase = member.Address, member.DataCenter, RaftLearnerRegistered
 			break
 		}
 	}
@@ -119,18 +121,22 @@ func (a *RaftActor) replyLearnerPreparation(ctx raftRuntimeContext, sender vivid
 		ctx.Tell(sender, err)
 		return
 	}
-	preparation := CoordinationLearnerPreparation{
-		ID: result.ID, Applied: result.Applied, Address: result.Address, Phase: CoordinationLearnerPhase(result.Phase),
+	ctx.Tell(sender, *publicLearnerPreparation(result))
+}
+
+func publicLearnerPreparation(result RaftRuntimeLearnerPreparation) *CoordinationLearnerPreparation {
+	preparation := &CoordinationLearnerPreparation{
+		ID: result.ID, Applied: result.Applied, Address: result.Address, DataCenter: result.DataCenter, Phase: CoordinationLearnerPhase(result.Phase),
 		RegistrationRevision: result.RegistrationRevision, ReservationRevision: result.ReservationRevision,
 	}
 	if result.Phase == RaftLearnerReserved && result.Config.Bootstrap != nil {
 		preparation.Bootstrap = &vivid.CoordinationBootstrap{
 			ClusterName: result.Config.GroupID, NodeID: result.Config.NodeID,
-			Address: result.Config.Bootstrap.Address, Revision: result.Config.Bootstrap.Revision,
+			Address: result.Config.Bootstrap.Address, DataCenter: result.Config.Bootstrap.DataCenter, Revision: result.Config.Bootstrap.Revision,
 			Digest: result.Config.Bootstrap.Digest,
 		}
 	}
-	ctx.Tell(sender, preparation)
+	return preparation
 }
 
 // learnerPreparationCommand 每个阶段只读取已应用依据；后接纳Leader仍沿用原组锚点。
@@ -139,7 +145,7 @@ func (a *RaftActor) learnerPreparationCommand(m RaftRuntimePrepareLearner) (Comm
 	if r.Err != nil {
 		return Command{}, r
 	}
-	if r.Address != "" && r.Address != m.Address {
+	if r.Address != "" && (r.Address != m.Address || r.DataCenter != m.DataCenter) {
 		r.Err = ErrMemberRegistrationConflict
 		return Command{}, r
 	}
@@ -161,7 +167,7 @@ func (a *RaftActor) learnerPreparationCommand(m RaftRuntimePrepareLearner) (Comm
 			}
 			return Command{}, r
 		}
-		members = append(members, RegisteredMember{ID: m.ID, Address: m.Address})
+		members = append(members, RegisteredMember{ID: m.ID, Address: m.Address, DataCenter: m.DataCenter})
 		command, r.Err = RegisterMembersCommand(revision, members)
 	}
 	return command, r
@@ -183,9 +189,12 @@ func (a *RaftActor) prepareLearnerOperation(operation *raftOperation) bool {
 		}
 		m = a.learnerPreparation.request
 	}
+	if m.DataCenter == "" && a.opts.Placement != nil {
+		m.DataCenter = a.opts.Placement.DataCenters[m.ID]
+	}
 	if requested {
 		err := a.available()
-		if err == nil && (operation.request.sender == nil || m.ID == 0 || m.Timeout < 0 || !validMemberAddress(m.Address)) {
+		if err == nil && (operation.request.sender == nil || m.ID == 0 || m.Timeout < 0 || !validMemberAddress(m.Address) || !validMemberDataCenter(m.DataCenter)) {
 			err = ErrInvalidRaftBootstrap
 		}
 		if err == nil && a.node.role != RaftLeader {
@@ -240,13 +249,13 @@ func learnerPreparationMatches(data []byte, m RaftRuntimePrepareLearner) bool {
 		if err == nil {
 			for _, member := range members {
 				if member.ID == m.ID {
-					return member.Address == m.Address
+					return member.Address == m.Address && member.DataCenter == m.DataCenter
 				}
 			}
 		}
 	case ReserveLearner:
 		r, err := decodeLearnerReservation(command.Value)
-		return err == nil && r.ID == m.ID && r.Address == m.Address
+		return err == nil && r.ID == m.ID && r.Address == m.Address && r.DataCenter == m.DataCenter
 	}
 	return false
 }

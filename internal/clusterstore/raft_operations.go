@@ -246,7 +246,7 @@ func raftOperationSize(message vivid.Message) (uint64, bool) {
 	case CoordinationReplacementRequest:
 		return 0, true
 	case RaftRuntimePrepareLearner:
-		return uint64(len(m.Address)), true
+		return uint64(len(m.Address) + len(m.DataCenter)), true
 	case RaftRuntimeAdmitLearner:
 		return 0, true
 	case RaftRuntimeChangeConfiguration:
@@ -327,10 +327,10 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 			a.flushOperation(&operation.context)
 			continue
 		}
-		if _, observe := request.message.(RaftObservationRequest); observe {
+		if sample, observe := request.message.(RaftObservationRequest); observe {
 			// 在启动下一后台操作前采样，不能从后台读取邮箱线程的排队状态。
 			q.bytes -= request.size
-			operation.context.Reply(a.observation())
+			operation.context.Reply(a.observation(sample.NodeID))
 			a.flushOperation(&operation.context)
 			continue
 		}

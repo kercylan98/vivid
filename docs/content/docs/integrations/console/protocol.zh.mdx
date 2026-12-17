@@ -24,6 +24,8 @@ description: REST 操作、完整共享存储版本与可选观测帧
 | `GET /shards/{id}` | 本地副本的成员、复制进度、容量与请求统计 |
 | `GET /shards/{id}/check` | 显式执行有界多数派读取检查 |
 | `GET /shards/{id}/nodes/{nodeId}` | 成员准备阶段，凭据须显式以管理权限查询 |
+| `GET /shards/{id}/migration?oldId=A&targetId=B` | 只读替换计划、下一步与阻塞原因，不返回启动凭据 |
+| `GET /shards/retirement` | 本机各组及虚拟宿主退出阻塞项，不排空或停止 |
 | `POST /shards/{id}/{action}` | 执行 `prepare`、`add`、`change` 或 `replace` |
 
 PUT 接受 `{"value":"text","expectedRevision":""}`；省略或空版本表示仅创建不存在的键，修改已有记录须传入 GET 或上次修改返回的完整字符串。存储版本包含共识组身份与位置，不可转成数字，也不可跨键、分片或灾备历史沿用；观测版本仍是数字。
@@ -35,3 +37,5 @@ PUT 接受 `{"value":"text","expectedRevision":""}`；省略或空版本表示�
 配置 `StreamUpgrade` 后，`/stream` 可提供成员增量与事件。协议也定义 `edge_flow`、`va_flight`、`metrics` 帧；对应真实测量由适配器提供，不表示 Vivid 自动跟踪所有业务消息。
 
 快照是局部观察，已知 Leader 不能证明多数派可用。列表只含已跟踪的身份与键，不是全群扫描。撤销归属前须停止或可靠隔离旧所有者，见[运维工具](/zh/docs/cluster/coordination)。
+
+准备请求通过 `dataCenter` 登记新副本地域，无需更改初始目录；目标须使用相同地域与返回的凭据启动。迁移计划及退出检查只需读取权限，不发送管理修改。

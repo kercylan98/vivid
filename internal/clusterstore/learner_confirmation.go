@@ -154,7 +154,7 @@ func (a *RaftActor) receiveLearnerConfirmation(ctx raftRuntimeContext, data []by
 		return
 	}
 	reservation, err := decodeLearnerReservation(record.Value)
-	if err != nil || reservation.Group != p.group || reservation.ID != p.to || reservation.Address != bootstrap.Address {
+	if err != nil || reservation.Group != p.group || reservation.ID != p.to || reservation.Address != bootstrap.Address || reservation.DataCenter != bootstrap.DataCenter {
 		return
 	}
 	p.from, p.to, p.response, p.applied = p.to, p.from, true, a.applied

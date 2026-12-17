@@ -42,7 +42,7 @@ func (c *Client) Snapshot(timeout ...time.Duration) vivid.Future[vivid.ClusterSn
 	return c.management.Snapshot(timeout...)
 }
 
-// NodeRequest 登记新节点的稳定编号和广告地址；超时默认 5 秒，包含内部排队。
+// NodeRequest 登记新节点的稳定编号、广告地址及地域；超时默认 5 秒，包含内部排队。
 type NodeRequest = clusterstore.CoordinationLearnerRequest
 
 // NodePreparation 是本地已应用的准备状态；仅 NodeReserved 提供首次启动凭据。

@@ -17,11 +17,13 @@ description: 通过显式故障与混合负载演练选择部署参数
 | `StorageMix` | 同一共识组内共享存储更新、Actor 状态保存与归属复核的竞争 |
 | `Sharding` | 独立组、地域约束、逐片恢复、会话隔离与完整备份 |
 | `ShardingMix` | 逐片混合负载、失去多数派、压缩、原 WAL 恢复与模型核对 |
+| `ShardingExpansion` | 新地域副本加入、替换、宿主排空及恢复期间的持续混合负载 |
 | `Race` | 数据竞争检查；需要 CGO 和支持的 C 工具链，Linux CI 也提供该检查 |
 
 ```powershell
 ./scripts/validate.ps1 -Mode Acceptance -OutputDirectory ./validation/acceptance
 ./scripts/validate.ps1 -Mode Sharding -OutputDirectory ./validation/sharding
+./scripts/validate.ps1 -Mode ShardingExpansion -ExpansionSeconds 60 -OutputDirectory ./validation/expansion
 ./scripts/validate.ps1 -Mode Load -LoadSeconds 120 -OutputDirectory ./validation/load
 ./scripts/validate.ps1 -Mode MultiRegion -RegionDelayMilliseconds 50 -OutputDirectory ./validation/multiregion
 ```

@@ -96,7 +96,7 @@ func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
 	}
 	if config.bootstrapping() {
 		bootstrap := *config.Bootstrap
-		if config.Version != 1 || config.member(config.NodeID) || len(config.Registration) == 0 || !validMemberAddress(bootstrap.Address) || bootstrap.Revision == 0 || bootstrap.Digest == [sha256.Size]byte{} {
+		if config.Version != 1 || config.member(config.NodeID) || len(config.Registration) == 0 || !validMemberAddress(bootstrap.Address) || !validMemberDataCenter(bootstrap.DataCenter) || bootstrap.Revision == 0 || bootstrap.Digest == [sha256.Size]byte{} {
 			return RaftConfig{}, ErrInvalidRaftBootstrap
 		}
 		for _, member := range config.Registration {

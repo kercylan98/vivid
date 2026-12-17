@@ -77,3 +77,7 @@ pwsh -NoProfile -File ./scripts/validate.ps1 -Mode ShardingMix -ShardingMixShard
 输出 `sharding-mix-report.json` 和 `sharding-mix-chart.html`。原始 JSON 保留逐阶段、逐片、三类操作的全部请求延迟、确认/未知/失败次数与只读核对数，另有每片预填字节、诊断快照、压缩数量、原 WAL 重启数量、恢复耗时及自然堆/goroutine/WAL/快照文件采样。图表从同份报告生成，支持中位延迟与阶段确认吞吐，保留失败请求原延迟；后续核对等待不计入原请求延迟。`disk_other_bytes` 统计副本目录中除 WAL 外的文件，包含快照、锁文件及临时文件；有限样本不能用来承诺容量上限、P95/P99、无泄漏或物理断电持久化。
 
 建议在其他测试结束后依次比较同样每片负载：1 片 × 3 副本、2 片 × 3 副本、2 片 × 3 副本并增大状态填充至 16384 字节、4 片 × 1 副本。分片数变化时总业务量也按片数增长，不能将总吞吐变化直接解释为等负载加速比。GitHub Actions 的 `shardingmix` 手动配置提供上述 `single`、`partitioned`、`large-state`、`many` 四档，分别保存两平台原始证据；不默认随推送执行。
+
+在线扩缩容持续验收使用 `./scripts/validate.ps1 -Mode ShardingExpansion -ExpansionSeconds 60`。`Count` 必须为 1，时长为持续负载下限（15–1800 秒），正式验收至少 60 秒。两片从各一个投票副本开始，运行四个虚拟 Actor 与四条共享记录，持续进行状态保存、CAS 与归属复核。新节点编号和地域不在初始目录预声明，通过多数派准备、Learner 接纳及持久化替换意图完成副本转移；覆盖原 Leader 在等待接纳时原 WAL 重启、旧副本全部退出、旧宿主排空、新代次恢复、目标副本原 WAL 重启，以及保留原目录的新客户端通过存活 Gossip 入口发现当前副本。进程部署由夹具显式执行，不声称框架自动部署。
+
+`sharding-expansion-report.json` 保留每个阶段、每片和每类操作的全部请求延迟、尝试/确认/未知/失败及只读核对次数；每条独立工作通道每次尝试后等待 40 ms，未排队的目标请求不算积压。自然堆、goroutine、WAL、实际在途、峰值在途、本地共识排队及待提交写入均实际采样。最长确认间隙是独立通道两次成功之间的墙钟间隔，不是 P99 或全部业务的停机时间。所有未知写入只读核对旧值或候选新值，不重发；最终审计全部记录的值/完整版本与 Actor 状态链。GitHub Actions 的 `expansion` 为显式手动入口，使用 `load_seconds`（至少 60 秒），不默认随推送增加成本。

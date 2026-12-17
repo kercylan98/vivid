@@ -10,8 +10,9 @@ import (
 	"github.com/kercylan98/vivid"
 )
 
-// RaftObservationRequest 只在串行状态边界采样；后台持久化未完成时沿用请求排队与超时。
-type RaftObservationRequest struct{}
+// RaftObservationRequest 只在串行状态边界采样；NodeID非零时附带该目标的运维准备结果。
+// 后台持久化未完成时沿用请求排队与超时，普通采样不返回引导凭据。
+type RaftObservationRequest struct{ NodeID uint64 }
 
 type ShardCapacity struct {
 	SharedBytes         int
@@ -59,6 +60,8 @@ type ShardObservation struct {
 	Capacity                        ShardCapacity
 	Replicas                        []ShardReplicaProgress
 	Requests                        ShardRequests
+	Preparation                     *CoordinationLearnerPreparation `json:",omitempty"`
+	PreparationError                string                          `json:",omitempty"`
 	Error                           string
 }
 
@@ -103,7 +106,7 @@ func (a *RaftActor) observeRequest(write bool, control RaftControlOperation, err
 	}
 }
 
-func (a *RaftActor) observation() ShardObservation {
+func (a *RaftActor) observation(target ...uint64) ShardObservation {
 	status := a.runtimeStatus()
 	group, _ := RaftControlGroup(a.opts.Config)
 	result := ShardObservation{Group: hex.EncodeToString(group[:]), ObservedAt: time.Now(),
@@ -111,6 +114,14 @@ func (a *RaftActor) observation() ShardObservation {
 		LastIndex: status.LastIndex, BaseIndex: status.BaseIndex, PendingBytes: status.PendingBytes, PendingReads: status.PendingReads, PendingExecutions: status.PendingExecutions}
 	if status.Err != nil {
 		result.Error = status.Err.Error()
+	}
+	if len(target) != 0 && target[0] != 0 {
+		prepared := a.learnerPreparationStatus(target[0])
+		if prepared.Err != nil {
+			result.PreparationError = prepared.Err.Error()
+		} else {
+			result.Preparation = publicLearnerPreparation(prepared)
+		}
 	}
 	if q := a.operations; q != nil {
 		result.QueuedOperations, result.QueuedBytes = q.count, q.bytes
@@ -146,14 +157,12 @@ func (a *RaftActor) observation() ShardObservation {
 		for _, member := range registration {
 			if member.ID == id {
 				replica.Address = member.Address
+				replica.DataCenter = member.DataCenter
 				break
 			}
 		}
 		if ref := a.opts.Routes[id]; replica.Address == "" && ref != nil {
 			replica.Address = ref.GetAddress()
-		}
-		if a.opts.Placement != nil {
-			replica.DataCenter = a.opts.Placement.DataCenters[id]
 		}
 		if id == status.ID {
 			replica.Match, replica.MatchKnown = status.LastIndex, true

@@ -24,6 +24,8 @@ Paths below follow `/api/v1`:
 | `GET /shards/{id}` | Local replica membership, replication, capacity and request statistics |
 | `GET /shards/{id}/check` | Explicit bounded majority-read check |
 | `GET /shards/{id}/nodes/{nodeId}` | Member preparation phase; credentials require explicit privileged access |
+| `GET /shards/{id}/migration?oldId=A&targetId=B` | Read-only replacement plan, next step and blockers; excludes bootstrap credentials |
+| `GET /shards/retirement` | Local groups and virtual-host retirement blockers; does not drain or stop |
 | `POST /shards/{id}/{action}` | `prepare`, `add`, `change` or `replace` a shard member |
 
 PUT accepts `{"value":"text","expectedRevision":""}`. An omitted or empty expected revision creates a missing key; an existing record requires the complete string returned by GET or the previous mutation. Store revision strings retain consensus-group identity and index. Do not convert them to numbers or reuse them across keys, shards, or disaster-recovery histories. Observation revisions remain numeric.
@@ -35,3 +37,5 @@ Shard actions require the selected directory's `group` token. Configuration chan
 When `StreamUpgrade` is configured, `/stream` provides membership patches and events. The protocol also defines `edge_flow`, `va_flight`, and `metrics` frames; an adapter must provide corresponding real measurements. These frame types do not imply that Vivid automatically traces every business message.
 
 Snapshots are local observations. A known Leader is not proof of an available majority. Lists contain tracked identities and keys, not global scans. Ownership revocation requires stopping or reliably isolating the old owner first; see [administration](/docs/cluster/coordination).
+
+Prepare bodies accept `dataCenter` to register a new replica region without changing the initial directory. The target must start with the same region and returned credentials. Migration and retirement checks require read permission and never send a management mutation.
