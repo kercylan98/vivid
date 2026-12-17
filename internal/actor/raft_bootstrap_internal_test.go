@@ -11,6 +11,7 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -177,14 +178,19 @@ func runRaftBootstrapTCP(t *testing.T, compact, admit bool) {
 		result, err := source.Ask(source.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: key, Value: []byte("value")}}, 6*time.Second).Result()
 		require.NoError(t, err)
 		require.NoError(t, result.(clusterstore.RaftRuntimeExecution).Err)
-		require.Eventually(t, func() bool {
+		written := result.(clusterstore.RaftRuntimeExecution)
+		require.EventuallyWithT(t, func(check *assert.CollectT) {
 			result, err := system.Ask(ref, clusterstore.RaftRuntimeLocalGet{Key: key}, time.Second).Result()
-			if err != nil {
-				return false
+			if !assert.NoError(check, err, "round=%d, proposal=%+v", round, written) {
+				return
 			}
 			record := result.(clusterstore.RaftRuntimeRecord)
-			return record.Err == nil && record.Exists && bytes.Equal(record.Value, []byte("value"))
-		}, 3*time.Second, 5*time.Millisecond, "round=%d, target=%+v", round, status())
+			if record.Err == nil && record.Exists && bytes.Equal(record.Value, []byte("value")) {
+				return
+			}
+			leader, leaderErr := source.coordinationStatus(time.Second).Result()
+			assert.Fail(check, "重启后复制尚未应用", "round=%d proposal=%+v record=%+v source=%+v sourceErr=%v target=%+v", round, written, record, leader, leaderErr, status())
+		}, 3*time.Second, 5*time.Millisecond)
 		require.Equal(t, !admit, status().Bootstrapping)
 		if admit {
 			continue

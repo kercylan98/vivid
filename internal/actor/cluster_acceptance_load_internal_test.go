@@ -508,6 +508,15 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 			}
 			_, during = metrics.current()
 			require.Greater(t, during.Attempted+during.ReadAttempts, before.Attempted+before.ReadAttempts, "协调节点停止期间必须实际发送请求")
+			// 先验证停机后存活多数派已经选主并可读，再独立演练旧副本恢复。
+			// leader 保留最终角色、任期及日志位置，不能用重启掩盖多数派恢复失败。
+			var survivors []uint64
+			for peer := uint64(1); peer <= 3; peer++ {
+				if peer != id {
+					survivors = append(survivors, peer)
+				}
+			}
+			n.leader(t, survivors...)
 			restartAcceptanceLoadCoordinator(t, n, members, id)
 			n.leader(t, 1, 2, 3)
 			before = metrics.setPhase("coordination_recovery")

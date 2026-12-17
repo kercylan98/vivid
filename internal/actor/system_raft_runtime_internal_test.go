@@ -56,6 +56,7 @@ type raftRuntimeNetwork struct {
 	budgets             map[uint64]*clusterstore.SnapshotTransferBudget
 	config              clusterstore.RaftConfig
 	tuneRaft            func(*clusterstore.RaftActorOptions)
+	configureSystem     func(uint64, *System)
 	faults              map[raftRuntimeDirection]*raftRuntimeFaultState
 	delayed             chan struct{}
 }
@@ -158,6 +159,10 @@ func newRaftRuntimeConfigurationAnchored(t *testing.T, isolated bool, prepare fu
 }
 
 func newRaftRuntimeConfigurationTuned(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, anchored bool, tune func(*clusterstore.RaftActorOptions), options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
+	return newRaftRuntimeConfigurationWithSystem(t, isolated, prepare, config, anchored, tune, nil, options...)
+}
+
+func newRaftRuntimeConfigurationWithSystem(t *testing.T, isolated bool, prepare func(uint64, string), config clusterstore.RaftConfig, anchored bool, tune func(*clusterstore.RaftActorOptions), configure func(uint64, *System), options ...vivid.ActorSystemOption) *raftRuntimeNetwork {
 	t.Helper()
 	n := &raftRuntimeNetwork{addresses: make(map[string]uint64), isolated: make(map[uint64]bool), links: make(map[*raftRuntimeLink]bool), systems: make(map[uint64]*System), refs: make(map[uint64]vivid.ActorRef), paths: make(map[uint64]string), backends: make(map[uint64]string), backendReservations: make(map[uint64]net.Listener), budgets: make(map[uint64]*clusterstore.SnapshotTransferBudget)}
 	t.Cleanup(func() {
@@ -167,6 +172,7 @@ func newRaftRuntimeConfigurationTuned(t *testing.T, isolated bool, prepare func(
 	})
 	n.config = config
 	n.tuneRaft = tune
+	n.configureSystem = configure
 	count := uint64(len(config.Voters) + len(config.Learners))
 	for id := uint64(1); id <= count; id++ {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -227,6 +233,9 @@ func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool, options
 		vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingReconnect(2, 20*time.Millisecond, 40*time.Millisecond, 2, false)),
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false))),
 	}, options...)...)
+	if n.configureSystem != nil {
+		n.configureSystem(id, system)
+	}
 	if listener := n.backendReservations[id]; listener != nil {
 		require.NoError(t, listener.Close())
 		delete(n.backendReservations, id)
