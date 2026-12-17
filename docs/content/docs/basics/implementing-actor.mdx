@@ -1,13 +1,13 @@
 ---
-title: 实现 Actor
-description: Actor 接口、结构体与函数式实现
+title: Implementing an Actor
+description: The Actor interface, struct implementations, and functional Actors.
 ---
 
-本文说明如何**实现**一个可被系统调度的 Actor：实现 `vivid.Actor` 接口、在 `OnReceive` 中处理消息，结构体与函数式两种写法。创建与生命周期见 [创建与生命周期](/docs/basics/lifecycle)；运行时通过行为栈切换处理逻辑见 [行为栈](/docs/basics/behavior-stack)。
+Implement `vivid.Actor` and handle messages in `OnReceive` to define an Actor the system can schedule. Both struct and functional forms are available. See [Creation and lifecycle](/docs/basics/lifecycle) for creation, and [Behavior stack](/docs/basics/behavior-stack) for runtime handler changes.
 
-## Actor 接口
+## Actor interface
 
-可被调度的 Actor 必须实现 **`vivid.Actor`** 接口：
+A schedulable Actor implements **`vivid.Actor`**:
 
 ```go
 type Actor interface {
@@ -15,13 +15,15 @@ type Actor interface {
 }
 ```
 
-框架在每次向该 Actor 投递消息时，会调用当前**行为**（默认即为该 `OnReceive`），并注入当次消息对应的 `ActorContext`。在 `OnReceive` 内应通过 **`ctx.Message()`** 获取当前消息并做类型分支处理。当前 Actor 的引用可通过 **`ctx.Ref()`** 获取，便于在组合 Actor 或向子 Actor、调度器传递自身引用。若在处理过程中发生 **panic**，框架会捕获并视为该 Actor 的故障，交由父级的 [监督策略](/docs/config/supervision) 处理（等同于主动调用 **Failed**）；因此应尽量在业务逻辑中恢复可预期错误，或显式调用 **ctx.Failed(fault)** 上报。
+For each message, the framework invokes the current behavior (OnReceive by default) with an ActorContext for that message. Use **`ctx.Message()`** to inspect it and branch on type. **`ctx.Ref()`** returns the current Actor's reference for composition or passing to children and schedulers.
 
-## 实现方式
+If handling panics, the framework catches it as an Actor failure and invokes the parent's [supervision strategy](/docs/config/supervision), equivalent to explicitly calling Failed. Handle expected business errors in application logic or report failures with **`ctx.Failed(fault)`**.
 
-### 结构体实现
+## Implementation styles
 
-推荐用结构体实现 `Actor`，便于携带状态与依赖：
+### Struct implementation
+
+A struct is recommended for Actors with state or dependencies:
 
 ```go
 type MyActor struct {
@@ -31,20 +33,20 @@ type MyActor struct {
 func (a *MyActor) OnReceive(ctx vivid.ActorContext) {
     switch msg := ctx.Message().(type) {
     case *vivid.OnLaunch:
-        // 初始化
+        // Initialize.
     case *MyRequest:
         ctx.Reply(a.dependency.Handle(msg))
     default:
-        // 忽略或记录未知类型
+        // Ignore or log unknown types.
     }
 }
 ```
 
-同一类型的不同实例可被多次创建为不同 Actor，彼此状态隔离。
+Separate instances of the same type can be created as different Actors with isolated state.
 
-### 函数式实现（ActorFN）
+### Functional implementation with ActorFN
 
-无状态或逻辑简单时，可使用 **`vivid.ActorFN`**，无需定义新类型：
+For stateless or simple logic, **`vivid.ActorFN`** avoids defining a new type:
 
 ```go
 actor := vivid.ActorFN(func(ctx vivid.ActorContext) {
@@ -54,4 +56,4 @@ actor := vivid.ActorFN(func(ctx vivid.ActorContext) {
 })
 ```
 
-适用于一次性、无状态的处理器；需要状态时请用结构体实现。运行时通过 **Become** / **UnBecome** 切换消息处理逻辑见进阶 [行为栈](/docs/basics/behavior-stack)。
+This suits one-off, stateless handlers. Use a struct when state is required. See [Behavior stack](/docs/basics/behavior-stack) for Become / UnBecome at runtime.

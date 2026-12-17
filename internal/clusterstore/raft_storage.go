@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/kercylan98/vivid"
 )
 
 const (
@@ -31,6 +33,7 @@ var (
 // 成员编号必须非零且角色互斥，普通 NodeID 须属于成员，待接纳副本由 Bootstrap 单独绑定。
 // Version 为 0 时使用初始版本 1，不支持直接修改成员配置。
 type RaftConfig struct {
+	Storage      vivid.ClusterStorageOptions // 同一初始组内不可改变的容量策略，参与持久化身份与通信指纹
 	GroupID      string
 	NodeID       uint64
 	Version      uint64

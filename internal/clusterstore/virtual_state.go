@@ -8,9 +8,10 @@ import (
 )
 
 const (
-	virtualStatePrefix   = "vstate:"
-	virtualStateHeader   = 8 + 16 // 归属代次和会话身份
-	MaxVirtualStateBytes = 64 << 10
+	virtualStatePrefix       = "vstate:"
+	virtualStateHeader       = 8 + 16                             // 归属代次和会话身份
+	DefaultVirtualStateBytes = 64 << 10                           // 默认业务保护额度，协议硬上限独立
+	maxVirtualStateBytes     = maxValueBytes - virtualStateHeader // 协议硬边界，业务保护值由集群策略决定
 )
 
 var ErrInvalidVirtualState = errors.New("invalid virtual actor state")
@@ -27,7 +28,7 @@ func VirtualStateKey(kind, name string) (string, error) {
 // VirtualStateCommand 固定发起写入的激活身份；续约不改变会话身份。
 func VirtualStateCommand(o VirtualOwnership, expected uint64, data []byte) (Command, error) {
 	key, err := VirtualStateKey(o.Kind, o.Name)
-	if err != nil || !validVirtualOwner(o.Owner) || o.Generation == 0 || len(data) > MaxVirtualStateBytes {
+	if err != nil || !validVirtualOwner(o.Owner) || o.Generation == 0 || len(data) > maxVirtualStateBytes {
 		return Command{}, ErrInvalidVirtualState
 	}
 	value := make([]byte, virtualStateHeader+len(data))
@@ -38,7 +39,7 @@ func VirtualStateCommand(o VirtualOwnership, expected uint64, data []byte) (Comm
 }
 
 func validVirtualState(key string, value []byte) bool {
-	if !validKey(key) || !strings.HasPrefix(key, virtualStatePrefix) || len(value) < virtualStateHeader || len(value) > virtualStateHeader+MaxVirtualStateBytes {
+	if !validKey(key) || !strings.HasPrefix(key, virtualStatePrefix) || len(value) < virtualStateHeader || len(value) > virtualStateHeader+maxVirtualStateBytes {
 		return false
 	}
 	// 全零来源仅表示离线恢复的新组初始数据，不携带旧归属或会话身份。

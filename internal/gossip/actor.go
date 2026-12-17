@@ -27,13 +27,18 @@ var (
 )
 
 // New 构造 gossip Actor。seeds 为可选种子节点引用，空时以单节点身份直接进入 Up；非空时进入 Joining 并向 seeds 发起加入。
-func New(options *vivid.ActorSystemClusterOptions) *Actor {
-	return &Actor{opts: options, readiness: newReadiness()}
+func New(options *vivid.ActorSystemClusterOptions, onInstance ...func(string)) *Actor {
+	a := &Actor{opts: options, readiness: newReadiness()}
+	if len(onInstance) > 0 {
+		a.onInstance = onInstance[0]
+	}
+	return a
 }
 
 // Actor 实现基于 gossip 的集群发现与视图同步：维护本节点 Information、集群视图（成员列表+版本向量），
 // 通过状态机事件驱动生命周期，处理 Ping/Pong 与周期 gossip。
 type Actor struct {
+	onInstance          func(string)                     // 由运行时在每次初始化完成后同步更新本地实例绑定
 	opts                *vivid.ActorSystemClusterOptions // 配置选项
 	seeds               []vivid.ActorRef                 // 种子节点引用列表
 	info                *endpoint.Information            // 本节点的实例信息（ID、Ref、Status），状态迁移与 Ping/Pong 时写回视图。
@@ -101,6 +106,10 @@ func (a *Actor) OnPrelaunch(ctx vivid.PrelaunchContext) error {
 	a.info.DataCenter = a.opts.DataCenter
 	if !a.view.Members().Upsert(a.info) {
 		return vivid.ErrorException.WithMessage("prelaunch failed, unexpected error")
+	}
+
+	if a.onInstance != nil {
+		a.onInstance(a.info.ID())
 	}
 
 	// 初始化当前的协调者节点 ID

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load', 'MultiRegion')]
+    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load', 'MultiRegion', 'StorageMix')]
     [string] $Mode = 'Acceptance',
     [ValidateRange(1, 100)] [int] $Count = 1,
     [ValidatePattern('^(off|0|[1-9][0-9]{0,17})$')] [string] $Seed = '1',
@@ -12,6 +12,11 @@ param(
     [ValidateRange(2, 256)] [int] $LoadActors = 8,
     [ValidateRange(1, 16)] [int] $LoadWorkers = 2,
     [ValidateRange(0, 100)] [int] $RegionDelayMilliseconds = 50,
+    [ValidateRange(1, 32768)] [int] $StorageMixRecords = 128,
+    [ValidateRange(64, 1048576)] [int] $StorageMixValueBytes = 4096,
+    [ValidateRange(4, 4096)] [int] $StorageMixOperations = 16,
+    [ValidateRange(1, 100)] [int] $StorageMixDelayMilliseconds = 10,
+    [ValidateRange(1, 134217728)] [int] $StorageMixCapacityBytes = 16777216,
     [string] $OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ('vivid-validation-' + [guid]::NewGuid()))
 )
 
@@ -33,6 +38,10 @@ $summary = [ordered]@{
     loadSeconds = $LoadSeconds; loadActors = $LoadActors; loadWorkers = $LoadWorkers
     loadReport = $null; heapProfile = $null
     regionDelayMilliseconds = $RegionDelayMilliseconds; multiRegionReport = $null
+    storageMixRecords = $StorageMixRecords; storageMixValueBytes = $StorageMixValueBytes
+    storageMixOperations = $StorageMixOperations; storageMixDelayMilliseconds = $StorageMixDelayMilliseconds
+    storageMixCapacityBytes = $StorageMixCapacityBytes
+    storageMixReport = $null; storageMixChart = $null
     command = @(); exitCode = $null; packagesPassed = 0; testsPassed = 0
     failedTests = @(); missingScenarios = @(); error = $null
 }
@@ -70,7 +79,9 @@ $previousDirectory = Get-Location
 $savedEnvironment = @{}
 foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'VIVID_STORAGE_ACCEPTANCE_ROUNDS', 'VIVID_STORAGE_ACCEPTANCE_SEED',
     'VIVID_LOAD_ACCEPTANCE_DURATION', 'VIVID_LOAD_ACCEPTANCE_ACTORS', 'VIVID_LOAD_ACCEPTANCE_WORKERS', 'VIVID_LOAD_ACCEPTANCE_SEED',
-    'VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE', 'VIVID_MULTIREGION_ACCEPTANCE', 'VIVID_MULTIREGION_DELAY_MS')) {
+    'VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE', 'VIVID_MULTIREGION_ACCEPTANCE', 'VIVID_MULTIREGION_DELAY_MS',
+    'VIVID_STORAGE_MIX_ACCEPTANCE', 'VIVID_STORAGE_MIX_RECORDS', 'VIVID_STORAGE_MIX_VALUE_BYTES',
+    'VIVID_STORAGE_MIX_OPERATIONS', 'VIVID_STORAGE_MIX_DELAY_MS', 'VIVID_STORAGE_MIX_CAPACITY_BYTES')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
@@ -78,6 +89,16 @@ try {
     Set-Location $repo
     # 显式入口之外始终禁用地域演练，避免继承调用方环境而隐式增加运行成本。
     Remove-Item Env:VIVID_MULTIREGION_ACCEPTANCE -ErrorAction SilentlyContinue
+    Remove-Item Env:VIVID_STORAGE_MIX_ACCEPTANCE -ErrorAction SilentlyContinue
+    if ($Mode -eq 'StorageMix') {
+        if ($Count -ne 1) { throw '混合存储验收使用一个集群运行，Count 必须为 1。' }
+        $env:VIVID_STORAGE_MIX_ACCEPTANCE = '1'
+        $env:VIVID_STORAGE_MIX_RECORDS = "$StorageMixRecords"
+        $env:VIVID_STORAGE_MIX_VALUE_BYTES = "$StorageMixValueBytes"
+        $env:VIVID_STORAGE_MIX_OPERATIONS = "$StorageMixOperations"
+        $env:VIVID_STORAGE_MIX_DELAY_MS = "$StorageMixDelayMilliseconds"
+        $env:VIVID_STORAGE_MIX_CAPACITY_BYTES = "$StorageMixCapacityBytes"
+    }
     if ($Mode -eq 'MultiRegion') {
         if ($Count -ne 1) { throw '三地域演练使用一个集群连续运行，Count 必须为 1。' }
         $env:VIVID_MULTIREGION_ACCEPTANCE = '1'
@@ -123,12 +144,12 @@ try {
         switch ($Mode) {
             'Checkptr' {
                 $goArguments += '-gcflags=all=-d=checkptr=2'
-                $packages = @('./internal/clusterstore', './internal/actor')
+                $packages = @('.', './internal/clusterstore', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/future', './pkg/testkit', './pkg/metrics/...')
             }
             'Race' { $goArguments += '-race' }
             'Acceptance' {
-                $packages = @('./internal/actor', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin')
-                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $packages = @('.', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/future', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin', './pkg/testkit', './pkg/metrics/...')
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestTopic_.*|TestStream_.*|TestAsync_.*|TestAsyncMailbox_.*|TestFuture_ObserveConcurrentCompletion|TestDelivery.*|TestConsumer_.*|TestKit_.*|TestProbe_.*|TestHistogram_.*|TestPrometheus_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestStoragePolicy_.*|TestClusterStorage_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -137,6 +158,10 @@ try {
             'MultiRegion' {
                 $packages = @('./internal/actor')
                 $goArguments += '-run=^TestClusterAcceptance_MultiRegion$'
+            }
+            'StorageMix' {
+                $packages = @('./internal/actor')
+                $goArguments += '-run=^TestClusterAcceptance_StorageMix$'
             }
         }
         $goArguments += $packages
@@ -153,6 +178,7 @@ try {
         $passedTests = [Collections.Generic.HashSet[string]]::new()
         $loadOutput = [Text.StringBuilder]::new()
         $regionOutput = [Text.StringBuilder]::new()
+        $storageMixOutput = [Text.StringBuilder]::new()
         foreach ($line in [IO.File]::ReadLines($stdoutPath)) {
             $event = $line | ConvertFrom-Json
             if ($Mode -eq 'Load' -and $event.Test -eq 'TestClusterAcceptance_ContinuousLoad' -and $event.Output) {
@@ -160,6 +186,9 @@ try {
             }
             if ($Mode -eq 'MultiRegion' -and $event.Test -eq 'TestClusterAcceptance_MultiRegion' -and $event.Output) {
                 [void]$regionOutput.Append($event.Output)
+            }
+            if ($Mode -eq 'StorageMix' -and $event.Test -eq 'TestClusterAcceptance_StorageMix' -and $event.Output) {
+                [void]$storageMixOutput.Append($event.Output)
             }
             if ($event.Action -eq 'pass') {
                 if ($event.Test) { $summary.testsPassed++; [void]$passedTests.Add($event.Test) }
@@ -230,11 +259,130 @@ try {
             }
             if ($attempts -ne $report.audited) { throw '三地域演练未逐项核对全部业务操作。' }
         }
+        if ($Mode -eq 'StorageMix') {
+            $mixMatches = [regex]::Matches($storageMixOutput.ToString(), 'VIVID_STORAGE_MIX_REPORT (\{[^\r\n]*\})')
+            if ($mixMatches.Count -ne 1) { throw '混合存储验收没有产生唯一报告。' }
+            $report = $mixMatches[0].Groups[1].Value | ConvertFrom-Json
+            $summary.storageMixReport = 'storage-mix-report.json'
+            $report | ConvertTo-Json -Depth 14 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.storageMixReport)
+            if (-not $passedTests.Contains('TestClusterAcceptance_StorageMix')) { throw '混合存储验收未通过；保留原始报告用于诊断。' }
+            if ($report.records -ne $StorageMixRecords -or $report.value_bytes -ne $StorageMixValueBytes -or
+                $report.operations_per_kind_per_phase -ne $StorageMixOperations -or $report.delay_milliseconds -ne $StorageMixDelayMilliseconds -or
+                $report.storage_policy.Bytes -ne $StorageMixCapacityBytes -or $report.storage_policy.Entries -ne [Math]::Max(32768, $StorageMixRecords + 8) -or
+                $report.storage_policy.ValueBytes -ne 1048576 -or $report.storage_policy.ActorStateBytes -ne 65536 -or
+                $report.prefill_bytes -gt $StorageMixCapacityBytes) {
+                throw '混合存储报告参数与本次调用不一致。'
+            }
+            $expected = @('baseline', 'slow_persistence', 'persistence_recovered', 'compaction', 'coordinator_stopped', 'coordinator_recovered', 'host_partition', 'host_recovered')
+            if (($report.phases.name -join ',') -ne ($expected -join ',') -or $report.compactions -ne 3 -or
+                $report.original_wal_restarts -ne 1 -or $report.automatic_takeovers -ne 1 -or
+                $report.audited_records -ne $StorageMixRecords -or $report.audited_actors -ne [Math]::Min(8, $StorageMixRecords) -or
+                $report.synthetic_persistence_completion_waits -lt 1 -or $report.persistence_calls -lt 1 -or $report.resources.Count -ne 9) {
+                throw '混合存储报告缺少压缩、真实持久化、原 WAL 重启、接管或最终模型核对证据。'
+            }
+            foreach ($phase in $report.phases) {
+                foreach ($kind in @('shared_store_write', 'actor_state_save', 'ownership_check')) {
+                    $series = $phase.series.$kind
+                    if ($series.latency_nanoseconds.Count -ne $StorageMixOperations -or $series.confirmed -lt 1 -or
+                        $series.confirmed + $series.unknown + $series.failed -ne $StorageMixOperations -or $phase.seconds -le 0 -or
+                        ($kind -eq 'ownership_check' -and $series.unknown -ne 0)) {
+                        throw "阶段 $($phase.name) 的 $kind 缺少实际完成与完整延迟样本。"
+                    }
+                }
+            }
+            # 离线图表直接使用同份原始报告，不加载远程脚本或估算尾延迟。
+            $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 14 -Compress)))
+            $chart = @'
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vivid 混合存储验收</title><style>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:auto;padding:24px;max-width:1150px}p{line-height:1.7}svg{width:100%;height:auto;border:1px solid #8885;border-radius:8px}text{fill:currentColor;font-size:12px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:right;border-bottom:1px solid #8885;padding:8px}th:first-child,td:first-child{text-align:left}.scroll{overflow:auto}select{padding:8px}small{opacity:.75}h1{font-size:24px}.legend span{display:inline-block;margin:12px}
+</style><h1>Vivid 混合存储验收</h1><p id="parameters"></p>
+<p>同一 TCP/WAL 共识组中并发运行集群共享存储写入、虚拟 Actor 状态保存与归属一致性复核。延迟包含失败及结果未知的原请求，不包含后续只读核对；吞吐按本阶段墙钟时间计算确认操作数。有限样本不代表容量上限或尾延迟保证。慢持久化阶段延迟真实 Save/Sync 完成后的发布边界，并非物理磁盘延迟模型。</p>
+<label>比较指标 <select id="measure"><option value="median">请求延迟中位数（毫秒）</option><option value="throughput">确认吞吐（次/秒）</option><option value="samples">实际延迟样本数</option></select></label>
+<div class="legend"><span style="color:#4788ef">● 共享存储写入</span><span style="color:#dc8534">● Actor 状态保存</span><span style="color:#32aa83">● 归属复核</span></div><div id="operations"></div>
+<h2>资源采样</h2><div class="legend"><span style="color:#4788ef">● 堆分配（MiB）</span><span style="color:#dc8534">● WAL（MiB）</span></div><div id="memory"></div><p>自然堆采样，未主动 GC；WAL 大小不包含独立快照目录。压缩后 WAL 下降不表示完整持久化占用下降。</p>
+<div class="scroll"><table><thead><tr><th>阶段/操作</th><th>样本</th><th>确认</th><th>未知</th><th>失败</th><th>只读核对</th><th>最小 ms</th><th>中位 ms</th><th>最大 ms</th><th>确认/秒</th></tr></thead><tbody id="rows"></tbody></table></div>
+<h2>资源明细</h2><div class="scroll"><table><thead><tr><th>采样阶段</th><th>堆 MiB</th><th>堆对象</th><th>goroutine</th><th>WAL MiB</th></tr></thead><tbody id="resources"></tbody></table></div><script>
+const report=JSON.parse(atob('__PAYLOAD__')), kinds=['shared_store_write','actor_state_save','ownership_check'], colors=['#4788ef','#dc8534','#32aa83'];
+const median=a=>{const x=[...a].sort((a,b)=>a-b);return x.length%2?x[x.length>>1]:(x[x.length/2-1]+x[x.length/2])/2}, fix=n=>Number(n).toFixed(3);
+document.getElementById('parameters').textContent=`预填 ${report.records} 条 × ${report.value_bytes} 字节，含键前缀共 ${report.prefill_bytes} 字节；组容量 ${report.storage_policy.Bytes} 字节、${report.storage_policy.Entries} 条。每阶段每类 ${report.operations_per_kind_per_phase} 次。持久化完成延迟 ${report.delay_milliseconds} 毫秒，实际经过 ${report.synthetic_persistence_completion_waits} 次；压缩 ${report.compactions} 节点，原 WAL 重启 ${report.original_wal_restarts} 次，自动接管 ${report.automatic_takeovers} 次。`;
+function bars(target,labels,values,palette){const W=1050,H=labels.length*53+35,max=Math.max(1,...values.flat()),parts=[`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="各阶段指标比较">`];labels.forEach((name,i)=>{parts.push(`<text x="8" y="${i*53+25}">${name}</text>`);values[i].forEach((n,j)=>{const y=i*53+8+j*13;parts.push(`<rect x="180" y="${y}" width="${n/max*730}" height="10" fill="${palette[j]}"/><text x="${185+n/max*730}" y="${y+10}">${fix(n)}</text>`)});});parts.push('</svg>');document.getElementById(target).innerHTML=parts.join('')}
+function draw(){const mode=document.getElementById('measure').value;bars('operations',report.phases.map(p=>p.name),report.phases.map(p=>kinds.map(k=>mode==='median'?median(p.series[k].latency_nanoseconds)/1e6:mode==='throughput'?p.series[k].confirmed/p.seconds:p.series[k].latency_nanoseconds.length)),colors)}
+document.getElementById('measure').onchange=draw;draw();bars('memory',report.resources.map(p=>p.phase),report.resources.map(p=>[p.heap_alloc_bytes/2**20,p.wal_bytes/2**20]),colors);
+document.getElementById('rows').innerHTML=report.phases.flatMap(p=>kinds.map(k=>{const s=p.series[k],a=s.latency_nanoseconds;return `<tr><td>${p.name}/${k}</td><td>${a.length}</td><td>${s.confirmed}</td><td>${s.unknown}</td><td>${s.failed}</td><td>${s.read_checks}</td><td>${fix(Math.min(...a)/1e6)}</td><td>${fix(median(a)/1e6)}</td><td>${fix(Math.max(...a)/1e6)}</td><td>${fix(s.confirmed/p.seconds)}</td></tr>`})).join('');
+document.getElementById('resources').innerHTML=report.resources.map(p=>`<tr><td>${p.phase}</td><td>${fix(p.heap_alloc_bytes/2**20)}</td><td>${p.heap_objects}</td><td>${p.goroutines}</td><td>${fix(p.wal_bytes/2**20)}</td></tr>`).join('');
+</script></html>
+'@
+            $summary.storageMixChart = 'storage-mix-chart.html'
+            $chart.Replace('__PAYLOAD__', $payload) | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.storageMixChart)
+        }
         if ($Mode -eq 'Acceptance') {
             # go test 在表达式未命中测试时也成功；逐项检查，避免验收场景被静默删除。
             $required = @(
                 '^TestClient_NodeLifecycle$',
                 '^TestSystem_ClusterFacade$',
+                '^TestTopic_LocalAtomicAdmissionAndOwnership$',
+                '^TestConsumer_ForwardDuringRestart$',
+                '^TestKit_RemoteProbeUsesRealCodecAndSender$',
+                '^TestKit_CleanupStopsOwnedSystemAndProbe$',
+                '^TestProbe_OverflowIsSticky$',
+                '^TestHistogram_ConcurrentSnapshotIsCoherent$',
+                '^TestPrometheus_FullStatisticsAndStableFormat$',
+                '^TestPrometheus_ActorMetricsThroughHTTP$',
+                '^TestTopic_ActorRestartReleasesUnacknowledged$',
+                '^TestDelivery_ActorRestartRedeliversUnconfirmed$',
+                '^TestDelivery_ConsumerRegisteredDuringRestart$',
+                '^TestDelivery_StreamClosePreservesPending$',
+                '^TestStream_CloseCancelsBlockedSink$',
+                '^TestStream_CloseCancelsActorSink$',
+                '^TestAsync_RequestCorrelationAndReentrancy$',
+                '^TestAsync_CapacityIncludesReadyContinuationsAndRunningTasks$',
+                '^TestAsync_CancelAndCallbackQueueHoldAdmission$',
+                '^TestAsync_DeferredReplyTCPAndOnce$',
+                '^TestAsync_DeferredTimeoutAndActorCleanup$',
+                '^TestAsync_RestartDropsOldContinuationAndHandles$',
+                '^TestAsync_AdmissionRejectsBeforeDispatchAndSharesReplyBudget$',
+                '^TestAsync_CustomMailboxAndInvalidOptions$',
+                '^TestAsync_VirtualIdleRetainsPendingAndBoundedContinuation$',
+                '^TestAsync_VirtualOwnershipFencesCompletion$',
+                '^TestAsync_CallbackPanicUsesSupervision$',
+                '^TestAsync_TaskContextDistinguishesDeadlineAndCancel$',
+                '^TestAsync_TCPRequestCancellationDoesNotRepeatBusiness$',
+                '^TestAsync_RequestTimeoutAndStopWhileNonReentrant$',
+                '^TestAsyncMailbox_PausePriorityAndOrdinaryFairness$',
+                '^TestAsyncMailbox_SuspensionDoesNotUndoExplicitPause$',
+                '^TestFuture_ObserveConcurrentCompletion$',
+                '^TestDelivery_TCPLostConfirmationNeverRedeliversWithinSession$',
+                '^TestDelivery_TCPReceiverCreditAndMultipleProducers$',
+                '^TestDelivery_TCPPartitionRecovery$',
+                '^TestDelivery_DurableProducerReopenKeepsIdentityAndOrder$',
+                '^TestDelivery_SystemRestartAndActorRestartCleanup$',
+                '^TestDelivery_StreamSinkWaitsForBusinessConfirmation$',
+                '^TestOutbox_ProcessCrash$',
+                '^TestOutbox_RecoveryLockAndCorruption$',
+                '^TestDeliveryProducer_StorageFailureStopsWithoutFalseConfirmation$',
+                '^TestMailboxAdmission_LocalAskTryTellAndSystemStop$',
+                '^TestMailboxAdmission_CustomConsumerForwarding$',
+                '^TestMailboxAdmission_PrelaunchConsumerWaitsForRegistration$',
+                '^TestMailboxAdmission_PlainTellDoesNotInjectFutureErrors$',
+                '^TestMailboxAdmission_TCPAskRejectsImmediately$',
+                '^TestMailboxAdmission_VirtualLocalAndRoutedBackpressure$',
+                '^TestBoundedMailbox_ConcurrentAdmissionAndRejection$',
+                '^TestTopic_TCPFanoutAndPartialFailure$',
+                '^TestTopic_LostReplyCancellationAndStop$',
+                '^TestTopic_TCPProtocolBoundary$',
+                '^TestTopic_GossipRestartRefreshesTargetInstance$',
+                '^TestTopic_ActorRestartRollbackAndReplacement$',
+                '^TestTopic_TCPPartitionRecovery$',
+                '^TestTopic_StreamSourceAndActorSink$',
+                '^TestTopic_StreamPublisher$',
+                '^TestStream_MapAsyncOrderAndBound$',
+                '^TestStream_CancelClosesBlockedSource$',
+                '^TestStream_ActorSinkWaitsForReply$',
+                '^TestProtocolRoundTripAndBounds$',
+                '^TestStoragePolicy_IdentityRecoveryAndSnapshotInstall$',
+                '^TestStoragePolicy_BackupAllowsNewGroupCapacity$',
+                '^TestClusterStore_CapacityPolicyLearnerSnapshotAndRestart$',
                 '^TestClusterStore_PublicTCPAndRecovery$',
                 '^TestClusterStore_TCPLostReplyNeverRetries$',
                 '^TestClusterStore_TCPPartitionAndLeaderRecovery$',

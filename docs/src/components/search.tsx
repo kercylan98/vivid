@@ -10,25 +10,24 @@ import {
   SearchDialogList,
   SearchDialogOverlay,
   type SharedProps,
-  TagsList,
-  TagsListItem,
 } from 'fumadocs-ui/components/dialog/search';
 import { useDocsSearch } from 'fumadocs-core/search/client';
 import { create } from '@orama/orama';
 import { useI18n } from 'fumadocs-ui/contexts/i18n';
-import { useState } from 'react';
 
 // https://fumadocs.nodejs.cn/docs/headless/search/orama#tag-filter
-function initOrama(locale?: string) {
+async function initOrama(locale?: string) {
   return create({
     schema: { _: 'string' },
-    language: 'english', // Orama 不支持 chinese，cn 分词由服务端/静态索引已处理好
+    language: 'english',
+    components: locale === 'zh' ? {
+      tokenizer: (await import('@orama/tokenizers/mandarin')).createTokenizer(),
+    } : undefined,
   });
 }
 
 export default function DefaultSearchDialog(props: SharedProps) {
-  const { locale } = useI18n(); // (optional) for i18n
-  const [tag, setTag] = useState<string | undefined>();
+  const { locale } = useI18n();
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
   // 开发用 API 路由，生产用构建时生成的静态文件
   const from =
@@ -36,7 +35,6 @@ export default function DefaultSearchDialog(props: SharedProps) {
       ? `${basePath}/api/search`
       : `${basePath}/search-index.json`;
   const { search, setSearch, query } = useDocsSearch({
-    tag,
     type: 'static',
     from,
     initOrama,
@@ -54,11 +52,10 @@ export default function DefaultSearchDialog(props: SharedProps) {
           <SearchDialogClose />
         </SearchDialogHeader>
         <SearchDialogList items={query.data !== 'empty' ? query.data : null} />
-        <SearchDialogFooter className="flex flex-row">
-          <TagsList tag={tag} onTagChange={setTag}>
-            <TagsListItem value="my-value">My Value</TagsListItem>
-          </TagsList>
-        </SearchDialogFooter>
+        {query.error ? <p role="alert" className="px-4 py-2 text-sm text-fd-muted-foreground">
+          {locale === 'zh' ? '搜索暂时不可用，请通过目录浏览。' : 'Search is unavailable. Browse the sidebar instead.'}
+        </p> : null}
+        <SearchDialogFooter />
       </SearchDialogContent>
     </SearchDialog>
   );

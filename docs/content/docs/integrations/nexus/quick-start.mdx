@@ -1,30 +1,29 @@
 ---
-title: 快速开始
-description: Nexus 安装、依赖与最小示例
+title: Quick Start
+description: Install Nexus and create a minimal session handler
 ---
 
-## 前置条件
+## Prerequisites
 
-- **Go**：1.27+
-- **Vivid**：需先引入 [vivid](https://github.com/kercylan98/vivid) 并完成 Actor 系统初始化
+- **Go**: 1.27+
+- **Vivid**: add [vivid](https://github.com/kercylan98/vivid) and initialize an Actor system.
 
-## 安装
+## Installation
 
 ```bash
 go get github.com/kercylan98/vivid-nexus
 ```
 
-## 最小示例
+## Minimal example
 
-1. 实现 **Session**（底层连接抽象，需 `io.ReadWriteCloser` + `GetSessionId() string`）。
-2. 实现 **SessionActor**（OnConnected / OnDisconnected / OnMessage），或使用 **SessionActorProviderFN** 提供实例。
-3. 使用 **nexus.New(provider, options...)** 创建 Nexus，将 Session 通过 **TakeoverSession(session)** 或 **Tell(nexusRef, session)** 托管。
+1. Implement **Session**: `io.ReadWriteCloser` plus `GetSessionId() string`.
+2. Implement **SessionActor** (OnConnected / OnDisconnected / OnMessage) and supply instances, for example with **SessionActorProviderFN**.
+3. Create Nexus with **nexus.New(provider, options...)**. Hand off Sessions through **TakeoverSession(session)** or **Tell(nexusRef, session)**.
 
 ```go
 package main
 
 import (
-	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid-nexus"
 	"github.com/kercylan98/vivid/pkg/bootstrap"
 )
@@ -45,7 +44,8 @@ func main() {
 	}
 
 	ref := system.Spawn(nil, n)
-	// 当有新连接时：将实现 Session 的连接 Tell 给 ref，或调用 n.TakeoverSession(session)
+	// Tell a new connection implementing Session to ref,
+	// or call n.TakeoverSession(session).
 	_ = ref
 }
 
@@ -54,25 +54,25 @@ type MySessionActor struct{}
 func (a *MySessionActor) OnConnected(ctx nexus.SessionContext) {}
 func (a *MySessionActor) OnDisconnected(ctx nexus.SessionContext) {}
 func (a *MySessionActor) OnMessage(ctx nexus.SessionContext, message []byte) {
-	ctx.Send(message) // 回显
+	ctx.Send(message) // Echo.
 }
 ```
 
-## 托管会话
+## Handing off sessions
 
-- **TakeoverSession(session)**：在拿到 Nexus 的 operator 引用后调用，将 Session 交给 Nexus 托管；同 ID 会替换旧会话。
-- 或将 **Session** 通过 **Tell(nexusActorRef, session)** 发给 Nexus Actor，效果相同。
+- Call **TakeoverSession(session)** on the Nexus operator to manage the Session. The same ID replaces the old session.
+- Sending a **Session** with **Tell(nexusActorRef, session)** has the same effect.
 
-## 操作会话
+## Session operations
 
-通过同一 Nexus 实例（operator）可并发安全地：
+The same Nexus instance (operator) supports concurrency-safe operations:
 
-- **Close(sessionId)**：关闭指定会话
-- **Send(sessionId, message)**：向指定会话写数据
-- **SendTo(sessionIds, message, errorHandler...)**：向多个会话发送
-- **Broadcast(message, errorHandler...)**：向当前所有托管会话广播
+- **Close(sessionId)**: close a session.
+- **Send(sessionId, message)**: write to a session.
+- **SendTo(sessionIds, message, errorHandler...)**: send to several sessions.
+- **Broadcast(message, errorHandler...)**: broadcast to all currently managed sessions.
 
-## 下一步
+## Next steps
 
-- [核心接口](/docs/integrations/nexus/interfaces) — Session、SessionContext、SessionActor、SessionReader 约定
-- [配置](/docs/integrations/nexus/config) — SessionReaderProvider、Options
+- [Core Interfaces](/docs/integrations/nexus/interfaces) — Session, SessionContext, SessionActor, SessionReader
+- [Configuration](/docs/integrations/nexus/config) — SessionReaderProvider and Options

@@ -2,7 +2,7 @@ package vivid
 
 import "context"
 
-// ClusterStore 提供命名空间内的强一致 KV 操作，可并发使用，句柄可在系统启动前取得。
+// ClusterStore 提供命名空间内的集群共享存储，可并发使用，句柄可在系统启动前取得。
 // 无期限的 Context 使用 5 秒总预算；取消或超时不撤销已提交或在途的写入。
 // 方法同步等待，不提供跨键事务；命名空间隔离键名，不提供租户认证。
 type ClusterStore interface {

@@ -1,4 +1,7 @@
 {
-  "title": "事件与生命周期",
-  "pages": ["events", "lifecycle"]
+  "title": "Membership events",
+  "pages": [
+    "events",
+    "lifecycle"
+  ]
 }

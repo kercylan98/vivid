@@ -1,118 +1,62 @@
 'use client';
 
-import { useTheme } from 'next-themes';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { useI18n } from 'fumadocs-ui/contexts/i18n';
 
-type MermaidProps = {
-  /** 图表代码（与 Fumadocs / remarkMdxMermaid 兼容） */
-  chart?: string;
-  /** 图表代码（兼容现有 MDX 使用的 diagram） */
-  diagram?: string;
-  title?: string;
-};
+type MermaidProps = { chart?: string; diagram?: string; title?: string };
+type Rendered = { svg: string; bindFunctions?: (element: HTMLElement) => void };
+type Diagrams = { light: Rendered; dark: Rendered };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const cache = new Map<string, Promise<any>>();
-
-function loadMermaid() {
-  const key = 'mermaid';
-  let p = cache.get(key);
-  if (!p) {
-    p = import('mermaid');
-    cache.set(key, p);
-  }
-  return p;
+// Mermaid 配置为模块级状态，串行生成两种静态视图，避免多个图表互相覆盖主题配置。
+let rendering: Promise<unknown> = Promise.resolve();
+function renderDiagrams(id: string, content: string): Promise<Diagrams> {
+  const result = rendering.then(async () => {
+    const mermaid = (await import('mermaid')).default;
+    const render = async (theme: 'default' | 'dark') => {
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'loose', fontFamily: 'inherit', themeCSS: 'margin: 0;', theme });
+      return mermaid.render(`mermaid-${id}-${theme}`, content);
+    };
+    return { light: await render('default'), dark: await render('dark') };
+  });
+  rendering = result.catch(() => {});
+  return result;
 }
 
 export function Mermaid({ chart, diagram, title }: MermaidProps) {
   const content = (diagram ?? chart ?? '').replaceAll('\\n', '\n').trim();
-  const id = useId().replace(/:/g, '');
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [result, setResult] = useState<{ svg: string; bind?: (el: HTMLElement) => void } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const { resolvedTheme } = useTheme();
-
-  const bindRef = useCallback(
-    (el: HTMLDivElement | null) => {
-      (containerRef as React.MutableRefObject<HTMLDivElement | null>).current = el;
-      if (el && result?.bind) result.bind(el);
-    },
-    [result?.bind],
-  );
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const { locale } = useI18n();
+  const [state, setState] = useState<{ content: string; diagrams?: Diagrams; error?: string }>();
+  const light = useRef<HTMLDivElement>(null);
+  const dark = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!content) return;
-    setError(null);
-    setResult(null);
     let cancelled = false;
+    void renderDiagrams(id, content).then(
+      (diagrams) => { if (!cancelled) setState({ content, diagrams }); },
+      (error: unknown) => { if (!cancelled) setState({ content, error: String(error) }); },
+    );
+    return () => { cancelled = true; };
+  }, [id, content]);
 
-    loadMermaid()
-      .then((mermaidModule) => {
-        if (cancelled) return;
-        const mermaid = mermaidModule.default;
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: 'loose',
-          fontFamily: 'inherit',
-          themeCSS: 'margin: 0;',
-          theme: resolvedTheme === 'dark' ? 'dark' : 'default',
-        });
-        const uniqueId = `mermaid-${id}-${resolvedTheme ?? 'light'}`;
-        return mermaid.render(uniqueId, content);
-      })
-      .then((rendered) => {
-        if (cancelled || !rendered) return;
-        const { svg, bindFunctions } = rendered;
-        setResult({ svg, bind: bindFunctions ?? undefined });
-      })
-      .catch((err) => {
-        if (!cancelled) setError(String(err?.message ?? err));
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [content, id, resolvedTheme]);
-
+  const current = state?.content === content ? state : undefined;
   useEffect(() => {
-    if (result?.bind && containerRef.current) result.bind(containerRef.current);
-  }, [result?.bind, result?.svg]);
+    if (light.current) current?.diagrams?.light.bindFunctions?.(light.current);
+    if (dark.current) current?.diagrams?.dark.bindFunctions?.(dark.current);
+  }, [current]);
 
-  if (error) {
-    return (
-      <div className="my-6 rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-950/30">
-        <p className="text-sm font-medium text-red-800 dark:text-red-200">Mermaid 渲染失败</p>
-        <pre className="mt-2 overflow-auto text-xs text-red-700 dark:text-red-300">{error}</pre>
-      </div>
-    );
-  }
-
-  if (!result?.svg) {
-    return (
-      <figure className="mermaid-figure my-6">
-        {title ? (
-          <figcaption className="mb-2 text-center text-sm text-zinc-500 dark:text-zinc-400">{title}</figcaption>
-        ) : null}
-        <div
-          className="mermaid-diagram flex min-h-[120px] items-center justify-center rounded-xl border border-[var(--color-fd-border)] bg-[var(--color-fd-muted)]/50 px-4 py-5"
-          aria-busy="true"
-        >
-          <span className="text-sm text-zinc-400 dark:text-zinc-500">加载图表…</span>
-        </div>
-      </figure>
-    );
-  }
-
-  return (
-    <figure className="mermaid-figure my-6">
-      {title ? (
-        <figcaption className="mb-2 text-center text-sm text-zinc-500 dark:text-zinc-400">{title}</figcaption>
-      ) : null}
-      <div
-        ref={bindRef}
-        className="mermaid-diagram flex justify-center rounded-xl border border-[var(--color-fd-border)] bg-[var(--color-fd-muted)]/30 px-4 py-5 [&>svg]:max-w-full [&>svg]:overflow-visible"
-        dangerouslySetInnerHTML={{ __html: result.svg }}
-      />
-    </figure>
-  );
+  return <figure className="mermaid-figure my-6">
+    {title ? <figcaption className="mb-2 text-center text-sm text-fd-muted-foreground">{title}</figcaption> : null}
+    {current?.error ? <div role="alert" className="rounded-xl border p-4 text-sm">
+      <p>{locale === 'en' ? 'Unable to render diagram' : '图表渲染失败'}</p>
+      <pre className="overflow-auto text-xs">{current.error}</pre>
+    </div> : current?.diagrams ? <>
+      {/* 主题切换只切换可见性，不重新解析和布局 Mermaid。 */}
+      <div ref={light} className="mermaid-diagram overflow-x-auto rounded-xl border p-5 dark:hidden [&>svg]:mx-auto [&>svg]:max-w-full" dangerouslySetInnerHTML={{ __html: current.diagrams.light.svg }} />
+      <div ref={dark} className="mermaid-diagram hidden overflow-x-auto rounded-xl border p-5 dark:block [&>svg]:mx-auto [&>svg]:max-w-full" dangerouslySetInnerHTML={{ __html: current.diagrams.dark.svg }} />
+    </> : <div aria-busy="true" className="flex min-h-[120px] items-center justify-center rounded-xl border p-5 text-sm text-fd-muted-foreground">
+      {locale === 'en' ? 'Loading diagram…' : '加载图表…'}
+    </div>}
+  </figure>;
 }

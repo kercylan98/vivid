@@ -1,0 +1,12 @@
+{
+  "title": "Actor fundamentals",
+  "pages": [
+    "implementing-actor",
+    "actor-ref",
+    "message-delivery",
+    "lifecycle",
+    "watch-unwatch",
+    "death-letter"
+  ],
+  "defaultOpen": true
+}

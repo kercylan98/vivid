@@ -262,7 +262,7 @@ func TestClusterBackup_ValidationAndCapacity(t *testing.T) {
 	for i := 0; store.bytes < maxStateBytes; i++ {
 		key, err := VirtualStateKey("capacity", fmt.Sprint(i))
 		require.NoError(t, err)
-		size := min(virtualStateHeader+MaxVirtualStateBytes, maxStateBytes-store.bytes-len(key))
+		size := min(virtualStateHeader+DefaultVirtualStateBytes, maxStateBytes-store.bytes-len(key))
 		require.GreaterOrEqual(t, size, virtualStateHeader)
 		store.records[key] = Record{Value: make([]byte, size), Revision: 1}
 		store.bytes += len(key) + size

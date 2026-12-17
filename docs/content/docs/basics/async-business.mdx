@@ -1,0 +1,110 @@
+---
+title: Asynchronous business logic
+description: Continue requests and tasks inside an Actor mailbox, with reentrancy, in-flight limits, and deferred replies.
+---
+
+`ctx.Async()` provides a bounded entry point for asynchronous business logic. Requests and tasks wait in the background; their results return to the owning Actor's mailbox, where continuations run serially. Applications do not need a separate correlation table or goroutines that access Actor state.
+
+## Nonblocking requests
+
+```go
+handle, err := ctx.Async().Request(worker, request,
+    func(ctx vivid.ActorContext, result vivid.AsyncResult) {
+        if result.Error != nil {
+            ctx.Reply(result.Error)
+            return
+        }
+        // Update Actor state in the mailbox and reply to the original sender.
+        ctx.Reply(result.Message)
+    }, 3*time.Second)
+if err != nil {
+    ctx.Reply(err)
+    return
+}
+requestID := handle.ID()
+_ = requestID // For logging, cancellation, and business correlation.
+```
+
+`Request` returns immediately after admission. `AsyncResult.ID` matches the handle's `ID()`. Each result queues its own continuation; completion and continuation order across requests is not guaranteed. Inside the continuation, `ctx.Sender()` retains the sender at the time the operation started, and `ctx.Message()` is the current `AsyncResult`.
+
+Omitting the timeout uses the Actor's default Ask timeout. An explicit nonpositive value follows Ask's unlimited-wait semantics. Requests use existing ActorRef routing for local, remote, and virtual Actors. Remote messages and replies require registered business codecs. Continuations and handles exist only locally.
+
+Do not call `Future.Result()`, `Wait()`, or wait on a handle's `Done()` inside `OnReceive`. These waits block the current mailbox, regardless of reentrancy settings.
+
+## Asynchronous tasks
+
+```go
+id := request.ID // Capture the required business values inside the callback.
+_, err := ctx.Async().Task(3*time.Second,
+    func(taskCtx context.Context) (vivid.Message, error) {
+        return repository.Load(taskCtx, id)
+    },
+    func(ctx vivid.ActorContext, result vivid.AsyncResult) {
+        if result.Error != nil {
+            ctx.Reply(result.Error)
+            return
+        }
+        ctx.Reply(result.Message)
+    })
+if err != nil {
+    ctx.Reply(err)
+}
+```
+
+`Task` requires a positive timeout and supplies a `context.Context` with a deadline. It runs in a separate goroutine; pass that context to database or HTTP clients. Tasks may access only explicitly supplied data. They must not retain or use ActorContext or directly change Actor state. Requests, task inputs, and results follow normal message ownership rules: after delivery, do not mutate objects still in use by the framework or application.
+
+A task panic produces `ErrorFutureUnexpected`; a continuation panic follows the Actor's supervision policy. Timeout produces `ErrorFutureTimeout`. Go code cannot be forcibly interrupted: a task that ignores cancellation keeps running and occupies async capacity until it actually exits.
+
+## Reentrancy and capacity
+
+```go
+ref, err := system.ActorOf(actor,
+    vivid.WithActorAsyncCapacity(64),
+    vivid.WithActorAsyncReentrancy(false),
+    vivid.WithActorMailboxCapacity(128),
+)
+```
+
+By default, ordinary messages continue while async operations wait; all behaviors and continuations still execute serially. With `WithActorAsyncReentrancy(false)`, ordinary messages pause while any request or task awaits continuation. System control messages and async continuations can still run. This does not lock other Actors or prevent cyclic waits between Actors.
+
+Async waiting is independent of an explicit mailbox pause. Completion does not resume an explicitly paused mailbox; results are retained until it resumes. Reserved continuation capacity allows admitted operations to complete even when the ordinary mailbox is full.
+
+Each Actor lifetime has **64** shared async slots by default. The configurable range is **1–32768**, with zero selecting the default; each node has a total limit of **32768**. Requests, tasks, results awaiting continuation, and unfinished deferred replies share these slots. Exhaustion returns `ErrorAsyncOverloaded`: rejected requests are not sent and rejected tasks do not start. `ctx.Async().Stats()` reports the current entry point's `Pending` and `Capacity`.
+
+Slots limit operation counts, not memory used by messages, results, or task allocations. Ordinary `Ask`, `Entrust`, and `PipeTo` retain their existing semantics and are outside this quota. Default, bounded, and virtual Actor mailboxes support request/task continuations. Custom mailboxes return `ErrorAsyncMailboxUnsupported`; deferred replies and existing Future / PipeTo operations remain available.
+
+## Deferred replies
+
+```go
+reply, err := ctx.Async().DeferReply(3*time.Second)
+if err != nil {
+    ctx.Reply(err)
+    return
+}
+// Store reply or pass it to an external async operation; retaining ctx is unnecessary.
+externalOperation(func(value vivid.Message) {
+    if err := reply.Reply(value); err != nil {
+        // The handle may have timed out, completed, or outlived its Actor.
+    }
+})
+```
+
+`DeferReply` captures the current sender. Its handle is safe to use from other goroutines and can complete only once. It requires a valid sender and positive timeout; omitting the timeout uses the Actor's default Ask timeout. Create only one handle per original request.
+
+A deferred reply occupies capacity without pausing ordinary messages. On timeout it attempts to return `ErrorFutureTimeout` to the original sender; after Actor cleanup it attempts `ErrorActorDeaded`. A successful `Reply` means the handle completed and delivery was attempted, not that the requester received it. The requester's own timeout does not cancel the handle. Repeated completion returns `ErrorAsyncCompleted`; an expired lifecycle can also return `ErrorAsyncClosed`.
+
+## Cancellation, stopping, and virtual Actors
+
+`handle.Cancel()` is concurrency-safe. The first successful cancellation selects a `context.Canceled` result, followed by one mailbox continuation on a normally running Actor. `Done()` means a result has been selected; its continuation may still be queued. `Err()` reads the selected error.
+
+Cancellation and timeout end only the local wait. They do not recall delivered requests or prove that business logic did not execute. The framework does not resend automatically. Use idempotent operation identities for writes or query to reconcile unknown outcomes.
+
+Entry points and handles belong to the current Actor lifetime. Termination or restart cancels task contexts, closes deferred replies, and clears old continuations. Obtain `ctx.Async()` again after restart. New async operations cannot start during cleanup. System shutdown does not wait for tasks that ignore cancellation and cannot undo their external effects.
+
+A virtual Actor with pending async work does not passivate for idleness. Ownership is checked again before a continuation runs; loss of ownership or a failed check discards the continuation without running old-instance business logic. This is not a durable workflow or recovery across migration. External stores must still validate activation generations for background writes.
+
+Run the complete `examples/async-business` example:
+
+```sh
+go run ./examples/async-business
+```

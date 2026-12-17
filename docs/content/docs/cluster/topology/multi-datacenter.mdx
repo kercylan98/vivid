@@ -1,17 +1,17 @@
 ---
-title: 多数据中心
-description: 跨机房连接、网络分区恢复与当前能力边界
+title: Multiple data centers
+description: Cross-data-center connectivity, network partition recovery, and current capability boundaries
 ---
 
-节点可通过可达的 Remoting 广告地址跨机房通信，使用 `WithActorSystemClusterDataCenter` 声明所属机房。多个机房可同时接入业务，共享同一集群中的虚拟 Actor 身份、持久化状态与强一致 KV；入口流量由应用的网关或负载均衡分配。
+Nodes communicate across data centers through reachable Remoting advertised addresses and declare their data center with `WithActorSystemClusterDataCenter`. Multiple data centers can accept business traffic concurrently, sharing virtual Actor identities, durable state, and strongly consistent shared storage in one cluster. An application gateway or load balancer distributes incoming traffic.
 
-虚拟 Actor 可通过 `VirtualActorRoutingOptions.PreferredDataCenters` 按种类指定优先机房，或用 `PreferredDataCenter(kind, name)` 按用户、租户等业务身份选址，配置方式见[虚拟 Actor](/docs/basics/virtual-actor#首次激活入口)。主地域不可用时可接管到其他机房，恢复后由再平衡逐步回迁。这会影响托管位置，不会自动调整超时，也不保证业务请求始终在本机房完成。
+Virtual Actors can prefer data centers by kind through `VirtualActorRoutingOptions.PreferredDataCenters`, or by user, tenant, or other business identity through `PreferredDataCenter(kind, name)`. See [Virtual Actors](/docs/basics/virtual-actor). If the primary region is unavailable, another data center can take over; rebalancing gradually returns hosting after recovery. This affects hosting location, without automatically adjusting timeouts or ensuring requests finish within the local data center.
 
-## 从任意地域访问同一业务身份
+## Access one business identity from any region
 
-`examples/multi-region` 提供三个进程的 HTTP 用户资料示例。每个进程同时托管一个协调投票副本与业务 Actor，身份稳定散列到三个主地域；任意入口均通过 `Cluster().VirtualRef("profile", id)` 访问同一份已提交状态。
+`examples/multi-region` is a three-process HTTP user-profile example. Each process hosts a coordination voter and business Actors. Identities are stably hashed across three primary regions; any entry accesses the same committed state with `Cluster().VirtualRef("profile", id)`.
 
-在三个终端分别运行：
+Run in three separate terminals:
 
 ```sh
 go run ./examples/multi-region -node 1 -http 127.0.0.1:8101 -path east.wal -create
@@ -19,20 +19,20 @@ go run ./examples/multi-region -node 2 -http 127.0.0.1:8102 -path west.wal -crea
 go run ./examples/multi-region -node 3 -http 127.0.0.1:8103 -path north.wal -create
 ```
 
-三个进程启动后，从一个入口更新，再从另一个入口读取：
+After all three start, update through one entry and read through another:
 
 ```sh
 curl -X PUT http://127.0.0.1:8101/profiles/alice -H 'Content-Type: application/json' -d '{"display_name":"Alice","expected_version":0,"operation_id":"update-001"}'
 curl http://127.0.0.1:8103/profiles/alice
 ```
 
-响应包含资料版本、最后成功操作编号与实际托管机房。并发更新须提供读取到的 `expected_version`，版本冲突返回 HTTP 409；失败或结果未知返回 503，不自动重发更新。超时后通过其他可用入口读取核对；最后操作编号仅说明当前版本，后续更新可能覆盖它，不能当作完整操作审计或通用幂等服务。
+Responses include the profile revision, last successful operation ID, and actual hosting data center. Concurrent updates supply the read `expected_version`; conflicts return HTTP 409. Failure or unknown outcomes return 503 without automatically resending updates. After timeout, read through another available entry to verify. The last operation ID describes only the current revision and can be overwritten by later updates; it is not a complete operation audit or general idempotency service.
 
-重启时保留各节点原 WAL 并省略 `-create`。停止一个节点后，其余两个仍有多数派，后续调用可按会话窗口推进接管；恢复节点后默认再平衡会逐步回迁。这个示例无需先调用 Ready 或执行人工归属撤销。
+For restart, retain each original WAL and omit `-create`. After one node stops, the other two retain a majority and subsequent calls can advance takeover according to the session window. When the node recovers, default rebalancing gradually moves hosting back. The example requires neither an initial Ready call nor manual ownership revocation.
 
-默认 Remoting 地址为 `127.0.0.1:9101`、`:9102`、`:9103`。跨主机运行时，所有节点用相同的 `-members host1:9101,host2:9102,host3:9103`，地址须可监听且互相可达。示例不包含入口自动切流；网关应将新请求切到存活入口，不能因超时自动重放有副作用的请求。
+Default Remoting addresses are `127.0.0.1:9101`, `:9102`, and `:9103`. Across hosts, use the same `-members host1:9101,host2:9102,host3:9103` on every node; addresses must support local listening and mutual reachability. The example does not switch incoming traffic automatically. The gateway should direct new requests to surviving entries without automatically replaying requests with side effects after timeout.
 
-## 声明与观察机房
+## Declare and observe data centers
 
 ```go
 system := bootstrap.NewActorSystem(
@@ -45,64 +45,66 @@ system := bootstrap.NewActorSystem(
 )
 ```
 
-机房标识为空表示未声明，不从 IP 或集群名称推断。非空时须为 1–128 字节的有效 UTF-8，不含空白或控制字符，区分大小写，不自动裁剪。标识在本次启动内固定；需要调整时重新创建系统，同地址的新实例可以声明其他机房，新实例核实后替换旧记录。
+An empty ID means undeclared; it is not inferred from IP or cluster name. A nonempty ID must be 1–128 bytes of valid UTF-8 without whitespace or control characters. It is case-sensitive and not trimmed. It is fixed for this startup; recreate the system to change it. A new instance at the same address can declare another data center and replaces the old record after verification.
 
-运维工具的成员快照包含 `ClusterMember.DataCenter`；成员事件与可达性事件的快照也包含该字段。标识会随成员视图经其他节点转发，使用方式见[本地成员查询](/docs/cluster/runtime/context)和[成员事件](/docs/cluster/events/events)。这是节点自行声明的拓扑信息，不是认证结果、网络隔离条件或写入资格。
+Administration snapshots include `ClusterMember.DataCenter`, as do membership and reachability event snapshots. Other nodes forward the ID with membership views. See [Local membership queries](/docs/cluster/runtime/context) and [Membership events](/docs/cluster/events/events). This is self-declared topology, not authentication, a network isolation condition, or write eligibility.
 
-## 机房间的观察机会
+## Observation opportunities across data centers
 
-本地声明机房并进入 Up 后，空闲观察额度优先交给最久未开始新观察的机房，再在该机房内轮换地址。本机房与远端机房遵循相同规则，小机房不会因节点数量少而只能等待大机房的全部地址先轮完；相应地，大机房遍历全部地址可能需要更多轮次。没有空闲候选的机房暂时跳过，等待中的请求继续受原探测预算约束。
+Once a locally declared node enters Up, available observation slots go first to the data center least recently given a new observation, then rotate through its addresses. Local and remote data centers follow the same rules. A small data center need not wait for every address in a large one, while traversing every address in a large center may take more rounds. Data centers without eligible candidates are skipped temporarily. Pending requests retain their original probe budgets.
 
-未知种子、未声明机房的地址共用未知组。退出记录不参与机房分类，候选集合变化会更新分组。
+Unknown seeds and undeclared addresses share the unknown group. Departed records are excluded from data center grouping; candidate changes update the groups.
 
-新观察优先使用每轮发送名额；剩余名额按最久未发送的机房、机房内地址轮换，已安排的新观察也计入本轮机房联络。观察并发满额时仍继续普通 Gossip，避免小机房在剩余发送名额中长期被忽略。发送历史只记录提交发送的尝试，不代表远端收到或确认。
+New observations take send slots first. Remaining slots rotate through least recently contacted data centers and their addresses. New observations already scheduled also count as this round's data center contacts. Ordinary Gossip continues with full observation concurrency so small data centers are not persistently ignored in remaining slots. Send history records only submitted attempts, not remote receipt or acknowledgment.
 
-本地未声明机房时，新观察按全体地址轮换，其余发送随机选择。轮换复用已有 Gossip，不增加独立探测消息。新观察可能占满发送名额，因此不保证全部发送在机房间均分；这不是跨机房带宽限制，也不保证故障发现时限，预算说明见[本地可达性](/docs/cluster/runtime/reachability)。
+Without a local declaration, observations rotate across all addresses and remaining sends are random. Rotation reuses Gossip without separate probe messages. New observations may consume every send slot, so sends are not guaranteed to be evenly divided across data centers. This is neither a bandwidth limit nor a failure detection deadline. See [Local reachability](/docs/cluster/runtime/reachability) for budgets.
 
-跨机房应答较慢时，可独立调整 `WithActorSystemClusterMaxConcurrentProbes`，无需同时增大 `GossipPeersCount` 的每轮发送数量。更大的观察并发会保留更多等待记录；具体选择应结合链路延迟、探测预算和成员规模验证。
+For slow cross-data-center replies, adjust `WithActorSystemClusterMaxConcurrentProbes` independently without raising `GossipPeersCount` sends per round. More concurrency retains more waiting records; validate against link latency, probe budgets, and member count.
 
-双方成员与版本一致时，周期 Gossip 使用轻量应答，减少重复全量回传；视图不一致时返回完整视图，初始加入始终返回完整确认。轻量应答仍需通过实例、请求和等待预算校验，视图相同不等于健康或写入授权。
+When members and versions match, periodic Gossip uses lightweight responses to reduce repeated full replies. Different views return full views; initial joins always return a full acknowledgment. Lightweight replies still validate instance, request, and waiting budget. Matching views establish neither health nor write authorization.
 
-Ping 仍携带完整视图，未变的发送视图会复用以减少分配。部署时仍需评估成员规模、保留记录和同步频率带来的编码与带宽成本。
+Ping still carries the complete view. Unchanged outgoing views are reused to reduce allocations. Evaluate encoding and bandwidth costs from member count, retained records, and synchronization frequency.
 
-## 地址与种子
+## Addresses and seeds
 
-每个节点使用其他节点能够访问的广告地址；种子填写广告地址，格式为 `host:port`。部署方式见[快速开始](/docs/cluster/quick-start)，连接配置见[远程通讯](/docs/config/remoting)。
+Every node uses an advertised address reachable by other nodes; seeds use that address in `host:port` form. See [Quick start](/docs/cluster/quick-start) and [Remoting](/docs/config/remoting).
 
-跨机房仍属于同一逻辑集群时，各节点使用完全相同的 `WithActorSystemClusterName`。不同名称的组不会合并成员视图，不能用不同名称表示需要相互发现的机房。
+Data centers in one logical cluster use exactly the same `WithActorSystemClusterName`. Differently named groups do not merge views; do not use different names for data centers that need mutual discovery.
 
-为让独立启动的两组节点在链路恢复后发现彼此，应在至少一侧保留指向另一侧的种子地址。已经互相发现的成员也会参与周期目标选择，但不应仅依赖历史成员记录维持重启后的联络路径。
+For independently started groups to discover one another after connectivity returns, retain a seed pointing to the other side on at least one side. Discovered members also participate in periodic target selection, but historical records alone should not maintain contact paths across restarts.
 
-配置种子后，初始加入失败不会自动自举。若需要两侧独立启动，须在各自的初始节点上明确配置 `WithActorSystemClusterBootstrap(true)`；其他节点加入本组种子。启动结果见[启动与加入就绪](/docs/cluster/runtime/readiness)。
+With seeds, initial join failure never bootstraps automatically. For independent startup on both sides, explicitly set `WithActorSystemClusterBootstrap(true)` on each side's initial node, then let others join local seeds. See [Startup and join readiness](/docs/cluster/runtime/readiness).
 
-进入 Up 后，周期 Gossip 会继续联络配置的种子地址，并与已有成员共享每轮目标数。链路恢复且地址可达时，成员视图可继续交换；地址轮换、Gossip 周期、观察预算与连接重试会影响恢复耗时。种子同地址重启后核实新实例并替换旧记录，详见[节点生命周期](/docs/cluster/events/lifecycle)。
+After Up, periodic Gossip keeps contacting configured seeds within the same per-round target count as existing members. Views can exchange after link recovery when addresses are reachable. Address rotation, Gossip interval, observation budgets, and connection retries affect recovery time. A seed restarted at the same address is verified as a new instance and replaces the old record; see [Node lifecycle](/docs/cluster/events/lifecycle).
 
-## 分区期间的行为
+## Behavior during partitions
 
-网络不可达不等于节点已离开集群。视图中的 Up 状态不能作为实时健康、可达性或写入资格的依据。通过成员的 `Reachability` 读取本地直接往返观察；超时及结果过期的含义见[本地可达性](/docs/cluster/runtime/reachability)。
+Network unreachability does not mean departure. Up cannot establish current health, reachability, or write eligibility. Read member `Reachability` for local direct round-trip observations; see [Local reachability](/docs/cluster/runtime/reachability) for timeout and expiry.
 
-Gossip 成员视图本身不提供多数派授权或业务数据合并。集群 KV、虚拟 Actor 归属和框架持久化状态依赖协调组的多数派；三个机房各放一个投票副本时，任一机房隔离后，其余两机房可以继续推进，孤立机房不能确认强一致读写。
+Gossip views alone provide neither majority authorization nor business data merging. Cluster shared storage, virtual Actor ownership, and framework-persisted state depend on the coordination group's majority. With one voter in each of three data centers, isolating one still lets the other two advance; the isolated data center cannot confirm strongly consistent reads or writes.
 
-启用集群虚拟 Actor 后，多数派一侧可通过[会话封禁按需接管](/docs/basics/virtual-actor#自动故障接管)，少数派不能继续完成执行复核或接管。应按真实链路和负载设置续约及失效窗口，过短可能因延迟误判而关闭仍存活节点的托管会话。接管不合并业务数据，也不替代外部存储的原子代次校验。
+Voter placement determines the communication required for consistent operations. When a majority spans regions, state saves, shared-storage operations, and virtual Actor execution checks may wait for cross-region confirmation. Changing an Actor's preferred region does not move data replicas or the majority. If voters are concentrated in one region, the remaining regions cannot form a majority after that region fails. Automatic promotion of asynchronous remote replicas and independently placed tenant data shards are not provided.
 
-从各自可见的 Up 数量计算多数派，不能约束分区另一侧的写入。需要独占操作时，授权必须能被存储或资源端校验；收到旧成员消息或网络恢复，均不表示旧授权已经失效。
+With cluster virtual Actors enabled, the majority side can perform [on-demand takeover through session fencing](/docs/basics/virtual-actor). The minority cannot complete execution revalidation or takeover. Set renewal and expiry windows for actual links and load. Too short a window may fence a live host because of delay. Takeover neither merges business data nor replaces atomic generation checks in external storage.
 
-这适用于多个入口共享强一致集群的多活架构，不支持分区两侧独立确认写入后自动合并。业务请求超时可能结果未知，应只读核对；向外部数据库或服务写入仍需资源端校验激活代次，框架不能撤销已经发生的外部副作用。
+Computing a majority from locally visible Up counts cannot constrain writes on the other side. Exclusive operations require authorization checked by the storage or resource. Neither an old member message nor network recovery proves old authorization has expired.
 
-## 部署前验证
+This supports multiple active entry points sharing one strongly consistent cluster. It does not support independent confirmed writes on both sides followed by automatic merging. A timed-out business request may have an unknown outcome: verify through reads. External databases and services still require resource-side activation-generation validation; the framework cannot revoke external side effects that already occurred.
 
-结合链路延迟、调度负载与节点规模设置 Gossip 周期、探测预算和观察有效期，至少验证启动时隔离、已有连接中断及链路恢复后的双向通信。跨机房传输还需验证延迟、丢包和单向故障；单机上的多节点演练不能替代真实地域网络测试。
+## Verification before deployment
 
-仓库提供显式三地域演练入口，使用真实 TCP 和磁盘 WAL，每地域一个投票副本与一个业务节点：
+Set Gossip intervals, probe budgets, and observation validity for link delay, scheduling load, and scale. At minimum, test startup isolation, interruption of existing connections, and bidirectional communication after recovery. Also test delay, packet loss, and one-way faults across data centers. Multi-node exercises on one machine cannot replace real regional network tests.
+
+The repository provides an explicit three-region exercise using real TCP and disk WALs, with one voter and one business node per region:
 
 ```powershell
 ./scripts/validate.ps1 -Mode MultiRegion -RegionDelayMilliseconds 50 -OutputDirectory ./validation/multiregion
 ```
 
-演练使用同一个 kind、按业务身份选择主地域，核对各入口访问同一状态，并持续发送虚拟 Actor 状态写入和 KV 创建、CAS。跨地域每帧施加 50 ms 延迟与 ±20 ms 周期抖动，随后隔离当前 Leader 所在地域，保留该地域内部通信，检查多数派业务进展、少数派拒绝一致性读写，以及原地域 Actor 的自动接管和状态恢复；接管后续写原身份，恢复连接后核对自动回迁携带新状态，并从其他地域再次续写，最后停止并从原 WAL 重启一个协调副本。
+The exercise uses one kind and selects primary regions by business identity. It verifies that every entry accesses the same state while continuously sending virtual Actor state writes and KV creation/CAS. Cross-region frames receive 50 ms delay with periodic ±20 ms jitter. It then isolates the current Leader's region while preserving communication within it. Checks cover majority-side progress, minority rejection of consistent reads and writes, automatic takeover of the original region's Actors, and state restoration. It writes the original identities after takeover, restores connectivity, verifies automatic return with new state, writes again from another region, then stops and restarts one coordination replica from its original WAL.
 
-演练的路由预算随延迟增加，默认延迟下为 21 秒，Ask 为 26 秒，会话每 2 秒续约、失效窗口为 12 秒。新身份激活需要多个一致性往返，这些是测试配置，部署时应结合实际链路和业务响应要求选择。
+Routing budgets increase with injected delay: at default delay they are 21 seconds, with Ask at 26 seconds. Sessions renew every 2 seconds with a 12-second expiry window. Activating a new identity needs multiple consistency round trips. These are test settings; choose deployment settings for actual links and business response requirements.
 
-每次业务写入只发送一次，最后逐项读取核对已确认与结果未知的操作。输出目录包含源码指纹、原始日志、`summary.json` 和 `multiregion-report.json`，记录各地域阶段进展、实际故障注入和核对数量。GitHub Actions 的 `Cluster acceptance` 工作流可手动选择 `multiregion`，在 Linux 与 Windows 运行同一演练。
+Each business write is sent once, and final reads check both confirmed and unknown outcomes individually. The output directory contains a source fingerprint, raw logs, `summary.json`, and `multiregion-report.json`, recording per-region phase progress, actual fault injection, and verification counts. The GitHub Actions `Cluster acceptance` workflow can run `multiregion` manually on Linux and Windows.
 
-该演练模拟地域故障域与进程重启，不模拟真实运营商丢包、物理断电或无限容量，也不构成跨地域性能或持续可用性保证。普通测试和默认短验收不自动运行此演练。
+The exercise models regional fault domains and process restarts. It does not model real carrier packet loss, physical power loss, or unlimited capacity, and provides no cross-region performance or continuous availability guarantee. Ordinary tests and default short acceptance do not run it automatically.

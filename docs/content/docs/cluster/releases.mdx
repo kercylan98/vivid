@@ -1,55 +1,55 @@
 ---
-title: 版本与恢复契约
-description: 同版本滚动重启、跨版本部署、持久化恢复与业务格式的适用边界
+title: Version and recovery contract
+description: Boundaries for same-version rolling restarts, cross-version deployment, persistent recovery, and business formats
 ---
 
-部署集群时，固定所有节点和调用方使用的 Vivid 版本，同时记录应用版本、业务消息 Codec、快照格式及原始集群配置。当前模块要求 Go 1.27。
+Pin the Vivid version on every cluster node and caller, and record the application version, business message Codec, snapshot format, and original cluster configuration. The current module requires Go 1.27.
 
-## 适用范围
+## Scope
 
-| 边界 | 当前约定 |
+| Boundary | Current contract |
 |------|----------|
-| 公共 API | 使用根包 `vivid` 的接口和 `pkg/bootstrap` 的启动工具及显式引入的 `pkg/clusteradmin` 运维工具；`internal` 包及内部文件格式不是应用扩展入口 |
-| 节点通信 | 集群节点和远程调用方使用相同 Vivid 版本；Remoting 握手不协商框架版本或可用能力 |
-| 节点存储 | 原 WAL 和关联快照用于恢复原节点，须保留完整目录与原始集群声明；框架不自动升级、降级或转换格式 |
-| 业务备份 | `clusteradmin.ExportBackup`、`clusteradmin.RestoreBackup` 统一导出虚拟 Actor 状态与 KV 并恢复到新集群；它们不提供跨版本格式转换 |
-| 业务数据 | 消息的注册名称、编码与快照内容由应用定义；框架不推导业务结构版本或执行业务数据迁移 |
+| Public API | Use root package `vivid`, startup tools in `pkg/bootstrap`, and explicitly imported administration tools in `pkg/clusteradmin`; `internal` packages and internal file formats are not application extension points |
+| Node communication | Cluster nodes and remote callers use the same Vivid version; the Remoting handshake does not negotiate framework versions or capabilities |
+| Node storage | Recover the original node from its WAL and associated snapshots, retaining the complete directory and original cluster declaration; no automatic format upgrade, downgrade, or conversion |
+| Business backup | `clusteradmin.ExportBackup` and `clusteradmin.RestoreBackup` export virtual Actor state and shared storage together and restore into a new cluster; no cross-version format conversion |
+| Business data | Applications define message registration names, encodings, and snapshot content; the framework infers neither business schema versions nor business migrations |
 
-线上协议、WAL 与备份分别校验自身格式；这些格式标识不是发布版本之间的兼容声明。建立 TCP/TLS 连接、通过成员加入或读取本地状态，都不能证明两个不同版本可以一起工作。
+Wire protocol, WAL, and backup each validate their own format. These identifiers do not declare compatibility between releases. A successful TCP/TLS connection, membership join, or local-state read cannot prove that two different versions work together.
 
-## 同版本滚动重启
+## Rolling restarts within one version
 
-同版本滚动重启是在保持其余节点运行的情况下，逐个停止并重新创建系统。它不改变 Vivid 版本、消息协议或业务快照格式，也不等同于跨版本滚动升级。
+A same-version rolling restart stops and recreates systems one at a time while other nodes stay running. It changes neither Vivid version, message protocol, nor business snapshot format and does not establish a cross-version rolling upgrade procedure.
 
-1. 为业务停止接收新流量，完成应用需要的在途事务与外部写入收尾。托管虚拟 Actor 的节点可调用 `DrainVirtualActors`；排空失败或结果未知时，先核对实际归属。
-2. 调用 `Stop` 并等待成功。等待超时后关闭仍在继续，应再次等待；同一系统实例停止后，创建新的系统实例启动。
-3. 协调节点保留原 `NodeID`、广告地址、原始成员与角色声明、WAL 路径及完整存储目录，以 `Create: false` 恢复。其他投票节点须持续满足当前配置的多数派；三投票节点通常一次停止一个，配置变更期间还须满足联合配置的多数派。
-4. 检查初始加入结果，并通过新的逻辑业务请求确认读取和保存已恢复，再处理下一节点。`Start`、初始加入结果或本地 Leader 状态均不能单独代替业务验证。
+1. Stop new business traffic and finish the application's in-flight transactions and external writes. Hosts of virtual Actors can call `DrainVirtualActors`. If draining fails or the outcome is unknown, check actual ownership first.
+2. Call `Stop` and wait for success. Shutdown continues after a waiting timeout; wait again. Once the system instance has stopped, create a new instance to start.
+3. Coordination nodes retain their original `NodeID`, advertised address, initial member and role declarations, WAL path, and full storage directory, recovering with `Create: false`. Remaining voters must continuously satisfy the current majority. With three voters, normally stop one at a time; membership changes also require joint-configuration majorities.
+4. Check initial joining and verify restored reads and saves with new logical business requests before proceeding to the next node. `Start`, initial joining, or local Leader state alone does not replace business verification.
 
-业务宿主重启后使用新的托管会话。保存逻辑 `VirtualRef`，由后续调用按需重新激活；旧物理引用不会指向新实例。只有已提交的业务快照会恢复，邮箱、Stash、未完成的应答和应用异步任务不会随节点恢复。普通 Actor 的业务状态恢复由应用处理。
+A restarted business host uses a new hosting session. Retain logical `VirtualRef` values so later calls can reactivate on demand; old physical references do not point to new instances. Only committed business snapshots recover. Mailboxes, Stash, unfinished replies, and application asynchronous tasks do not recover with the node. Applications handle ordinary Actor state recovery themselves.
 
-重启和故障窗口内，请求仍可能失败。Ask 超时或 `ErrorVirtualOutcomeUnknown` 不能证明操作未执行；先查询业务结果，再按应用的幂等协议决定是否重试。框架不会自动重放失败业务消息，也不保证滚动期间每条请求成功。
+Requests can still fail during restart and failure windows. Ask timeout or `ErrorVirtualOutcomeUnknown` does not prove that an operation did not execute. Query the business result first, then use the application's idempotency protocol to decide on retries. The framework neither replays failed business messages automatically nor guarantees every request succeeds during a rolling restart.
 
-配置和操作步骤见[协调节点](/docs/cluster/coordination)、[系统停止](/docs/config/actor-system-config#系统停止)与[虚拟 Actor](/docs/basics/virtual-actor)。
+See [Coordination nodes](/docs/cluster/coordination), [Actor system configuration](/docs/config/actor-system-config), and [Virtual Actors](/docs/basics/virtual-actor) for configuration and operations.
 
-## 跨版本部署
+## Deployment across versions
 
-当前没有跨版本混跑、跨版本 WAL 恢复或降级回滚的兼容保证，也没有自动迁移工具。不要将同版本重启验证作为跨版本升级依据，或仅因协议标识相同就将不同版本接入运行中的集群。
+There is currently no compatibility guarantee for mixed-version operation, cross-version WAL recovery, or downgrade rollback, and no automatic migration tool. Same-version restart validation does not validate a cross-version upgrade. Matching protocol identifiers alone do not justify connecting different versions to a running cluster.
 
-计划更换 Vivid 版本时，先在隔离环境使用完整副本验证目标版本的启动、状态恢复、业务 Codec 和故障恢复。只有相应版本明确声明兼容范围并完成对应验证，才能据此安排升级；本页不提供通用的原地升级或旧二进制回滚步骤。
+Before changing Vivid versions, validate startup, state recovery, business Codecs, and failure recovery with complete copies in an isolated environment. Plan an upgrade only when the relevant releases explicitly declare compatibility and corresponding verification has passed. This page provides no general in-place upgrade or old-binary rollback procedure.
 
-业务快照备份也需要目标版本能够读取来源格式。恢复工具只接受当前支持的备份格式，不转换旧格式；应用还须保证 `OnRestoreVirtualState` 能解释其中的业务字节。需要业务结构迁移时，由应用显式识别快照版本、转换并校验内容，失败时返回错误，避免以默认空状态继续服务。
+The target version must also be able to read a business backup's source format. Restore accepts currently supported backup formats only and does not convert old formats. The application must ensure `OnRestoreVirtualState` can interpret the business bytes. For business schema migration, identify snapshot versions explicitly, convert and validate content, and return an error on failure to avoid serving with a default empty state.
 
-## 备份与灾难恢复
+## Backup and disaster recovery
 
-原节点恢复与业务灾备使用不同入口。恢复原节点时保留原 WAL、关联快照和身份；业务灾备则从已停止的协调副本导出快照，使用同一份备份恢复新名称、新成员声明和独立 WAL 路径的集群，具体步骤见[业务备份与灾难恢复](/docs/cluster/backup)。
+Original-node recovery and business disaster recovery use separate entry points. Original-node recovery retains the WAL, associated snapshots, and identity. Business disaster recovery exports from a stopped coordination replica, then restores the same backup into a new cluster name, member declaration, and independent WAL paths. See [Business backup and disaster recovery](/docs/cluster/backup).
 
-离线副本可能落后于原组，备份从同一已提交状态点包含虚拟 Actor 快照与全部 KV 命名空间，不包含未提交写入。新组不延续原归属、托管会话、代次、成员变更、任期或选票。恢复后 KV 版本重置，须重新读取；旧组的 CAS 版本不可沿用。代次只在同一未回退的共识历史内比较，不能跨灾备前后的两个组比较；流量切换和外部存储的写入隔离由应用完成。
+An offline replica may lag behind the original group. A backup includes virtual Actor snapshots and every shared storage namespace from one committed state point, excluding uncommitted writes. The new group does not retain original ownership, hosting sessions, generations, membership changes, terms, or votes. shared storage revisions reset and must be read again; old CAS revisions cannot be reused. Generations compare only within one consensus history that has not rolled back, never across groups before and after disaster recovery. Applications handle traffic switching and external-storage write isolation.
 
-业务消息和快照应具有应用自己的格式版本，并保留匹配的读取能力。节点存储目录与业务备份都应记录生成它们的 Vivid 版本、应用版本和配置，方便选择正确的恢复程序。
+Business messages and snapshots should carry application format versions and retain matching readers. Record the Vivid version, application version, and configuration with node directories and business backups to select the correct recovery program.
 
-## 资源与故障窗口
+## Resources and failure windows
 
-虚拟 Actor 的 `ActivationLimit` 限制本系统同时保留的身份登记，包含创建、活跃、释放与待恢复身份；默认值为 65536。新身份满额时被拒绝，已有身份仍可恢复。各类并发、排队、消息解码和存储容量还受各自额度约束，配置与拒绝行为见[虚拟 Actor](/docs/basics/virtual-actor)。这些额度不等于进程总内存上限，也不限制应用自己创建的异步任务或外部资源。
+Virtual Actor `ActivationLimit` bounds identity registrations retained by this system, including creating, active, releasing, and pending-recovery identities. It defaults to 65536. New identities are rejected at capacity while existing identities can still recover. Concurrency, queuing, message decoding, and storage also have their own quotas. See [Virtual Actors](/docs/basics/virtual-actor) for configuration and rejection behavior. These limits do not bound total process memory or application-created asynchronous tasks and external resources.
 
-结果未知的身份可能需要保留本地恢复证据，直到安全恢复、排空或关闭；不能按等待超时就丢弃证据并重新执行业务。故障恢复耗时还取决于多数派、网络、存储和应用收尾，超时配置不是服务恢复时间保证。部署前应使用实际业务消息、快照大小和身份数量验证容量及故障后的持续进展。
+An identity with an unknown outcome may need local recovery evidence retained until safe recovery, draining, or shutdown. Do not discard evidence and re-execute business work solely because waiting timed out. Recovery duration also depends on majority availability, networking, storage, and application cleanup. Timeout settings do not guarantee service recovery time. Before deployment, validate capacity and continued progress after faults with actual messages, snapshot sizes, and identity counts.

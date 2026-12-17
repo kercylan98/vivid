@@ -40,6 +40,9 @@ async function main() {
     const res = await fetch(apiUrl);
     if (!res.ok) throw new Error(`GET ${apiUrl} returned ${res.status}`);
     const data = await res.json();
+    if (data.type !== 'i18n' || !data.data?.en || !data.data?.zh) {
+      throw new Error('Expected independent English and Chinese search indexes');
+    }
     await mkdir(outDir, { recursive: true });
     await writeFile(outFile, JSON.stringify(data), 'utf8');
     console.log('Written', outFile);

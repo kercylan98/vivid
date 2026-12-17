@@ -1,0 +1,9 @@
+{
+  "title": "开始使用",
+  "pages": [
+    "../index",
+    "../introduction/what-is-vivid",
+    "../design-principles"
+  ],
+  "defaultOpen": true
+}

@@ -1,9 +1,6 @@
 package metrics
 
-import (
-	"sync"
-	"sync/atomic"
-)
+import "sync"
 
 // Histogram 表示直方图指标，用于记录值的分布。
 type Histogram interface {
@@ -11,14 +8,14 @@ type Histogram interface {
 	Observe(value float64)
 }
 
-// atomicHistogram 是线程安全的直方图实现。
-type atomicHistogram struct {
+// histogram 在同一锁内发布一次观察，快照中的次数、总和与极值对应同一观察位置。
+type histogram struct {
 	mu      sync.RWMutex
-	count   atomic.Uint64
-	sum     atomic.Uint64 // 使用 uint64 存储 float64 的位模式
-	min     atomic.Uint64
-	max     atomic.Uint64
-	values  []float64 // 可选：存储所有值用于详细分析
+	count   uint64
+	sum     float64
+	min     float64
+	max     float64
+	values  []float64 // 保留最初的有限样本用于详细分析
 	maxSize int       // 限制存储的值数量，避免内存泄漏
 }
 
@@ -28,7 +25,7 @@ type HistogramSnapshot struct {
 	Sum    float64   // 总和
 	Min    float64   // 最小值
 	Max    float64   // 最大值
-	Values []float64 // 所有观察值（可选，用于详细分析）
+	Values []float64 // 默认实现最多保留最初 1000 个样本，不代表完整分布或当前窗口
 }
 
 // Empty 返回是否无观察值（Count == 0）。
@@ -59,70 +56,37 @@ func (s HistogramSnapshot) MaxOrZero() float64 {
 	return s.Max
 }
 
-func newAtomicHistogram() *atomicHistogram {
-	return &atomicHistogram{
+func newHistogram() *histogram {
+	return &histogram{
 		maxSize: 1000, // 默认最多存储 1000 个值
 	}
 }
 
-func (h *atomicHistogram) Observe(value float64) {
-	h.count.Add(1)
-
-	// 更新总和
-	for {
-		oldSum := h.sum.Load()
-		newSum := float64ToUint64(uint64ToFloat64(oldSum) + value)
-		if h.sum.CompareAndSwap(oldSum, newSum) {
-			break
-		}
-	}
-
-	// 更新最小值
-	for {
-		oldMin := h.min.Load()
-		if oldMin == 0 || value < uint64ToFloat64(oldMin) {
-			if h.min.CompareAndSwap(oldMin, float64ToUint64(value)) {
-				break
-			}
-		} else {
-			break
-		}
-	}
-
-	// 更新最大值
-	for {
-		oldMax := h.max.Load()
-		if oldMax == 0 || value > uint64ToFloat64(oldMax) {
-			if h.max.CompareAndSwap(oldMax, float64ToUint64(value)) {
-				break
-			}
-		} else {
-			break
-		}
-	}
-
-	// 可选：存储值（限制大小）
+func (h *histogram) Observe(value float64) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.count == 0 || value < h.min {
+		h.min = value
+	}
+	if h.count == 0 || value > h.max {
+		h.max = value
+	}
+	h.count++
+	h.sum += value
 	if len(h.values) < h.maxSize {
 		h.values = append(h.values, value)
 	}
-	h.mu.Unlock()
 }
 
-func (h *atomicHistogram) Snapshot() HistogramSnapshot {
+func (h *histogram) Snapshot() HistogramSnapshot {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
 	snapshot := HistogramSnapshot{
-		Count: h.count.Load(),
-		Sum:   uint64ToFloat64(h.sum.Load()),
-	}
-
-	if h.min.Load() != 0 {
-		snapshot.Min = uint64ToFloat64(h.min.Load())
-	}
-	if h.max.Load() != 0 {
-		snapshot.Max = uint64ToFloat64(h.max.Load())
+		Count: h.count,
+		Sum:   h.sum,
+		Min:   h.min,
+		Max:   h.max,
 	}
 
 	// 复制值数组

@@ -94,7 +94,7 @@ export function HomeHero() {
           className="mt-12 flex flex-wrap items-center justify-center gap-4 md:mt-14"
         >
           <Link
-            href="/docs"
+              href="/zh/docs"
             className={`${buttonVariants({ color: 'primary', size: 'sm' })} vivid-btn-glow gap-2 px-8 py-4 text-base shadow-[0_0_24px_rgba(212,175,55,0.25)] md:px-10 md:py-4`}
           >
             <BookOpen className="size-5" />

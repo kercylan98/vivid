@@ -1,0 +1,58 @@
+---
+title: 测试业务 Actor
+description: 使用真实 ActorSystem、有界探针和消息断言编写测试
+---
+
+`pkg/testkit` 提供测试专用工具，不需要导入 `internal` 或为测试扩张业务接口。`testkit.New(t)` 启动真实系统，并在测试清理时停止系统及其探针。
+
+## 消息与回复
+
+```go
+func TestEcho(t *testing.T) {
+    kit := testkit.New(t)
+    probe := kit.NewProbe()
+    worker := kit.Spawn(vivid.ActorFN(func(ctx vivid.ActorContext) {
+        if message, ok := ctx.Message().(string); ok {
+            ctx.Reply(message)
+        }
+    }))
+
+    probe.Send(worker, "hello")
+    probe.ExpectMessage("hello")
+    probe.Send(worker, "typed")
+    reply := probe.Expect[string]()
+    if reply != "typed" {
+        t.Fatalf("unexpected reply: %s", reply)
+    }
+
+    probe.Watch(worker)
+    kit.System().Kill(worker, false)
+    probe.ExpectTerminated(worker)
+}
+```
+
+示例导入标准库 `testing`、`github.com/kercylan98/vivid` 和 `github.com/kercylan98/vivid/pkg/testkit`。`Send` 使用探针作为发送者，目标的 `Reply` 回到探针；返回表示发送指令已经执行，不表示目标业务已经完成。
+
+## 断言与等待
+
+| 方法 | 行为 |
+| --- | --- |
+| `Expect[T](timeout...)` | 消费下一条消息并校验类型 |
+| `ExpectMessage(value, timeout...)` | 按 `reflect.DeepEqual` 比较，返回包含 Message 与 Sender 的捕获结果 |
+| `Watch(ref)`、`ExpectTerminated(ref, timeout...)` | 先观察，再消费下一条终止通知，不跳过其他消息 |
+| `ExpectNoMessage(duration)` | 指定观察窗口内没有捕获消息；不代表不存在在途请求 |
+| `Receive(ctx)` | 返回捕获结果或错误，不直接结束测试；取消不关闭探针 |
+
+消息与终止断言默认等待三秒，可显式传入正超时。断言在测试 goroutine 中执行，失败会结束当前测试。不要在 Actor 回调中调用这些等待方法。
+
+探针默认保留 64 条捕获消息，`NewProbe(128)` 可调整为 1–32768 条；另有有界邮箱和正在执行的消息。捕获队列或邮箱溢出都会报告 `ErrProbeOverflow`，不会把丢失事件当作无消息。探针不深拷贝业务负载，仍需遵循普通消息的不可变约定。
+
+## 多节点与配置
+
+`testkit.New(t, options...)` 接受普通系统配置。创建多个 Kit，配置不同 Remoting 地址及相同业务 Codec，即可测试真实 TCP；集群同样使用现有[集群配置](/zh/docs/cluster/quick-start)。每个 Kit 只清理自己创建的系统，不修改全局时钟或网络。
+
+`kit.System()` 返回正常业务接口，可继续测试 `Ask`、虚拟 Actor、共享存储、Topic 与可靠投递。启动只保证本地初始化完成；业务和集群请求沿用实际就绪、超时及未知结果语义，不用固定睡眠代替业务应答。
+
+默认静默日志和三秒系统停止预算均可通过普通选项覆盖。阻塞且不响应退出的业务仍可能让清理超时，这会作为测试失败报告。
+
+集群故障、跨地域分区和共享存储混合负载的验收入口见[集群验证](/zh/docs/cluster/validation)。

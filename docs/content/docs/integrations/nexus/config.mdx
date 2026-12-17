@@ -1,19 +1,19 @@
 ---
-title: 配置
-description: Nexus Options、SessionReaderProvider、SendErrorHandler
+title: Configuration
+description: Nexus Options, SessionReaderProvider, and SendErrorHandler
 ---
 
 ## Options
 
-通过 **nexus.New(provider, options...)** 传入可选配置。使用 **NewOptions(opts...)** 构造 Options，默认会设置 **SessionReaderProvider** 为按字节流读取实现。
+Pass optional configuration to **nexus.New(provider, options...)**. **NewOptions(opts...)** constructs Options with a default byte-stream **SessionReaderProvider**.
 
-| 选项 | 说明 |
-|------|------|
-| **NewOptions(opts...)** | 构造 Options；默认带 SessionReaderProvider 为按字节流读取 |
-| **WithSessionReaderProvider(provider)** | 自定义读取器提供方；nil 时不修改（保留原有或默认值） |
-| **WithOptions(options)** | 从已有 Options 克隆；若源 SessionReaderProvider 为 nil 会补默认实现 |
+| Option | Description |
+|---|---|
+| **NewOptions(opts...)** | Constructs Options with the default byte-stream SessionReaderProvider. |
+| **WithSessionReaderProvider(provider)** | Sets a custom reader provider. Nil leaves the existing/default value unchanged. |
+| **WithOptions(options)** | Clones existing Options; fills a nil source SessionReaderProvider with the default implementation. |
 
-## 示例
+## Example
 
 ```go
 opts := nexus.NewOptions(
@@ -22,19 +22,19 @@ opts := nexus.NewOptions(
 n, err := nexus.New(provider, opts)
 ```
 
-使用 WithOptions 克隆时，若源 Options 的 SessionReaderProvider 为 nil，会先赋默认实现再复制，避免目标得到 nil Provider。
+When cloning with WithOptions, a nil SessionReaderProvider on the source Options is first assigned the default before copying, so the destination receives a non-nil provider.
 
-## SendErrorHandler（SendTo / Broadcast）
+## SendErrorHandler (SendTo / Broadcast)
 
-在 **SendTo**、**Broadcast** 中，任一会话发送失败时可传入错误处理函数：
+**SendTo** and **Broadcast** accept an error handler for failed session writes:
 
 ```go
 type SendErrorHandler = func(sessionId string, sessionContext SessionContext, err error) (abort bool)
 ```
 
-- **sessionId**：当前发送的会话 ID。
-- **sessionContext**：在 Broadcast 中目前传 nil。
-- **err**：本次 Write 的错误。
-- **abort**：返回 true 时停止向后续会话发送，false 时继续。
+- **sessionId**: ID of the session being written.
+- **sessionContext**: currently nil in Broadcast.
+- **err**: error from this Write.
+- **abort**: true stops sending to later sessions; false continues.
 
-可选参数，不传则发送失败不影响其余会话的发送。
+The handler is optional. Without one, a failed write does not prevent sending to other sessions.

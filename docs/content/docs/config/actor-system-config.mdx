@@ -1,36 +1,36 @@
 ---
-title: Actor System 配置
-description: ActorSystemOptions 与系统级选项一览
+title: Actor System Configuration
+description: ActorSystemOptions and system options
 ---
 
-创建 **ActorSystem** 时通过 **`vivid.ActorSystemOption`** 配置系统级行为，所有选项汇总在 **`vivid.ActorSystemOptions`** 中。远程通讯、指标等专题见下方链接。
+Configure system behavior with **`vivid.ActorSystemOption`** when creating an **ActorSystem**. **`vivid.ActorSystemOptions`** holds all options.
 
-## 配置项一览
+## Options
 
-| 选项 | 说明 |
-|------|------|
-| **WithActorSystemContext** | 系统根 context；未指定时使用 `context.Background()` |
-| **WithActorSystemLogger** | 系统默认 Logger；未指定时使用 `log.GetDefault()` |
-| **WithActorSystemDefaultAskTimeout** | 全局默认 Ask 超时；仅 >0 时生效，默认 1 秒 |
-| **WithActorSystemStopTimeout** | **Stop()** 的最大等待时间；仅 >0 时生效，默认 1 分钟。**Stop()** 不传参时使用该值 |
-| **WithActorSystemSupervisionStrategy** | 系统默认监督策略；nil 时顶层使用“停止”。详见 [监督策略](/docs/config/supervision) |
-| **WithActorSystemEnableMetrics** | 是否启用指标；为 true 且未设 Metrics 时使用默认实现。详见 [指标](/docs/config/metrics) |
-| **WithActorSystemMetrics** | 自定义指标收集器。详见 [指标](/docs/config/metrics) |
-| **WithActorSystemEnableMetricsUpdatedNotify** | 指标更新通知策略：&lt;0 不推送，0 每次变更推送，&gt;0 按间隔推送。详见 [指标](/docs/config/metrics) |
-| **WithActorSystemRemoting** | 启用远程通讯：bindAddr 必填，advertiseAddr 可选。详见 [远程通讯](/docs/config/remoting) |
-| **WithActorSystemCodec** | 未注册业务类型的外部编解码器，可与消息注册同时使用。详见 [远程通讯](/docs/config/remoting) |
-| **WithActorSystemMessageRegister** | 注册业务消息类型与字段编解码器，已注册类型优先于外部 Codec。详见 [远程通讯](/docs/config/remoting) |
-| **WithActorSystemRemotingOptions** | 远程高级选项（如重试策略、读取超时、解码预算）。详见 [远程通讯](/docs/config/remoting) |
-| **WithActorSystemRemotingOption** | 远程选项的链式增量配置（如 ReconnectLimit、ReconnectInitialDelay 等），可传多个 Option。详见 [远程通讯](/docs/config/remoting) |
-| **WithActorSystemRemotingDecodeLimits** | 单个接收信封的解码预算，通过 WithActorSystemRemotingOption 传入；默认 64 层、累计 1048576 个集合元素和 64 MiB 分配预算。详见 [远程通讯](/docs/config/remoting) |
-| **WithActorSystemClusterOptions** | 配置并启用集群，需设置集群名称并启用 Remoting。详见 [集群](/docs/cluster) |
-| **WithActorSystemVirtualActorProvider** | 按 kind 注册接收逻辑身份的 Provider。详见 [虚拟 Actor](/docs/basics/virtual-actor) |
-| **WithActorSystemVirtualActorOptions** | 配置本地虚拟 Actor 的空闲钝化、激活并发、等待容量和身份登记上限。详见 [虚拟 Actor](/docs/basics/virtual-actor) |
-| **WithActorSystemOptions** | 一次性应用整份 ActorSystemOptions |
+| Option | Description |
+|---|---|
+| **WithActorSystemContext** | Root context; defaults to `context.Background()`. |
+| **WithActorSystemLogger** | Default Logger; defaults to `log.GetDefault()`. |
+| **WithActorSystemDefaultAskTimeout** | Global Ask timeout; positive values only, default: 1 second. |
+| **WithActorSystemStopTimeout** | Maximum wait for **Stop()**; positive values only, default: 1 minute. Used when Stop has no argument. |
+| **WithActorSystemSupervisionStrategy** | Default supervision strategy. With nil, top-level faults use Stop. See [Supervision](/docs/config/supervision). |
+| **WithActorSystemEnableMetrics** | Enables metrics; uses the default implementation when true and no Metrics is supplied. See [Metrics](/docs/config/metrics). |
+| **WithActorSystemMetrics** | Custom metrics collector. See [Metrics](/docs/config/metrics). |
+| **WithActorSystemEnableMetricsUpdatedNotify** | Update notifications: &lt;0 disables, 0 publishes on each change, &gt;0 publishes at an interval when events arrive. See [Metrics](/docs/config/metrics). |
+| **WithActorSystemRemoting** | Enables remoting; bindAddr is required, advertiseAddr is optional. See [Remoting](/docs/config/remoting). |
+| **WithActorSystemCodec** | External codec for unregistered business types; can coexist with message registration. See [Remoting](/docs/config/remoting). |
+| **WithActorSystemMessageRegister** | Registers message types and field codecs; registered types take precedence over the external Codec. See [Remoting](/docs/config/remoting). |
+| **WithActorSystemRemotingOptions** | Advanced remoting options, including retries, read timeout, and decode budgets. See [Remoting](/docs/config/remoting). |
+| **WithActorSystemRemotingOption** | Incremental remoting options such as ReconnectLimit and ReconnectInitialDelay; accepts multiple options. See [Remoting](/docs/config/remoting). |
+| **WithActorSystemRemotingDecodeLimits** | Decode budget per received envelope, passed through WithActorSystemRemotingOption. Defaults: 64 levels, 1048576 cumulative collection elements, and 64 MiB allocation budget. See [Remoting](/docs/config/remoting). |
+| **WithActorSystemClusterOptions** | Configures and enables the cluster; requires a cluster name and Remoting. See [Cluster](/docs/cluster). |
+| **WithActorSystemVirtualActorProvider** | Registers a provider by kind that receives a logical identity. See [Virtual Actors](/docs/basics/virtual-actor). |
+| **WithActorSystemVirtualActorOptions** | Configures local virtual Actor idle passivation, concurrent activation, waiting capacity, and identity registration limits. See [Virtual Actors](/docs/basics/virtual-actor). |
+| **WithActorSystemOptions** | Applies a complete ActorSystemOptions value. |
 
-## 使用方式
+## Usage
 
-通过 **bootstrap.NewActorSystem** 直接传入 Option，或先 **NewActorSystemOptions** 再 **WithActorSystemOptions** 传入：
+Pass options directly to **bootstrap.NewActorSystem**, or use **NewActorSystemOptions** followed by **WithActorSystemOptions**:
 
 ```go
 system := bootstrap.NewActorSystem(
@@ -40,34 +40,36 @@ system := bootstrap.NewActorSystem(
 )
 ```
 
-## 日志
+## Logging
 
-日志调用仍同步执行。系统和 Actor 返回的 Logger 会隔离日志器的 panic：输出失败时丢弃该条日志，`With` / `WithGroup` 失败时保留原上下文，不影响框架继续清理；原始日志器不被修改。自定义日志器应及时返回，阻塞输出无法由框架强制中断。
+Logging is synchronous. Loggers returned by the system and Actors isolate logger panics: failed output is dropped, and failed `With` / `WithGroup` calls preserve the original context so framework cleanup can continue. The original logger is unchanged. Custom loggers should return promptly; the framework cannot forcibly interrupt blocked output.
 
-Start、Stop 的状态提示在状态判定后记录，日志回调或并发操作可能已改变系统状态，日志顺序不代表当前状态。日志回调不要同步等待其所在的启动或关闭流程完成，以免等待自身。
+Start and Stop log their status after the state decision. A logger callback or concurrent operation may already have changed the state, so log order does not represent the current state. A logger callback must not synchronously wait for its own startup or shutdown flow to finish.
 
-## Actor 创建
+## Creating Actors
 
-系统根 Actor 创建前调用 **`ActorSystem.ActorOf`** 会返回 **`ErrorActorSystemNotStarted`**。
+Calling **`ActorSystem.ActorOf`** before the system root Actor exists returns **`ErrorActorSystemNotStarted`**.
 
-**`system.ActorOf`** 可由多个 goroutine 调用，创建可与已有 Actor 的终止同时进行。创建子 Actor 则在所属 Actor 的消息处理流程内调用 **`ctx.ActorOf`**，详见[创建与生命周期](/docs/basics/lifecycle)。
+Multiple goroutines may call **`system.ActorOf`**, including while existing Actors terminate. Create children with **`ctx.ActorOf`** inside their parent's message processing flow. See [Creation and Lifecycle](/docs/basics/lifecycle).
 
-不同创建的初始化可并行执行，共享状态需自行同步。初始化回调可通过 **`ctx.System().ActorOf`** 创建其他系统直属 Actor；同名已存在或正在初始化时返回 **`ErrorActorAlreadyExists`**。
+Initialization for separate creations may run concurrently; synchronize shared state yourself. Initialization callbacks may use **`ctx.System().ActorOf`** to create other direct children of the system. A name already present or being initialized returns **`ErrorActorAlreadyExists`**.
 
-## 系统停止
+## Stopping the system
 
-**`system.Stop(timeout...)`** 通过系统消息发起关闭，普通邮箱暂停不会阻断停止。框架执行 **OnKill** 和多阶段收尾，先停止业务 Actor，再依次停止 Gossip、协调节点、远程通信和指标组件；未启用的组件跳过。停止不保证排空普通消息；需要保存状态或完成业务请求时，应先取得业务完成确认。请在该系统的 Actor 消息线程和创建回调之外调用，避免等待自身完成。
+**`system.Stop(timeout...)`** initiates shutdown through system messages; pausing the ordinary mailbox does not block it. The framework runs **OnKill** and staged cleanup, stopping business Actors first, then Gossip, coordination nodes, remoting, and metrics. Disabled components are skipped. Shutdown does not guarantee that ordinary messages are drained. Obtain business completion acknowledgments first if you need to save state or complete requests. Call Stop outside this system's Actor message threads and creation callbacks to avoid waiting for yourself.
 
-业务 Actor 之间不保证停止顺序，父 Actor 会等待其子 Actor 结束；上述组件逐个停止，前一个组件结束后才停止下一个。
+Business Actors have no guaranteed shutdown order, but parents wait for their children. The infrastructure components above stop one at a time, each after the previous component finishes.
 
-成功返回前，根 Actor 的请求、调度、订阅和路由登记已释放，死亡事件发布已返回；不等待订阅者处理事件。
+Before a successful return, the root Actor's requests, schedules, subscriptions, and routes have been released and death-event publication has returned. Subscriber processing is not awaited.
 
-启动初始化期间调用 **Stop** 会等待当前 **Start** 初始化链结束，再清理已经创建的组件；此时 **Start** 返回 **ErrorActorSystemStopped**。启动期间的第二次 **Start** 返回 **ErrorActorSystemAlreadyStarted**。关闭开始后，新的 **ActorSystem.ActorOf** 返回 **ErrorActorSystemStopped**；停止开始前已进入创建流程的 Actor 会纳入关闭。
+Calling **Stop** during startup waits for the current **Start** initialization chain, then cleans up created components; **Start** returns **ErrorActorSystemStopped**. A second **Start** during startup returns **ErrorActorSystemAlreadyStarted**. Once shutdown begins, new **ActorSystem.ActorOf** calls return **ErrorActorSystemStopped**; creations already admitted are included in shutdown.
 
-`timeout` 限制本次调用的等待时间，不传时使用 **WithActorSystemStopTimeout**，默认 1 分钟；显式传入 `<= 0` 表示一直等待。超时返回 **ErrorActorSystemStopFailed**，可用 `errors.Is(err, context.DeadlineExceeded)` 判断原因；后台继续关闭，可再次调用 **Stop** 等待。关闭完成后重复调用返回 **ErrorActorSystemAlreadyStopped**，系统不能重新启动。
+`timeout` limits this call's wait. When omitted, **WithActorSystemStopTimeout** applies (default: 1 minute); explicitly passing `<= 0` waits indefinitely. A timeout returns **ErrorActorSystemStopFailed**; inspect the cause with `errors.Is(err, context.DeadlineExceeded)`. Shutdown continues in the background, and another **Stop** call can wait for it. After shutdown completes, repeated calls return **ErrorActorSystemAlreadyStopped**. The system cannot restart.
 
-停止无法强行中断阻塞的用户回调。等待超时不代表全部 Actor 或资源已经释放，也不会提前取消仍在收尾的系统上下文和调度器；回调需自行结束阻塞。
+Shutdown cannot forcibly interrupt blocked user callbacks. A wait timeout does not mean all Actors or resources have been released, and does not prematurely cancel the system context or scheduler while cleanup continues. Callbacks must end their own blocking work.
 
-## 常见错误
+## Common errors
 
-系统级操作可能返回预定义错误，建议用 **errors.Is** 判定：**ErrorActorSystemAlreadyStarted**（重复 Start）、**ErrorActorSystemAlreadyStopped**、**ErrorActorSystemNotStarted**、**ErrorActorSystemStartFailed** / **ErrorActorSystemStopFailed**。详见 [错误](/docs/config/errors)，完整列表见 [pkg.go.dev - vivid](https://pkg.go.dev/github.com/kercylan98/vivid#pkg-variables)。
+Use **errors.Is** for system errors: **ErrorActorSystemAlreadyStarted**, **ErrorActorSystemAlreadyStopped**, **ErrorActorSystemNotStarted**, and **ErrorActorSystemStartFailed** / **ErrorActorSystemStopFailed**. See [Errors](/docs/config/errors) and the complete [pkg.go.dev list](https://pkg.go.dev/github.com/kercylan98/vivid#pkg-variables).
+
+Shared storage and per-Actor snapshot limits are configured through `WithActorSystemClusterStorage`, passed inside `WithActorSystemClusterOptions`. All replicas and callers must declare the same policy; see [capacity and persistence](/docs/cluster/store#capacity-and-persistence).

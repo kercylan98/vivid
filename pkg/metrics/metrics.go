@@ -1,9 +1,6 @@
 package metrics
 
-import (
-	"sync"
-	"unsafe"
-)
+import "sync"
 
 // Metrics 定义了指标收集器的接口。
 //
@@ -78,7 +75,7 @@ func (s MetricsSnapshot) Histogram(name string) (HistogramSnapshot, bool) {
 type DefaultMetrics struct {
 	counters   map[string]*atomicCounter
 	gauges     map[string]*atomicGauge
-	histograms map[string]*atomicHistogram
+	histograms map[string]*histogram
 	mu         sync.RWMutex
 }
 
@@ -87,7 +84,7 @@ func NewDefaultMetrics() *DefaultMetrics {
 	return &DefaultMetrics{
 		counters:   make(map[string]*atomicCounter),
 		gauges:     make(map[string]*atomicGauge),
-		histograms: make(map[string]*atomicHistogram),
+		histograms: make(map[string]*histogram),
 	}
 }
 
@@ -122,7 +119,7 @@ func (m *DefaultMetrics) Histogram(name string) Histogram {
 	if h, ok := m.histograms[name]; ok {
 		return h
 	}
-	h := newAtomicHistogram()
+	h := newHistogram()
 	m.histograms[name] = h
 	return h
 }
@@ -150,14 +147,4 @@ func (m *DefaultMetrics) Snapshot() MetricsSnapshot {
 	}
 
 	return snapshot
-}
-
-// float64ToUint64 将 float64 转换为 uint64（用于原子操作）。
-func float64ToUint64(f float64) uint64 {
-	return *(*uint64)(unsafe.Pointer(&f))
-}
-
-// uint64ToFloat64 将 uint64 转换为 float64。
-func uint64ToFloat64(u uint64) float64 {
-	return *(*float64)(unsafe.Pointer(&u))
 }

@@ -39,3 +39,10 @@ type EnvelopHandler interface {
 	// 参数 envelop 是实现了 Envelop 接口的消息信封。
 	HandleEnvelop(envelop Envelop)
 }
+
+// AdmissionMailbox 允许在未接纳时同步返回错误，成功只表示入队。
+// 系统消息应继续接纳，避免普通队列满或暂停阻止生命周期收尾。
+type AdmissionMailbox interface {
+	Mailbox
+	TryEnqueue(envelop Envelop) error
+}

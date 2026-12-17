@@ -1,65 +1,65 @@
 ---
-title: 集群部署
-description: 节点地址、启动顺序、连接认证与分区恢复验证
+title: Cluster deployment
+description: Node addresses, startup order, connection authentication, and partition recovery checks
 ---
 
-集群通过 Remoting 交换成员视图。部署前需确定集群名称、节点的可达地址、初始加入方式和连接认证；可运行示例见[快速开始](/docs/cluster/quick-start)。
+The cluster exchanges membership views over Remoting. Before deployment, choose the cluster name, reachable node addresses, initial join method, and connection authentication. See [Quick start](/docs/cluster/quick-start) for a runnable example.
 
-## 地址与网络
+## Addresses and networking
 
-- 每个运行中的节点使用独立的广告地址，格式为 `host:port`。监听所有网卡或使用端口映射时，分别配置绑定地址和广告地址。
-- 种子填写目标节点的广告地址，不含 Actor 路径。`0.0.0.0`、`::` 不能作为其他节点的连接目标。
-- 节点发现彼此后可直接连接。网络策略须允许成员间通信，不能只开放到种子的连接。
-- 跨可信网络边界时配置 [TLS/mTLS](/docs/cluster/auth/join-auth)。种子列表用于发现，不是加入白名单。
+- Every running node uses a distinct advertised address in `host:port` form. Configure bind and advertised addresses separately when listening on all interfaces or using port mapping.
+- Seeds use the target's advertised address, without an Actor path. `0.0.0.0` and `::` are not valid connection targets for other nodes.
+- Once discovered, nodes can connect directly. Network policies must allow member-to-member communication, rather than only connections to seeds.
+- Configure [TLS/mTLS](/docs/cluster/auth/join-auth) across network trust boundaries. Seeds provide discovery, not a join allowlist.
 
-## 启动与加入
+## Startup and joining
 
-同一集群的所有节点必须配置相同的 `WithActorSystemClusterName`，不同环境使用不同名称。名称不匹配时拒绝合并成员；名称不替代连接认证或业务权限。
+All nodes in one cluster must use the same `WithActorSystemClusterName`; use different names for different environments. Mismatched names prevent membership merging. A name does not replace connection authentication or business permissions.
 
-先启动初始节点，再启动配置了种子的节点。无种子或显式配置 `WithActorSystemClusterBootstrap(true)` 时独立启动；其余节点默认必须收到有效加入响应。
+Start initial nodes before nodes configured with seeds. A node without seeds, or with explicit `WithActorSystemClusterBootstrap(true)`, starts independently. Other nodes must receive a valid join response by default.
 
 <Mermaid diagram={`flowchart TD
-  Start[启动系统] --> Listen[Start 成功：本地监听已创建]
-  Listen --> Mode{无种子或显式 Bootstrap?}
-  Mode -->|是| Bootstrap[独立启动并进入 Up]
-  Mode -->|否| Join[尝试加入种子]
-  Join -->|有效响应| Up[加入完成并进入 Up]
-  Join -->|全部失败| Failed[保持 Joining，报告初始加入失败]
-  Bootstrap --> Ready[运维工具可读取初始加入结果]
+  Start[Start the system] --> Listen[Start succeeds: local listener created]
+  Listen --> Mode{No seeds or explicit Bootstrap?}
+  Mode -->|Yes| Bootstrap[Start independently and enter Up]
+  Mode -->|No| Join[Try joining seeds]
+  Join -->|Valid response| Up[Join completes and enters Up]
+  Join -->|All fail| Failed[Remain Joining and report initial join failure]
+  Bootstrap --> Ready[Administration tools can read the initial join result]
   Up --> Ready
   Failed --> Ready
-`} title="运行时启动与初始加入" />
+`} title="Runtime startup and initial joining" />
 
-只配置自身种子不会自动自举。全部种子失败后不会自动重新尝试整轮加入，应检查名称、地址、证书与启动顺序，停止后重新创建系统。等待方式与超时见[启动与加入就绪](/docs/cluster/runtime/readiness)。
+Configuring only the node itself as a seed does not bootstrap automatically. After all seeds fail, the node does not automatically retry the entire join round. Check names, addresses, certificates, and startup order, then stop and recreate the system. See [Startup and join readiness](/docs/cluster/runtime/readiness) for waiting and timeout rules.
 
-## 持续观察
+## Ongoing observation
 
-进入 Up 后，节点在每轮目标数限制内与成员及配置的种子交换视图。通过独立运维工具查询本地成员，通过成员的 `Reachability` 读取本地往返观察，订阅 `ves.ClusterMembersChangedEvent` 和 `ves.ClusterReachabilityChangedEvent` 观察后续变化，见[本地成员查询](/docs/cluster/runtime/context)与[成员事件](/docs/cluster/events/events)。
+After entering Up, a node exchanges views with members and configured seeds within each round's target limit. Use separate administration tools for local membership queries, read `Reachability` for local round-trip observations, and subscribe to `ves.ClusterMembersChangedEvent` and `ves.ClusterReachabilityChangedEvent` for later changes. See [Local membership queries](/docs/cluster/runtime/context) and [Membership events](/docs/cluster/events/events).
 
-可达性观察复用 Gossip 消息，详见[本地可达性](/docs/cluster/runtime/reachability)。
+Reachability observations reuse Gossip messages; see [Local reachability](/docs/cluster/runtime/reachability).
 
-成员按每次启动的实例 ID 区分，未知实例经目标地址的直接往返核实后进入本地视图。同地址的新实例核实成功后替换旧实例；未得到新鲜直接应答的记录按 `MemberRetention` 周期回收，默认保留 10 分钟。成员总数和 Up 数量仍不等于健康节点数。
+Members are distinguished by per-startup instance IDs. An unknown instance enters the local view after a direct round trip verifies it at its address. A verified new instance at the same address replaces the old one. Records without a fresh direct response are reclaimed according to `MemberRetention`, 10 minutes by default. Neither total membership nor the Up count equals the number of healthy nodes.
 
-`MemberLimit` 默认限制本地登记为 65,536 条（含自身），满额不接纳新地址，同地址替换不受影响。Gossip 请求携带完整视图，视图一致时返回轻量应答；节点规模、发送数量和周期仍影响通信成本。配置见[配置选项](/docs/cluster/config/options)。
+`MemberLimit` defaults to 65,536 locally registered records, including self. At capacity, new addresses are rejected; replacement at the same address is unaffected. Gossip requests carry the full view and receive a lightweight response when views match. Cluster size, target count, and interval still affect communication costs. See [Configuration options](/docs/cluster/config/options).
 
-## 分区与恢复验证
+## Partition and recovery checks
 
-至少验证启动时种子不可达、已有连接中断，以及恢复后新发出的双向业务请求。分别检查：
+At minimum, test unreachable seeds at startup, interruption of existing connections, and new business requests in both directions after recovery.
 
-模拟网络分区时，先阻断双方的新建连接，再中断已有连接，并保持阻断直到恢复阶段。仅关闭当前连接仍允许重新拨号，不能据此判断网络已隔离。
+To simulate a network partition, block new connections on both sides before interrupting existing connections, and maintain the block until recovery. Closing existing connections alone still permits redialing and does not establish network isolation.
 
-| 层次 | 验证内容 |
+| Layer | What to verify |
 |------|----------|
-| 连接 | 广告地址可达，双方传输模式与证书信任一致 |
-| 成员 | 初始加入结果、本地成员视图及变更事件符合预期 |
-| 业务 | 新请求得到有效应答，超时重试有去重措施，数据恢复符合业务约束 |
+| Connection | Advertised addresses are reachable; both sides use compatible transport modes and certificate trust |
+| Membership | Initial join results, local membership views, and change events match expectations |
+| Business | New requests receive valid replies; timeout retries have deduplication; data recovery meets business constraints |
 
-网络分区不会自动将成员标记为 Removed。分区超过保留时间后，远端记录可能被本地回收；恢复时重新核实加入，应保留跨机房种子入口。回收不修改 Raft 投票成员，也不授权业务接管；成员视图恢复不代表业务数据恢复。跨机房的能力边界与验证建议见[多数据中心](/docs/cluster/topology/multi-datacenter)。
+A network partition does not automatically mark members Removed. After retention expires, remote records may be reclaimed locally and verified again on recovery. Retain seed entry points across data centers. Reclamation does not change Raft voting membership or authorize business takeover. Membership recovery does not imply business data recovery. See [Multiple data centers](/docs/cluster/topology/multi-datacenter) for boundaries and verification guidance.
 
-## 正常停止
+## Normal shutdown
 
-通过 `system.Stop()` 停止节点，集群随系统执行退出流程。`WithActorSystemClusterGracefulShutdownTimeout` 控制集群阶段的等待预算；`Stop()` 的等待时间需覆盖业务收尾和集群退出。等待超时后后台继续关闭，可再次调用等待，详见[系统停止](/docs/config/actor-system-config#系统停止)。
+Stop a node with `system.Stop()`; the cluster departs as part of system shutdown. `WithActorSystemClusterGracefulShutdownTimeout` controls the cluster phase's waiting budget. The `Stop()` wait must cover business cleanup and cluster departure. Shutdown continues in the background after a wait times out, and callers can wait again. See [Actor system configuration](/docs/config/actor-system-config).
 
-退出不保证所有远端已确认，也不保证待发送业务消息已交付。强制终止可能留下 Up 的旧实例记录，详见[节点生命周期](/docs/cluster/events/lifecycle)。
+Departure does not guarantee acknowledgment from every remote node or delivery of pending business messages. Forced termination may leave old instance records marked Up; see [Node lifecycle](/docs/cluster/events/lifecycle).
 
-同版本逐节点重启、跨版本部署与持久化恢复的边界见[版本与恢复契约](/docs/cluster/releases)。
+See [Version and recovery contract](/docs/cluster/releases) for restarts within one version, deployments across versions, and persistent recovery.

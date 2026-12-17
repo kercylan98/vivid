@@ -48,6 +48,7 @@ type Future[T vivid.Message] struct {
 	liaison    vivid.ActorLiaison         // 关联的 ActorLiaison
 	closer     func()                     // Future 关闭时的回调函数
 	mu         sync.Mutex                 // 保护 forwarders 的并发读写
+	observers  []func(T, error)           // 仅内部登记，不执行用户续接
 	forwarders vivid.ActorRefs            // 需要转发的 ActorRefs
 }
 
@@ -120,6 +121,19 @@ func (f *Future[T]) tellForwarders(refs vivid.ActorRefs, msg T, err error) {
 	}
 }
 
+// Observe 在结果发布后执行内部通知；业务回调必须另行送入 Actor 邮箱。
+func (f *Future[T]) Observe(fn func(T, error)) {
+	f.mu.Lock()
+	select {
+	case <-f.done:
+		f.mu.Unlock()
+		fn(f.message, f.err)
+	default:
+		f.observers = append(f.observers, fn)
+		f.mu.Unlock()
+	}
+}
+
 func (f *Future[T]) close(v any) {
 	if !f.closed.CompareAndSwap(false, true) {
 		return
@@ -143,9 +157,14 @@ func (f *Future[T]) close(v any) {
 
 	f.mu.Lock()
 	toSend := f.forwarders
+	observers := f.observers
+	f.observers = nil
 	f.forwarders = nil
 	f.mu.Unlock()
 	f.tellForwarders(toSend, f.message, f.err)
+	for _, fn := range observers {
+		fn(f.message, f.err)
+	}
 }
 
 func (f *Future[T]) Result() (T, error) {

@@ -1,31 +1,34 @@
 ---
-title: Actor 配置
-description: ActorOptions 与 WithActorXxx 选项一览
+title: Actor Configuration
+description: ActorOptions and WithActorXxx options
 ---
 
-创建 Actor 时可通过 **`vivid.ActorOption`** 配置行为，所有选项汇总在 **`vivid.ActorOptions`** 中。监督策略、邮箱与超时等专题见下方链接。
+Configure an Actor with **`vivid.ActorOption`** when creating it. **`vivid.ActorOptions`** holds all options.
 
-## 配置项一览
+## Options
 
-| 选项 | 说明 |
-|------|------|
-| **WithActorName** | 在当前父级下唯一标识该 Actor；未指定时由系统自动生成。同父下重复会返回 [ErrorActorAlreadyExists](/docs/config/errors) |
-| **WithActorMailbox** | 自定义邮箱实现（Enqueue、Pause、Resume、IsPaused）；未指定则使用系统默认无界队列 |
-| **WithActorDefaultAskTimeout** | 该 Actor 作为 Ask 接收方时的默认超时；仅 >0 时生效，优先级高于系统默认 |
-| **WithActorLogger** | 该 Actor 专用 Logger；未指定则继承系统 Logger。[日志异常与阻塞边界](/docs/config/actor-system-config#日志) |
-| **WithActorSupervisionStrategy** | 对该 Actor 的**子 Actor** 使用的监督策略；详见 [监督策略](/docs/config/supervision) |
-| **WithActorProvider** | 监督触发**重启**时用于提供新实例；未设置则重启不替换实例。与 [监督策略](/docs/config/supervision#与-actor-提供者provider配合) 配合使用 |
-| **WithActorOptions** | 一次性应用整份 ActorOptions（多用于复用配置） |
+| Option | Description |
+|---|---|
+| **WithActorName** | A unique name under the current parent; generated automatically when omitted. Duplicate names return [ErrorActorAlreadyExists](/docs/config/errors). |
+| **WithActorMailboxCapacity** | Capacity for ordinary messages, including the message being processed. Zero keeps it unbounded; supported range: 1–32768. See [Backpressure](/docs/basics/backpressure). |
+| **WithActorAsyncCapacity** | Shared slots for requests, tasks, pending continuations, and deferred replies; default: 64. |
+| **WithActorAsyncReentrancy** | Ordinary messages continue during asynchronous waits by default. Pass false to pause them; continuations always run serially. |
+| **WithActorMailbox** | A custom mailbox implementing Enqueue, Pause, Resume, and IsPaused. The default is an unbounded queue. |
+| **WithActorDefaultAskTimeout** | Default timeout for Ask calls initiated by this Actor. Applies only when positive and overrides the system default. |
+| **WithActorLogger** | A dedicated Logger; otherwise inherits the system Logger. See [Logging](/docs/config/actor-system-config#logging). |
+| **WithActorSupervisionStrategy** | Supervision strategy for this Actor's **children**. See [Supervision](/docs/config/supervision). |
+| **WithActorProvider** | Supplies a new instance during a supervised **restart**. Without it, restart reuses the instance. See [Actor providers](/docs/config/supervision#actor-providers). |
+| **WithActorOptions** | Applies a complete ActorOptions value, useful for reusing configuration. |
 
-### Actor 提供者（Provider）
+### Actor providers
 
-**WithActorProvider(provider)** 用于在监督策略决定**重启**该 Actor 时，通过 **provider.Provide()** 获取新实例替换原实例；未设置则重启不替换。与 [监督策略 - 与 Actor 提供者配合](/docs/config/supervision#与-actor-提供者provider配合) 一起使用。
+**WithActorProvider(provider)** calls **provider.Provide()** when supervision restarts the Actor, replacing the original instance. Without a provider, restart reuses the instance. See [Supervision](/docs/config/supervision#actor-providers).
 
-Provider 必须返回有效的非 nil Actor，接口中包含 nil 指针或 nil 函数也会被拒绝。重启时 Provider panic 或返回无效实例，该 Actor 进入[僵尸状态](/docs/config/supervision#重启失败与僵尸状态)，不再执行业务；可通过 Kill 或停止系统释放。
+The provider must return a valid, non-nil Actor. An interface containing a nil pointer or nil function is also rejected. A provider panic or invalid instance during restart puts the Actor into a [zombie state](/docs/config/supervision#restart-failure-and-zombie-state): business logic stops, and Kill or system shutdown is required to release it.
 
-## 使用方式
+## Usage
 
-在 **ActorOf** 的可变参数中链式传入 Option，或先组装 **ActorOptions** 再通过 **WithActorOptions** 传入：
+Pass options to **ActorOf**, or assemble **ActorOptions** and pass it with **WithActorOptions**:
 
 ```go
 ref, err := ctx.ActorOf(&MyActor{},
@@ -34,3 +37,7 @@ ref, err := ctx.ActorOf(&MyActor{},
     vivid.WithActorSupervisionStrategy(myStrategy),
 )
 ```
+
+## Asynchronous business logic
+
+`WithActorAsyncCapacity(n)` sets the shared in-flight capacity for requests, tasks, and deferred replies; the default is 64. `WithActorAsyncReentrancy(false)` pauses ordinary messages during asynchronous waits; processing continues by default. Continuations always run serially. See [Asynchronous Business Logic](/docs/basics/async-business).

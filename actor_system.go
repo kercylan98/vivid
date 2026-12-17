@@ -72,6 +72,9 @@ type ActorSystem interface {
 	// 本系统停止完成后返回 [ErrorActorSystemStopped]。
 	Probe(ref ActorRef, timeout ...time.Duration) Future[*Heartbeat]
 
+	// Delivery 返回独立于普通 Tell/Ask 的有界可靠投递入口。
+	Delivery() ReliableDelivery
+
 	// Cluster 返回本系统固定的集群入口，可在启动前取得并保留。
 	// 提供逻辑虚拟引用与命名空间存储，不需要预先查询成员或等待加入。
 	Cluster() Cluster

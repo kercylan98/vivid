@@ -143,7 +143,7 @@ func NewSnapshotTransferBudget(limits SnapshotTransferLimits) (*SnapshotTransfer
 		limits.MaxSessions = 4
 	}
 	if limits.MaxSnapshotBytes == 0 {
-		limits.MaxSnapshotBytes = 128 << 20
+		limits.MaxSnapshotBytes = 2 * maxRaftSnapshotBytes
 	}
 	if limits.MaxInFlightBytes == 0 {
 		limits.MaxInFlightBytes = 4 * (SnapshotChunkBytes + snapshotPacketHeaderBytes)

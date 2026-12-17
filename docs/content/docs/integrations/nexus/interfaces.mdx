@@ -1,55 +1,55 @@
 ---
-title: 核心接口
-description: Session、SessionContext、SessionActor、SessionReader 等接口约定
+title: Core Interfaces
+description: Contracts for Session, SessionContext, SessionActor, and SessionReader
 ---
 
-## 接口一览
+## Interfaces
 
-| 接口 | 说明 |
-|------|------|
-| **Session** | 底层连接抽象：`io.ReadWriteCloser` + `GetSessionId() string`，由接入层实现 |
-| **SessionContext** | 业务在回调中拿到的上下文：`vivid.ActorContext` + `GetSessionId` + `Close()` + `Send([]byte) error` |
-| **SessionActor** | 业务实现的会话逻辑：`OnConnected` / `OnDisconnected` / `OnMessage`，所有回调在单线程中串行执行 |
-| **SessionActorProvider** | 为每个新会话提供 SessionActor 实例；可用 **SessionActorProviderFN** 函数适配 |
-| **SessionReader** | 会话数据读取器，`Read() (n, data, err)`；返回的 data 仅在本轮返回到下次 Read 前有效，跨周期使用须拷贝 |
-| **SessionReaderProvider** | 为指定 Session 提供 SessionReader；可用 **SessionReaderProviderFN** 函数适配，未设置时使用默认按字节流读取 |
+| Interface | Description |
+|---|---|
+| **Session** | Connection abstraction: `io.ReadWriteCloser` plus `GetSessionId() string`, implemented by the ingress layer. |
+| **SessionContext** | Callback context: `vivid.ActorContext` plus `GetSessionId`, `Close()`, and `Send([]byte) error`. |
+| **SessionActor** | Business session logic: `OnConnected` / `OnDisconnected` / `OnMessage`; callbacks run serially on one thread. |
+| **SessionActorProvider** | Supplies a SessionActor for each new session; **SessionActorProviderFN** adapts a function. |
+| **SessionReader** | Reads data with `Read() (n, data, err)`. Returned data is valid only until the next Read; copy it for use across cycles. |
+| **SessionReaderProvider** | Supplies a reader for a Session; **SessionReaderProviderFN** adapts a function. Defaults to byte-stream reading. |
 
 ## Session
 
-由接入层（TCP、WebSocket 等）实现，表示一条连接的抽象：
+Implement Session in the TCP, WebSocket, or other ingress layer:
 
-- 实现 **io.ReadWriteCloser**（Read/Write/Close）。
-- **GetSessionId() string**：在该 Nexus 内唯一标识该会话，用于 Close(sessionId)、Send(sessionId, message) 及 sessions 映射；**同一 ID 的新连接会替换旧会话**。
+- Implement **io.ReadWriteCloser** (Read/Write/Close).
+- **GetSessionId() string** uniquely identifies the session within this Nexus for Close, Send, and the sessions map. **A new connection with the same ID replaces the old session.**
 
 ## SessionContext
 
-业务在 OnConnected、OnDisconnected、OnMessage 中拿到的上下文，组合了：
+The context passed to OnConnected, OnDisconnected, and OnMessage combines:
 
-- **vivid.ActorContext**：Tell、Logger、Spawn 等。
-- **GetSessionId() string**：本会话 ID。
-- **Close()**：关闭本会话（委托 Nexus 执行 Kill）。
-- **Send(message []byte) error**：向本会话写回数据，并发安全。
+- **vivid.ActorContext**: Tell, Logger, Spawn, and other Actor operations.
+- **GetSessionId() string**: this session's ID.
+- **Close()**: closes this session by delegating Kill to Nexus.
+- **Send(message []byte) error**: writes to this session, safe for concurrent calls.
 
-所有回调均在 sessionActor 的邮箱线程中串行执行，可安全使用 ctx。
+Callbacks execute serially in the sessionActor mailbox thread, where ctx can be used safely.
 
 ## SessionActor
 
-由业务实现的会话逻辑，嵌入 **vivid.Actor**：
+Business session logic embeds **vivid.Actor** and implements:
 
-- **OnConnected(ctx SessionContext)**：会话对应 Actor 启动后、读循环启动前调用，表示连接已就绪。
-- **OnDisconnected(ctx SessionContext)**：会话即将关闭时调用（Kill 处理中），之后底层 Session 会被 Close。
-- **OnMessage(ctx SessionContext, message []byte)**：每收到一条由 SessionReader 读取并投递到邮箱的 []byte 时调用。
+- **OnConnected(ctx SessionContext)**: called after its Actor starts and before the read loop begins, indicating the connection is ready.
+- **OnDisconnected(ctx SessionContext)**: called during Kill before the underlying Session is closed.
+- **OnMessage(ctx SessionContext, message []byte)**: called for each []byte read by SessionReader and delivered to the mailbox.
 
-**message 生命周期**：仅在本次 OnMessage 调用内有效；如需异步或长期持有须自行拷贝（如 copy、bytes.Clone）。
+**Message lifetime**: valid only during this OnMessage call. Copy it with copy or bytes.Clone before asynchronous or long-term use.
 
 ## SessionActorProvider
 
-为每个新会话提供一个 SessionActor 实例。Nexus 在创建 sessionActor 时调用 **Provide() (SessionActor, error)**；返回 nil 或 error 则会话不启动。可用 **SessionActorProviderFN(func() (SessionActor, error))** 适配。
+Supplies one SessionActor per new session. Nexus calls **Provide() (SessionActor, error)** when creating sessionActor. A nil result or error prevents the session from starting. Adapt functions with **SessionActorProviderFN(func() (SessionActor, error))**.
 
-## SessionReader 与 SessionReaderProvider
+## SessionReader and SessionReaderProvider
 
-- **SessionReader**：`Read() (n int, data []byte, err error)`。在独立 goroutine 中循环调用，读一条 → 处理完 → 再读下一条。返回的 **data 仅保证在本处理周期内有效**，下一次 Read 可能复用缓冲区；跨周期或异步使用须拷贝。
-- **SessionReaderProvider**：**Provide(session Session) (SessionReader, error)**，在 sessionActor 的 Prelaunch 阶段调用；返回的 SessionReader 不可为 nil。未设置时 Nexus 使用默认按字节流读取实现。
-- **SessionReaderProviderFN**：函数式适配器，便于用 `func(session Session) (SessionReader, error)` 实现。
+- **SessionReader**: `Read() (n int, data []byte, err error)` runs repeatedly in a separate goroutine: read one message, finish processing, then read again. **data is valid only for the current processing cycle**; the next Read may reuse its buffer. Copy it for asynchronous use or use across cycles.
+- **SessionReaderProvider**: **Provide(session Session) (SessionReader, error)** runs during sessionActor Prelaunch and must return a non-nil reader. Without a custom provider, Nexus uses byte-stream reading.
+- **SessionReaderProviderFN**: adapts `func(session Session) (SessionReader, error)`.
 
-详细约定与 []byte 所有权见 [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid-nexus) 或源码注释。
+See [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid-nexus) or source comments for detailed contracts and []byte ownership.

@@ -1,0 +1,119 @@
+---
+title: Reliable delivery
+description: Point-to-point acknowledgment, ordered retransmission, bounded pending queues, and disk recovery.
+---
+
+`system.Delivery()` provides independent point-to-point reliable channels without requiring clustering or coordination nodes. Remote channels use existing Remoting; register business [codecs](/docs/config/remoting). Local channels use the same Codec path.
+
+Channels are addressed by receiver address and consumer name. Names are unique in the receiving system, contain 1–128 UTF-8 bytes, and cannot contain whitespace or control characters. Names and producer identities provide routing and deduplication; connection authentication uses TLS/mTLS.
+
+## Receive and confirm
+
+```go
+consumer, err := system.Delivery().Consumer("orders",
+    vivid.WithDeliveryConsumerCapacity(64),
+    vivid.WithDeliveryConsumerMaxBytes(1 << 20),
+)
+if err != nil {
+    return err
+}
+defer consumer.Close()
+
+for {
+    event, err := consumer.Next(ctx)
+    if err != nil {
+        return err
+    }
+    // ProducerID and Sequence identify the same delivery across attempts.
+    if err := saveOnce(event.ProducerID(), event.Sequence(), event.Message()); err != nil {
+        return err
+    }
+    if err := event.Confirm(); err != nil {
+        return err
+    }
+}
+```
+
+Admission is not business completion. Only explicit Confirm releases receiver capacity and lets that producer send its next message. Reconfirming the current event is safe; a closed consumer or expired session returns `ErrorDeliveryStale`.
+
+Each producer delivers at most one unconfirmed remote event at a time. Producers can progress concurrently; order is preserved within a producer, without global ordering across producers. A consumer permits only one Next caller. Decode errors or Codec panics close the consumer and return an error; the sender retains unconfirmed messages.
+
+## Actor consumers
+
+```go
+switch event := ctx.Message().(type) {
+case *vivid.OnLaunch:
+    _, err := ctx.System().Delivery().ConsumerActor("orders", ctx)
+    if err != nil {
+        ctx.Failed(vivid.ParseError(err))
+    }
+case vivid.DeliveryEvent:
+    if err := saveOnce(event.ProducerID(), event.Sequence(), event.Message()); err != nil {
+        ctx.Failed(vivid.ParseError(err))
+        return
+    }
+    if err := event.Confirm(); err != nil {
+        ctx.Failed(vivid.ParseError(err))
+    }
+}
+```
+
+Each Actor consumer places at most one unconfirmed event in its mailbox. At [bounded mailbox capacity](/docs/basics/backpressure), forwarding retains the current event and waits instead of creating another unbounded queue.
+
+Consumers bind to local Actor instances. Parsed, remote, and virtual logical references cannot register. A virtual Actor may register through its context inside the current activation. Creation rollback, final cleanup, or failed restart closes the consumer automatically. Successful restart retains registration, so avoid creating a duplicate consumer name in initialization. Admission pauses during restart and old events can no longer confirm. After recovery, unconfirmed messages are redelivered with the original producer identity and sequence; application deduplication is still required.
+
+## Send and wait
+
+```go
+producer, err := system.Delivery().Producer(remoteAddress, "orders",
+    vivid.WithDeliveryProducerCapacity(64),
+    vivid.WithDeliveryProducerMaxBytes(1 << 20),
+)
+if err != nil {
+    return err
+}
+defer producer.Close()
+
+receipt, err := producer.Enqueue(ctx, order)
+if err != nil {
+    return err
+}
+// Enqueue means local admission; Wait waits for the sender to observe business Confirm.
+if err := receipt.Wait(ctx); err != nil {
+    return err
+}
+```
+
+An empty address uses the current system address. `Send(ctx, message)` combines Enqueue and Wait. Calls may wait for network, disk, or business confirmation, so run them outside the Actor message thread. From an Actor, wait in the background and return results through PipeTo or ordinary messages.
+
+A full pending queue, insufficient byte quota, or busy concurrent encoding entry point makes Enqueue return `ErrorDeliveryOverloaded` without admission. The framework does not create background tasks to wait for queue space. Stop reading upstream or back off within a business budget. Keep input messages unchanged until Enqueue returns; retransmissions then use an independently encoded payload.
+
+A canceled or timed-out Wait returns `ErrorDeliveryOutcomeUnknown`, retaining the underlying Context cause. Admitted messages keep sending in their original producer. **Do not Enqueue the same business operation again because waiting timed out.** Continue waiting on the original receipt or reconcile through a business identity. When disk commit outcome is uncertain, Enqueue may return both a receipt and an unknown error. That producer stops; recover from its original outbox path.
+
+Producers retry temporary disconnections, receivers not yet started, and backpressure rejection. The default retry interval is 100 ms; WithDeliveryRetryInterval accepts 10 ms–5 s. Normal confirmation advances immediately without waiting for the retry interval. Stats reports pending count, encoded bytes, confirmed sequence, and latest error; Err reports the termination cause.
+
+Close stops retransmission and waits for cleanup. Receipts without acknowledgment return unknown outcomes. System shutdown closes all channels. Closing cannot recall events already in business processing.
+
+## Optional disk outbox
+
+```go
+producer, err := system.Delivery().Producer(remoteAddress, "orders",
+    vivid.WithDeliveryOutbox("./data/orders.outbox"),
+)
+```
+
+Without an outbox, pending messages exist only in memory and cannot survive sender process exit. With an outbox, Enqueue reports admission only after snapshot synchronization and atomic publication. A receipt reports completion only after the confirmation watermark is persisted. Reopening the original path after abnormal exit or system reconstruction restores producer identity, sequences, and unconfirmed messages and resumes sending. Restored messages progress automatically and are visible through Stats; receipt objects from the old process are not recreated.
+
+The file is opened exclusively. Recovery requires the same target address and consumer name. Corrupt or unsupported formats are rejected without truncation or repair. Supported platforms are Windows and mainstream Unix systems with local file locking. Use a reliable local disk; there is no shared-filesystem coordination, automatic node migration, or replication.
+
+Persistence currently writes complete bounded snapshots, with synchronous writes on enqueue and confirmation. It suits small recoverable pending queues and is not optimized as a high-throughput log. Disk retains at most current and temporary snapshots plus the lock file. Leftover temporary files are handled on the next write. The outbox stores sender payloads, not consumer business state or deduplication records.
+
+## Delivery boundaries and capacity
+
+- Within an active consumer session, retransmitting the same sequence does not reenter the consumption queue; confirmed sequences return the existing watermark.
+- Deduplication state may be lost after consumer Actor restart, consumer recreation, receiver system restart, or one minute without session contact. The producer establishes a new session and resends unconfirmed events, potentially delivering duplicates. Old-event confirmation cannot advance the new session.
+- Business effects and delivery confirmation are not one atomic transaction. For deduplication across restarts, persist a stable business ID or producer identity plus sequence in the same durable transaction as the business update, then Confirm. A disk outbox does not guarantee exactly-once processing.
+- Sender and receiver queues default to 64 messages and 1 MiB each; an encoded message is at most 1 MiB. Each node can reserve at most 32768 message slots and 16 MiB of encoded payload quota separately on sender and receiver sides. Reservations beyond these limits are rejected. A node supports at most 64 producers, 128 consumers, and 1024 receive sessions.
+- Message quotas include delivered but unconfirmed events. Byte quotas cover encoded payloads. Go objects, Codec temporaries, snapshot copies, application-held messages, and shared Remoting queues add separate costs.
+
+[Stream](/docs/basics/streams).ToDelivery(ctx, producer) waits for business confirmation before reading the next item. Run the two-node example with `go run ./examples/reliable-delivery`.

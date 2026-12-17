@@ -1,0 +1,54 @@
+---
+title: Backpressure and overload protection
+description: Bounded Actor mailboxes, local admission checks, and reliable-channel flow limits.
+---
+
+When producers continuously outpace consumers, accumulation must be bounded and rejection propagated upstream. Vivid offers optional bounded Actor mailboxes and bounded consumption through [Topics](/docs/cluster/pubsub), [reliable channels](/docs/basics/reliable-delivery), and [Streams](/docs/basics/streams).
+
+## Bounded Actor mailboxes
+
+```go
+worker, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
+    // Business logic.
+}), vivid.WithActorMailboxCapacity(128))
+```
+
+Capacity is 1–32768 ordinary messages, counting both queued and currently executing messages; zero retains the default unbounded mailbox. Paused messages still count. System and termination messages do not consume ordinary capacity, so a full queue cannot prevent stopping, supervision, or lifecycle operations. This limit does not bound Stash, user async tasks, system messages, or individual message size in bytes.
+
+When full:
+
+| Entry point | Behavior |
+| --- | --- |
+| Local `TryTell(ref, message)` | Returns `ErrorMailboxOverloaded`; this message was not enqueued |
+| `Ask` | Its Future returns `ErrorMailboxOverloaded`; remote rejection uses existing Remoting replies |
+| `Tell` / `TellSelf` | Does not wait for capacity; rejection becomes a dead letter |
+| Actor forwarding by Topic / reliable consumers | Retains the current bounded event until mailbox capacity is available, without dropping it and taking the next event |
+
+Enqueue success means admission only. Termination before handling and failed side effects still require application agreements. Existing [Ask timeout](/docs/basics/message-delivery) and remote error semantics apply: losing a rejection reply over the network does not establish that business logic never ran.
+
+## Local admission checks
+
+```go
+if err := system.TryTell(worker, job); err != nil {
+    if errors.Is(err, vivid.ErrorMailboxOverloaded) {
+        // Not enqueued: stop reading upstream, back off within budget, or report busy.
+    }
+    return err
+}
+```
+
+Actors can also use `ctx.TryTell`. It supports only currently live local physical Actors in the same system. Remote and virtual logical references return an argument error. Use reliable channels for cross-node acknowledgment and retransmission. Ordinary Ask to virtual Actors continues through existing routing and reports overload rejection.
+
+A virtual Actor can return `WithActorMailboxCapacity` through `NewFixedOptionActor` to set its default mailbox capacity. Rejection does not increase pending counts or change ownership. Cross-node routing uses `ErrorVirtualRouteOverloaded`. Virtual hosts require a framework mailbox and do not support custom replacements.
+
+Custom mailboxes for ordinary Actors can implement `vivid.AdmissionMailbox` and `TryEnqueue`; otherwise TryTell returns `ErrorMailboxAdmissionUnsupported`. Custom mailboxes cannot be combined with WithActorMailboxCapacity and own their capacity and lifecycle scheduling. Topic and reliable consumers retain Enqueue semantics for custom mailboxes without admission support; implement AdmissionMailbox when synchronous capacity checks are needed.
+
+## Reliable channels and streams
+
+Reliable channels limit admitted pending messages and encoded bytes on the sender and retain unconfirmed capacity on the receiver. A producer delivers only after obtaining capacity. A slow consumer prevents that producer from accumulating more remote events; excess input stays in a bounded pending queue. Upstream progresses after the receiver calls Confirm and the sender receives acknowledgment.
+
+`Stream.ToDelivery` consumes according to business confirmation; `Stream.ToActor` consumes according to Reply. `Buffer` and `MapAsync` provide explicit, finite prefetch. Increasing async callback concurrency still requires accounting for object sizes and external service capacity.
+
+Do not wait in an Actor's message thread for its own consumption or for another queue to free space: that blocks capacity release. Do not create unbounded retry goroutines on overload. Stop upstream reads in existing tasks and preserve the same request budget and message identity.
+
+Async requests, tasks, and deferred replies started inside Actors can share an in-flight limit through the [async entry point](/docs/basics/async-business). This quota is separate from ordinary mailbox capacity; admitted results retain their continuation opportunity even when the ordinary mailbox fills.

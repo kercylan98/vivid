@@ -1,0 +1,12 @@
+{
+  "title": "文档",
+  "pages": [
+    "(start)",
+    "basics",
+    "(advanced)",
+    "cluster",
+    "(observability)",
+    "config",
+    "integrations"
+  ]
+}

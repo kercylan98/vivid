@@ -1,39 +1,43 @@
 ---
-title: 托管异步任务（Entrust）
-description: 在 Actor 内托管异步任务并返回 Future
+title: Entrust async tasks
+description: Run asynchronous tasks from an Actor and obtain a Future.
 ---
 
-**Entrust** 在当前上下文中托管一个 **EntrustTask**（`Run() (Message, error)`），在独立 goroutine 中执行，并返回 **`Future[Message]`**，用于在 Actor 内执行 I/O 或计算密集型逻辑，同时通过 Future 与消息模型集成。
+Prefer the [async entry point](/docs/basics/async-business) for cancellable tasks, shared capacity, and mailbox continuations. `Entrust` suits cases that need a Future directly.
+
+**Entrust** hosts an **EntrustTask** (`Run() (Message, error)`) in the current context, executes it in a separate goroutine, and returns **`Future[Message]`**. This integrates I/O or compute-intensive work with the Future and message model.
 
 <Mermaid diagram={`flowchart LR
   OnReceive[OnReceive] --> Entrust[ctx.Entrust]
-  Entrust --> Goroutine[独立 goroutine]
+  Entrust --> Goroutine[Separate goroutine]
   Entrust --> Future[Future]
-  Goroutine -->|Run 完成| Future
-  Future -->|Result / PipeTo| 后续[后续逻辑]
-`} title="Entrust：托管任务与 Future" />
+  Goroutine -->|Run completes| Future
+  Future -->|Result / PipeTo| Next[Subsequent logic]
+`} title="Entrust: task and Future" />
 
-## 用法
+## Usage
 
 ```go
 future := ctx.Entrust(3*time.Second, vivid.EntrustTaskFN(func() (vivid.Message, error) {
-    // 耗时或阻塞操作
+    // Expensive or blocking operation.
     return &MyResult{Data: "ok"}, nil
 }))
-result, err := future.Result()
+future.PipeTo(ctx.Ref().ToActorRefs())
 ```
 
-- **timeout**：任务最大等待时长。**为 0 表示不设超时**，Future 会一直等待任务结束。超时后 Future 失败，任务可能仍在后台运行，但结果不再被写入。
-- **EntrustTask**：实现 **Run() (Message, error)**；**EntrustTaskFN** 为函数式适配器，可直接传入 `func() (Message, error)`。
+- **timeout:** maximum wait. Zero disables timeout, so the Future waits for task completion. After timeout the Future fails; the task may keep running, but its result is no longer written.
+- **EntrustTask:** implements `Run() (Message, error)`. `EntrustTaskFN` adapts a `func() (Message, error)`.
 
-## 行为说明
+## Behavior
 
-- 任务在独立 goroutine 中运行，不阻塞当前消息处理。
-- 任务内发生 **panic** 会被捕获并转换为错误写入 Future。
-- 返回的 Future 与 Ask 返回的 Future 用法一致：**Result()**、**Wait()**、**Close(err)**。
-- Actor 收尾期间可启动任务；自身 **OnKilled** 回调结束后，尚未完成的 Future 以 **ErrorActorDeaded** 失败，重启同样清理旧实例的等待。运行中的任务不强制中断，迟到结果不覆盖已结束的 Future。
-- 系统停止完成后，新请求返回 **ErrorActorSystemStopped**，被拒绝的任务不会启动；此前接纳的任务可能继续运行，已结束的 Future 不再接受任务结果。
+- The task runs in a separate goroutine without blocking the current message handler.
+- A task panic is caught and recorded as a Future error.
+- The Future supports the same `Result()`, `Wait()`, and `Close(err)` operations as an Ask Future.
+- Tasks can start during Actor cleanup. After the Actor's own OnKilled callback completes, unfinished Futures fail with `ErrorActorDeaded`. Restart also clears old-instance waits. Running tasks are not forcibly stopped, and late results cannot overwrite a completed Future.
+- After system shutdown completes, new requests return `ErrorActorSystemStopped` and rejected tasks do not start. Previously admitted tasks may continue; ended Futures no longer accept their results.
 
-## 适用场景
+## Use cases and constraints
 
-在 Actor 内执行数据库查询、HTTP 调用、重计算等阻塞或耗时操作时，用 Entrust 避免阻塞邮箱；需要结果时用 **Result()** 或 **future.PipeTo(forwarderRefs)** 将结果以 **`*vivid.PipeResult`** 转给其他 Actor（与 [PipeTo](/docs/basics/pipe-to) 一致，可跨网络序列化）。
+Use Entrust for database queries, HTTP calls, or expensive calculations to avoid blocking the mailbox. Inside an Actor, use `future.PipeTo(forwarderRefs)` to send results as `*vivid.PipeResult`, as described in [PipeTo](/docs/basics/pipe-to); this result can be serialized across the network.
+
+`Future.Result()` and `Wait()` block the caller. Waiting directly inside `OnReceive` blocks the entire mailbox. A task must not use a captured ActorContext or modify Actor state. Future timeout does not forcibly terminate the task.

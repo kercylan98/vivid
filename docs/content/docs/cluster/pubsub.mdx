@@ -1,0 +1,93 @@
+---
+title: Cluster publish/subscribe
+description: Business Topics, bounded queues, acknowledgments, and per-node publish results
+---
+
+Obtain a business Topic with `system.Cluster().Topic("orders")`. Topics share the cluster name, discovery, and Remoting. No separate message service or coordination nodes are required. See [Cluster quick start](/docs/cluster/quick-start). Topic names are 1–128 bytes of valid UTF-8 without whitespace or control characters.
+
+A Topic broadcasts to all Up nodes in the current discovery view; each node then delivers to local subscribers. Configure [business message codecs](/docs/config/remoting); local subscriptions use the same codec. Keep input messages immutable during publication. Each subscriber decodes its own payload and can modify its result independently.
+
+## Subscribe and acknowledge
+
+```go
+topic := system.Cluster().Topic("orders")
+subscription, err := topic.Subscribe(
+    vivid.WithTopicSubscriptionCapacity(64),
+    vivid.WithTopicSubscriptionMaxBytes(1 << 20),
+)
+if err != nil {
+    return err
+}
+defer subscription.Close()
+
+for {
+    event, err := subscription.Next(ctx)
+    if err != nil {
+        return err
+    }
+    if err := process(event.Message()); err != nil {
+        return err
+    }
+    event.Ack()
+}
+```
+
+Each subscription has an independent queue; there is no consumer-group load balancing. Default capacity is 64 events and 1 MiB. Returned but unacknowledged events still occupy capacity. `Ack()` can be called repeatedly. A subscription permits one reader only. Cancel a waiting `Next` through Context or `Close()`. Decode failure returns an error and closes the subscription.
+
+`Close()` discards unfinished queued events and releases capacity. System shutdown closes all subscriptions. Cancellation does not revoke business processing already started or side effects already performed. `Ack()` releases this event's capacity; it promises neither persistence nor exactly-once processing.
+
+## Actor subscriptions
+
+Register through the current Actor context and consume `vivid.TopicEvent`:
+
+```go
+switch event := ctx.Message().(type) {
+case *vivid.OnLaunch:
+    subscription, err := ctx.System().Cluster().Topic("orders").SubscribeActor(ctx)
+    if err != nil {
+        ctx.Failed(vivid.ParseError(err))
+        return
+    }
+    _ = subscription // Save the handle and call Close to stop early.
+case vivid.TopicEvent:
+    if err := process(event.Message()); err != nil {
+        ctx.Failed(vivid.ParseError(err))
+        return
+    }
+    event.Ack()
+}
+```
+
+Each subscription places at most one unacknowledged event in the Actor mailbox and delivers the next only after acknowledgment. On processing failure, stop the subscription and let business logic decide how to verify the outcome; the framework does not redeliver automatically. Final Actor cleanup, creation rollback, and failed restart close subscriptions automatically. A successful restart retains subscriptions, discards pre-restart unacknowledged events, and releases their capacity. Events admitted during restart wait until recovery for delivery. Avoid duplicate registration in initialization code.
+
+Subscriptions must bind to a local Actor reference created by this system or its Clone. Resolved, remote, and virtual logical references cannot create Actor subscriptions. A virtual Actor can register through its current activation's own context.
+
+## Publish and partial success
+
+```go
+result, err := topic.Publish(ctx, order)
+for _, node := range result.Nodes {
+    // node.Address, node.InstanceID, node.Subscribers, node.Error
+}
+if err != nil {
+    return err
+}
+```
+
+`Publish` synchronously waits for admission results from this call's target nodes. `Nodes` is sorted by address. A node without subscribers returns success with `Subscribers` zero. Success does not mean subscribers processed the business event. Context without a deadline uses a total 5-second budget, including initial join waiting, membership queries, and transport.
+
+A node admits the event to all matching subscriptions only when all have capacity. Otherwise it returns `ErrorTopicOverloaded` and delivers to none on that node. Other nodes may already have succeeded; publication does not provide atomic cross-node commit. Inspect each node's result when an error is returned.
+
+Timeout, cancellation, or lost acknowledgment may happen after admission, yielding `ErrorTopicOutcomeUnknown` for that node. **The framework does not automatically retry publication.** Business retries need event identities, consumer deduplication, and prior verification of existing side effects. Requests targeting an old instance after a same-address restart are rejected with `ErrorTopicStale`.
+
+## Ordering, capacity, and scope
+
+- Sequential calls that await each `Publish` preserve admission order at each subscription. Concurrent publications have no global order.
+- Each node allows at most 1024 subscriptions, with a combined configured capacity of 32768 events. Total admitted payloads are limited to 16 MiB; one encoded message is limited to 1 MiB.
+- Each node executes at most 64 publications concurrently; each publication has at most 8 concurrent node transport requests. Excess work is rejected instead of using an unbounded wait queue.
+- Byte quotas measure encoded payloads, not Go heap memory. Decoded objects, user Codec allocations, acknowledged objects retained by business code, and shared Remoting queues have additional costs.
+- A subscription takes effect immediately on its local node only. Broadcast targets come from the publisher's discovery view, with no global subscription readiness barrier. Newly joined nodes not yet discovered may miss publications.
+- Topics are transient online broadcasts: no persistence, history, offline replay, or migration with Actor state. Some nodes may continue receiving during a partition; after recovery, only new publications continue.
+- Cluster names isolate accidental misconfiguration; Topic names categorize business messages. Connection authentication still uses TLS/mTLS.
+
+[Streams](/docs/basics/streams) can own a subscription and release capacity at the pace of downstream processing. The complete runnable example is `examples/topic-stream`; run `go run ./examples/topic-stream`.

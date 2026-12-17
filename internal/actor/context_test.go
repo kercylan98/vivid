@@ -23,16 +23,17 @@ func TestContext_Supervision(t *testing.T) {
 			assert.NoError(t, system.Stop())
 		}()
 
-		var childCount = 10
+		const childTotal = 10
+		var childCount = childTotal
 		var wait = make(chan struct{})
 		ref, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch m := ctx.Message().(type) {
 			case *vivid.OnLaunch:
-				for i := 0; i < childCount; i++ {
+				for i := 0; i < childTotal; i++ {
 					child, err := ctx.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
 						switch ctx.Message().(type) {
 						case *vivid.OnLaunch:
-							if i == childCount-1 {
+							if i == childTotal-1 {
 								ctx.Failed("test error")
 							}
 						}

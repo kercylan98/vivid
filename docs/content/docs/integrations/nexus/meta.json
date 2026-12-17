@@ -1,1 +1,9 @@
-{"title":"Nexus","pages":["index","quick-start","interfaces","config"]}
+{
+  "title": "Nexus",
+  "pages": [
+    "index",
+    "quick-start",
+    "interfaces",
+    "config"
+  ]
+}

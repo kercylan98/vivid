@@ -1,0 +1,58 @@
+---
+title: Testing Business Actors
+description: Test with a real ActorSystem, bounded probes, and message assertions
+---
+
+`pkg/testkit` provides testing tools without importing `internal` or expanding business APIs. `testkit.New(t)` starts a real system and stops it and its probes during test cleanup.
+
+## Messages and replies
+
+```go
+func TestEcho(t *testing.T) {
+    kit := testkit.New(t)
+    probe := kit.NewProbe()
+    worker := kit.Spawn(vivid.ActorFN(func(ctx vivid.ActorContext) {
+        if message, ok := ctx.Message().(string); ok {
+            ctx.Reply(message)
+        }
+    }))
+
+    probe.Send(worker, "hello")
+    probe.ExpectMessage("hello")
+    probe.Send(worker, "typed")
+    reply := probe.Expect[string]()
+    if reply != "typed" {
+        t.Fatalf("unexpected reply: %s", reply)
+    }
+
+    probe.Watch(worker)
+    kit.System().Kill(worker, false)
+    probe.ExpectTerminated(worker)
+}
+```
+
+Import standard-library `testing`, `github.com/kercylan98/vivid`, and `github.com/kercylan98/vivid/pkg/testkit`. `Send` uses the probe as sender so `Reply` returns to it. Returning from Send means the send instruction ran, not that target business processing completed.
+
+## Assertions and waits
+
+| Method | Behavior |
+|---|---|
+| `Expect[T](timeout...)` | Consumes the next message and checks its type. |
+| `ExpectMessage(value, timeout...)` | Compares with `reflect.DeepEqual` and returns a capture containing Message and Sender. |
+| `Watch(ref)`, `ExpectTerminated(ref, timeout...)` | Watch first, then consume the next termination notification without skipping other messages. |
+| `ExpectNoMessage(duration)` | No captured message during the observation window; in-flight requests may still exist. |
+| `Receive(ctx)` | Returns a capture or error without directly failing the test; cancellation does not close the probe. |
+
+Message and termination assertions default to a three-second wait; pass an explicit positive timeout to override it. Run assertions in the test goroutine. Failure ends the current test. Do not call these waiting methods from Actor callbacks.
+
+Probes retain 64 captured messages by default. `NewProbe(128)` adjusts this within 1–32768; there is also a bounded mailbox and the currently executing message. Capture queue or mailbox overflow reports `ErrProbeOverflow` instead of treating lost events as no message. Probes do not deep-copy business payloads; follow normal message immutability rules.
+
+## Multiple nodes and configuration
+
+`testkit.New(t, options...)` accepts ordinary system options. Create multiple Kits with different Remoting addresses and matching business codecs to test real TCP. Clusters use the existing [cluster configuration](/docs/cluster/quick-start). Each Kit cleans only its own system and does not modify the global clock or network.
+
+`kit.System()` returns the normal business interface for testing `Ask`, virtual Actors, shared storage, Topic, and reliable delivery. Startup guarantees local initialization only. Business and cluster requests retain their real readiness, timeout, and unknown-outcome semantics. Use business replies instead of fixed sleeps.
+
+Normal options can override the default quiet logging and three-second system stop budget. Business code that blocks without responding to shutdown can still cause cleanup to time out, reported as a test failure.
+
+For cluster fault, cross-region partition, and mixed shared-storage workload exercises, see [Cluster validation](/docs/cluster/validation).

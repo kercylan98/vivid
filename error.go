@@ -282,3 +282,34 @@ func ParseError(err error) *Error {
 	}
 	return ErrorException.With(err)
 }
+
+// 业务 Topic 与流处理相关错误。
+var (
+	ErrorTopicOverloaded     = RegisterError(200000, "topic capacity exceeded")
+	ErrorTopicClosed         = RegisterError(200001, "topic subscription closed")
+	ErrorTopicOutcomeUnknown = RegisterError(200002, "topic publish outcome is unknown")
+	ErrorTopicStale          = RegisterError(200003, "topic target instance changed")
+	ErrorStreamConsumed      = RegisterError(200004, "stream already consumed")
+)
+
+// 显式可靠投递相关错误。
+var (
+	ErrorDeliveryOverloaded     = RegisterError(210000, "reliable delivery capacity exceeded")
+	ErrorDeliveryClosed         = RegisterError(210001, "reliable delivery closed")
+	ErrorDeliveryOutcomeUnknown = RegisterError(210002, "reliable delivery confirmation is unknown")
+	ErrorDeliveryStale          = RegisterError(210003, "reliable delivery session expired")
+	ErrorDeliveryStorage        = RegisterError(210004, "reliable delivery outbox storage failed")
+)
+
+var (
+	ErrorMailboxOverloaded           = RegisterError(210005, "actor mailbox capacity exceeded")
+	ErrorMailboxAdmissionUnsupported = RegisterError(210006, "mailbox does not support explicit admission")
+)
+
+// Actor 异步业务编程相关错误。
+var (
+	ErrorAsyncOverloaded         = RegisterError(220000, "actor async capacity exceeded")
+	ErrorAsyncClosed             = RegisterError(220001, "actor async lifetime ended")
+	ErrorAsyncCompleted          = RegisterError(220002, "async reply already completed")
+	ErrorAsyncMailboxUnsupported = RegisterError(220003, "mailbox does not support async continuations")
+)

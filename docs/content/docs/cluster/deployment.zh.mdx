@@ -1,0 +1,65 @@
+---
+title: 集群部署
+description: 节点地址、启动顺序、连接认证与分区恢复验证
+---
+
+集群通过 Remoting 交换成员视图。部署前需确定集群名称、节点的可达地址、初始加入方式和连接认证；可运行示例见[快速开始](/zh/docs/cluster/quick-start)。
+
+## 地址与网络
+
+- 每个运行中的节点使用独立的广告地址，格式为 `host:port`。监听所有网卡或使用端口映射时，分别配置绑定地址和广告地址。
+- 种子填写目标节点的广告地址，不含 Actor 路径。`0.0.0.0`、`::` 不能作为其他节点的连接目标。
+- 节点发现彼此后可直接连接。网络策略须允许成员间通信，不能只开放到种子的连接。
+- 跨可信网络边界时配置 [TLS/mTLS](/zh/docs/cluster/auth/join-auth)。种子列表用于发现，不是加入白名单。
+
+## 启动与加入
+
+同一集群的所有节点必须配置相同的 `WithActorSystemClusterName`，不同环境使用不同名称。名称不匹配时拒绝合并成员；名称不替代连接认证或业务权限。
+
+先启动初始节点，再启动配置了种子的节点。无种子或显式配置 `WithActorSystemClusterBootstrap(true)` 时独立启动；其余节点默认必须收到有效加入响应。
+
+<Mermaid diagram={`flowchart TD
+  Start[启动系统] --> Listen[Start 成功：本地监听已创建]
+  Listen --> Mode{无种子或显式 Bootstrap?}
+  Mode -->|是| Bootstrap[独立启动并进入 Up]
+  Mode -->|否| Join[尝试加入种子]
+  Join -->|有效响应| Up[加入完成并进入 Up]
+  Join -->|全部失败| Failed[保持 Joining，报告初始加入失败]
+  Bootstrap --> Ready[运维工具可读取初始加入结果]
+  Up --> Ready
+  Failed --> Ready
+`} title="运行时启动与初始加入" />
+
+只配置自身种子不会自动自举。全部种子失败后不会自动重新尝试整轮加入，应检查名称、地址、证书与启动顺序，停止后重新创建系统。等待方式与超时见[启动与加入就绪](/zh/docs/cluster/runtime/readiness)。
+
+## 持续观察
+
+进入 Up 后，节点在每轮目标数限制内与成员及配置的种子交换视图。通过独立运维工具查询本地成员，通过成员的 `Reachability` 读取本地往返观察，订阅 `ves.ClusterMembersChangedEvent` 和 `ves.ClusterReachabilityChangedEvent` 观察后续变化，见[本地成员查询](/zh/docs/cluster/runtime/context)与[成员事件](/zh/docs/cluster/events/events)。
+
+可达性观察复用 Gossip 消息，详见[本地可达性](/zh/docs/cluster/runtime/reachability)。
+
+成员按每次启动的实例 ID 区分，未知实例经目标地址的直接往返核实后进入本地视图。同地址的新实例核实成功后替换旧实例；未得到新鲜直接应答的记录按 `MemberRetention` 周期回收，默认保留 10 分钟。成员总数和 Up 数量仍不等于健康节点数。
+
+`MemberLimit` 默认限制本地登记为 65,536 条（含自身），满额不接纳新地址，同地址替换不受影响。Gossip 请求携带完整视图，视图一致时返回轻量应答；节点规模、发送数量和周期仍影响通信成本。配置见[配置选项](/zh/docs/cluster/config/options)。
+
+## 分区与恢复验证
+
+至少验证启动时种子不可达、已有连接中断，以及恢复后新发出的双向业务请求。分别检查：
+
+模拟网络分区时，先阻断双方的新建连接，再中断已有连接，并保持阻断直到恢复阶段。仅关闭当前连接仍允许重新拨号，不能据此判断网络已隔离。
+
+| 层次 | 验证内容 |
+|------|----------|
+| 连接 | 广告地址可达，双方传输模式与证书信任一致 |
+| 成员 | 初始加入结果、本地成员视图及变更事件符合预期 |
+| 业务 | 新请求得到有效应答，超时重试有去重措施，数据恢复符合业务约束 |
+
+网络分区不会自动将成员标记为 Removed。分区超过保留时间后，远端记录可能被本地回收；恢复时重新核实加入，应保留跨机房种子入口。回收不修改 Raft 投票成员，也不授权业务接管；成员视图恢复不代表业务数据恢复。跨机房的能力边界与验证建议见[多数据中心](/zh/docs/cluster/topology/multi-datacenter)。
+
+## 正常停止
+
+通过 `system.Stop()` 停止节点，集群随系统执行退出流程。`WithActorSystemClusterGracefulShutdownTimeout` 控制集群阶段的等待预算；`Stop()` 的等待时间需覆盖业务收尾和集群退出。等待超时后后台继续关闭，可再次调用等待，详见[系统停止](/zh/docs/config/actor-system-config#系统停止)。
+
+退出不保证所有远端已确认，也不保证待发送业务消息已交付。强制终止可能留下 Up 的旧实例记录，详见[节点生命周期](/zh/docs/cluster/events/lifecycle)。
+
+同版本逐节点重启、跨版本部署与持久化恢复的边界见[版本与恢复契约](/zh/docs/cluster/releases)。

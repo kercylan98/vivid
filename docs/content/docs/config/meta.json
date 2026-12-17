@@ -1,0 +1,10 @@
+{
+  "title": "Configuration reference",
+  "pages": [
+    "actor-system-config",
+    "actor-config",
+    "complex-combination-actor",
+    "ping",
+    "errors"
+  ]
+}

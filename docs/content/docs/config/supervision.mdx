@@ -1,72 +1,70 @@
 ---
-title: 监督策略
-description: 主动上报故障、监督决策、OneForOne/OneForAll、重启钩子与僵尸状态
+title: Supervision
+description: Fault reporting, decisions, OneForOne/OneForAll, restart hooks, and zombie state
 ---
 
-当子 Actor 发生 **panic** 或主动调用 **ctx.Failed(fault)** 时，父级的**监督策略**会根据当前故障信息决定对该子 Actor（或所有子 Actor）采取何种动作：重启、停止、恢复或升级。本文说明**主动上报故障（Failed）**、决策类型、**OneForOne** / **OneForAll** 策略、**SupervisionContext**、重启阶段钩子与**重启失败与僵尸状态**。在创建 Actor 时通过 [Actor 配置](/docs/config/actor-config) 的 **WithActorSupervisionStrategy** 或系统级的 **WithActorSystemSupervisionStrategy** 注入。
+When a child Actor **panics** or calls **ctx.Failed(fault)**, its parent's **supervision strategy** decides whether to restart, stop, resume, or escalate, for that child or all children. Configure **WithActorSupervisionStrategy** or system-level **WithActorSystemSupervisionStrategy**; see [Actor Configuration](/docs/config/actor-config).
 
-## 主动上报故障（Failed）
+## Reporting faults with Failed
 
-当 Actor 在处理消息时遇到**无法在内部恢复**的异常（如依赖不可用、数据严重错误），可调用 **`ctx.Failed(fault)`** 主动上报。**fault** 为任意 Message，用于向父级描述原因。父级会根据其监督策略做出决策（重启、停止、恢复或升级）。调用后当前处理流程可能被中断，建议仅在确实无法自行恢复时使用。
+An Actor can call **`ctx.Failed(fault)`** when it cannot recover internally, such as when a dependency is unavailable or data is severely invalid. **fault** is any Message describing the cause to its parent. The parent makes a supervision decision. The call may interrupt the current processing flow; reserve it for faults you cannot handle locally.
 
 <Mermaid diagram={`flowchart LR
-  F[子 Actor 故障] --> D[决策器 MakeDecision]
+  F[Child Actor fault] --> D[MakeDecision]
   D --> R[Restart]
   D --> S[Stop]
   D --> C[Resume]
   D --> E[Escalate]
   R --> O[OneForOne / OneForAll]
   S --> O
-  O --> |仅故障子| Child[单个子 Actor]
-  O --> |全部子| All[所有子 Actor]
-`} title="监督流程：故障 → 决策 → 动作" />
+  O -->|Faulted child| Child[One child Actor]
+  O -->|All children| All[All child Actors]
+`} title="Supervision: fault, decision, action" />
 
-## 监督决策类型
+## Decisions
 
-决策由（SupervisionDecision） **SupervisionStrategyDecisionMaker** 的 **MakeDecision(ctx)** 返回，可选常量如下：
+**SupervisionStrategyDecisionMaker.MakeDecision(ctx)** returns a **SupervisionDecision**:
 
-| 决策 | 含义 |
-|------|------|
-| **SupervisionDecisionRestart** | 重启子 Actor（立即，不处理剩余队列） |
-| **SupervisionDecisionGracefulRestart** | 优雅重启（处理完当前与队列后再重启） |
-| **SupervisionDecisionStop** | 停止子 Actor（立即） |
-| **SupervisionDecisionGracefulStop** | 优雅停止（处理完再停止） |
-| **SupervisionDecisionResume** | 恢复，不重启不停止，子 Actor 继续运行 |
-| **SupervisionDecisionEscalate** | 升级，由父级的父级（或系统顶层）处理；顶层默认行为为停止 |
+| Decision | Meaning |
+|---|---|
+| **SupervisionDecisionRestart** | Restarts immediately without processing the remaining queue. |
+| **SupervisionDecisionGracefulRestart** | Restarts after processing the current message and queue. |
+| **SupervisionDecisionStop** | Stops immediately. |
+| **SupervisionDecisionGracefulStop** | Stops after processing messages. |
+| **SupervisionDecisionResume** | Continues without restarting or stopping. |
+| **SupervisionDecisionEscalate** | Defers to the parent's parent or system top level; the default top-level action is Stop. |
 
-可通过 **decision.IsRestart()**、**IsStop()**、**IsResume()**、**IsEscalate()**、**IsGraceful()** 等辅助方法判断决策类型。
+Helpers include **decision.IsRestart()**, **IsStop()**, **IsResume()**, **IsEscalate()**, and **IsGraceful()**.
 
 ## SupervisionContext
 
-决策器的 **MakeDecision(ctx SupervisionContext)** 会收到当前监督上下文，用于根据故障与子级信息做出决策：
+**MakeDecision(ctx SupervisionContext)** receives fault and child information:
 
-| 方法 | 说明 |
-|------|------|
-| **Logger()** | 当前日志，便于记录决策原因 |
-| **Child()** | 仅包含**触发本次监督**的子 ActorRef（单个） |
-| **Children()** | 当前父级下的**所有**子 ActorRefs |
-| **Fault()** | 导致触发的故障消息（panic 时可为 nil 或包装信息） |
-| **FaultStack()** | 故障时的堆栈（[]byte） |
+| Method | Description |
+|---|---|
+| **Logger()** | Logger for recording the reason. |
+| **Child()** | The single child ActorRef that triggered supervision. |
+| **Children()** | All children of the current parent. |
+| **Fault()** | Fault message; a panic may provide nil or wrapped information. |
+| **FaultStack()** | Fault stack as []byte. |
 
-OneForOne 仅对 **Child()** 应用决策；OneForAll 对 **Children()** 全部应用同一决策。
+OneForOne applies the decision only to **Child()**; OneForAll applies it to every Actor in **Children()**.
 
-## OneForOne 与 OneForAll
+## OneForOne and OneForAll
 
-- **OneForOneStrategy(decisionMaker, options...)**：仅对**触发监督的那一个**子 Actor 应用决策。适用于子 Actor 彼此独立、故障隔离的场景。
-- **OneForAllStrategy(decisionMaker, options...)**：对**当前上下文下所有子 Actor** 应用同一决策。适用于需要整体重置或协调的场景。
+- **OneForOneStrategy(decisionMaker, options...)** affects only the child that triggered supervision. Use it for independent children with isolated failures.
+- **OneForAllStrategy(decisionMaker, options...)** applies the same decision to all children in the current context. Use it when a group needs coordinated reset.
 
-两者均接受 **SupervisionStrategyDecisionMakerFN** 或实现 **SupervisionStrategyDecisionMaker** 的决策器，以及可选的**退避选项**（InitialDelay、MaxDelay、Factor、Jitter），用于在重启/停止前加入延迟与抖动，避免 thundering herd。
+Both accept **SupervisionStrategyDecisionMakerFN** or an implementation of **SupervisionStrategyDecisionMaker**, plus optional backoff settings (InitialDelay, MaxDelay, Factor, Jitter) to delay and jitter restart/stop actions and reduce a thundering herd.
 
-## 决策器示例
-
-根据故障类型或子级信息决定恢复或重启：
+## Decision maker example
 
 ```go
 maker := vivid.SupervisionStrategyDecisionMakerFN(func(ctx vivid.SupervisionContext) (vivid.SupervisionDecision, string) {
     if ctx.Fault() == nil {
         return vivid.SupervisionDecisionResume, "no fault"
     }
-    // 可根据 Fault()、ctx.Child()、ctx.Children()、FaultStack() 等细化逻辑
+    // Refine this using Fault(), Child(), Children(), or FaultStack().
     return vivid.SupervisionDecisionRestart, "restart on fault"
 })
 strategy := vivid.OneForOneStrategy(maker)
@@ -74,48 +72,47 @@ strategy := vivid.OneForOneStrategy(maker)
 ref, _ := ctx.ActorOf(&MyActor{}, vivid.WithActorSupervisionStrategy(strategy))
 ```
 
-系统顶层若不设置 **WithActorSystemSupervisionStrategy**，默认行为为**停止**（Stop），并记录“已达默认顶层监督策略”的说明。
+Without **WithActorSystemSupervisionStrategy**, top-level supervision defaults to **Stop** and logs that the default top-level strategy was reached.
 
-## 与 Actor 提供者（Provider）配合
+## Actor providers
 
-当决策为**重启**时，若该 Actor 创建时配置了 **WithActorProvider(provider)**，系统会通过 **provider.Provide()** 获取新实例替换原 Actor；未配置则重启不替换实例。详见 [Actor 配置 - Actor 提供者](/docs/config/actor-config#actor-提供者provider)。
+During **restart**, an Actor configured with **WithActorProvider(provider)** obtains a replacement through **provider.Provide()**. Without one, the instance is reused. See [Actor providers](/docs/config/actor-config#actor-providers).
 
-两种方式均保留原 **ActorRef**。重启时依次执行新实例或复用实例的 **OnRestarted**、**OnPrelaunch**（若实现）；成功后向该 Actor 投递 **OnLaunch**，再继续处理排队的业务消息。初始化方式见 [创建与生命周期](/docs/basics/lifecycle#onlaunch)。
+Both retain the original **ActorRef**. The new or reused instance runs **OnRestarted**, then **OnPrelaunch**, when implemented. After success, **OnLaunch** is delivered before queued business messages resume. See [Creation and Lifecycle](/docs/basics/lifecycle#onlaunch).
 
-## 重启阶段的扩展钩子（PreRestart / Restarted）
+## Restart hooks
 
-当监督决策为**重启**时，被重启的 Actor 可在以下两个阶段挂载可选逻辑：
+An Actor can implement optional hooks at two restart stages:
 
-| 接口 | 方法 | 调用时机 |
-|------|------|----------|
-| **PreRestartActor** | `OnPreRestart(ctx RestartContext) error` | 清理旧实例前；error 或 panic 会记录日志并继续重启 |
-| **RestartedActor** | `OnRestarted(ctx RestartContext) error` | 新实例或复用实例的预启动前；error 或 panic 会进入僵尸状态 |
+| Interface | Method | Timing |
+|---|---|---|
+| **PreRestartActor** | `OnPreRestart(ctx RestartContext) error` | Before cleaning up the old instance; errors and panics are logged and restart continues. |
+| **RestartedActor** | `OnRestarted(ctx RestartContext) error` | Before prelaunch of the new/reused instance; errors and panics cause zombie state. |
 
-**RestartContext** 提供 **Logger()**、**Ref()**，可在钩子内打日志或获取当前 Actor 引用；不提供消息发送、子 Actor 创建等运行时能力。首次创建与重启均会调用的 **PrelaunchActor** 见 [创建与生命周期 - Prelaunch](/docs/basics/lifecycle#prelaunch)。
+**RestartContext** provides **Logger()** and **Ref()**, but no runtime operations such as sending messages or creating children. **PrelaunchActor**, called on both initial creation and restart, is described in [Creation and Lifecycle](/docs/basics/lifecycle).
 
-### 便捷构造器
+### Convenience constructors
 
-在不定义新类型的前提下挂载重启钩子，可使用：
+Attach hooks without defining new types:
 
 - **`vivid.NewPreRestartActor(preRestartFn, actor)`**
 - **`vivid.NewRestartedActor(restartedFn, actor)`**
 
-未传入的 `actor` 会使用占位空实现。若 **OnRestarted** 或 **OnPrelaunch** 失败，该 Actor 会进入 [僵尸状态](#重启失败与僵尸状态)，需通过 **Kill** 或随系统/父级退出才能释放。
+An omitted `actor` uses an empty placeholder implementation. Failure in **OnRestarted** or **OnPrelaunch** causes [zombie state](#restart-failure-and-zombie-state), requiring **Kill** or parent/system shutdown to release it.
 
-## 重启失败与僵尸状态
+## Restart failure and zombie state
 
-当 Provider panic、返回无效实例，或 **OnRestarted**、**OnPrelaunch** 返回错误或 panic 时，该 Actor 进入**僵尸状态**，不会自动重试本次重启，也不会重新向父级上报。旧实例的 **OnPreRestart**、**OnKill**、**OnKilled** 失败会记录日志并继续重启。
+A provider panic, invalid replacement, or error/panic in **OnRestarted** or **OnPrelaunch** puts the Actor into **zombie state**. The restart is not retried automatically and the fault is not reported to the parent again. Failures in the old instance's **OnPreRestart**, **OnKill**, or **OnKilled** are logged and restart continues.
 
-- **含义**：该 Actor 仍占用其 **ActorRef** 与邮箱，但**不再执行任何业务逻辑**。后续消息由框架以“空行为”处理（仅投递与邮箱排空，不调用用户 **OnReceive**），避免错误逻辑继续执行或状态扩散。
-- **影响**：
-  - 发往该 ref 的 Tell/Ask 仍可投递，但无业务处理；Ask 可能超时或得不到预期回复。
-  - 该 ref 仍存在；本地和远程 **ActorSystem.Probe(ref)** 均返回 **Available == false**。重启初始化中也不可用，成功重启后恢复；Probe 不执行用户行为，不能代替业务健康检查。
-  - 框架清理该 Actor 的全部事件订阅，包括失败初始化期间新增的订阅，并拒绝后续订阅；已选中或已进入邮箱的事件不会撤回。事件订阅规则见 [事件流](/docs/basics/event-stream)。
-  - 父级**不会**收到该子 Actor 的 **OnKilled**（因未从系统移除），若父级依赖“子死亡”做清理或重建，需通过日志、监控或健康检查发现僵尸并主动 **Kill**。
-- **解除**：僵尸状态**不会自动恢复**。只有以下情况该 Actor 才会被释放、引用失效：
-  - **显式终止**：对 ref 调用 **Kill(ref, ...)**，僵尸会走正常终止流程并从系统移除。
-  - **随系统或父级退出**：**ActorSystem.Stop()** 或父 Actor 被终止时，整棵子树（含僵尸子 Actor）会被一并清理。
+The Actor keeps its **ActorRef** and mailbox but executes **no business logic**. The framework drains later messages using empty behavior without calling user **OnReceive**, preventing failed logic from running further.
 
-同一僵尸实例的最终终止只清理和通知一次；终止后的迟到系统消息不会再次清理同路径新实例的资源。重建后请使用创建时返回的新引用。
+- Tell/Ask may still be delivered, but there is no business processing; Ask may time out or lack the expected reply.
+- The reference still exists. Local and remote **ActorSystem.Probe(ref)** return **Available == false**. Restart initialization is also unavailable; successful restart restores availability. Probe does not execute user behavior and is not a business health check.
+- All event subscriptions are removed, including those added during failed initialization, and later subscriptions are rejected. Events already selected or queued are not withdrawn. See [Event Stream](/docs/basics/event-stream).
+- The parent receives no child **OnKilled**, because the Actor has not been removed. Parents relying on death notifications for cleanup or replacement must detect zombies through logs, monitoring, or health checks and explicitly **Kill** them.
 
-建议保证 **OnRestarted** / **OnPreRestart** 等钩子尽量可成功，或通过“重启失败；actor is now in zombie state”日志做监控与告警，必要时对对应 ref 执行 **Kill**。发起终止见 [创建与生命周期 - 发起终止](/docs/basics/lifecycle#发起终止kill)。
+Zombie state does not recover automatically. The Actor and reference are released only by explicit **Kill(ref, ...)** through normal termination, or by **ActorSystem.Stop()** / parent termination, which cleans the whole subtree including zombie children.
+
+Final termination of the same zombie instance cleans up and notifies only once. Late system messages after termination do not clean resources belonging to a new instance at the same path. Use the new reference returned during recreation.
+
+Keep **OnRestarted** / **OnPreRestart** hooks reliable. Monitor the restart-failure log containing “actor is now in zombie state” and Kill the affected reference when needed. See [Creation and Lifecycle](/docs/basics/lifecycle) for termination.

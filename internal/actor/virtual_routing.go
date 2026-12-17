@@ -129,6 +129,7 @@ func (m *virtualIngressMailbox) Enqueue(envelope vivid.Envelop) {
 }
 
 type virtualRouteDelivery struct {
+	status     virtual.DeliveryStatus
 	request    virtual.RoutedDelivery
 	sender     vivid.ActorRef
 	reply      vivid.ActorRef
@@ -186,7 +187,9 @@ func (v *virtualCoordinator) checkRoute(batch *virtualRouteBatch) {
 			if delivery.activation != nil {
 				batch.deliveries[index].generation = batch.state.value.Generation
 			} else {
-				batch.entry.mailbox.deliverLocked(virtualDelivery{sender: delivery.sender, message: delivery.request.Message})
+				if err := batch.entry.mailbox.deliverLocked(virtualDelivery{sender: delivery.sender, message: delivery.request.Message}); err != nil {
+					batch.deliveries[index].status = virtual.DeliveryOverloaded
+				}
 			}
 		}
 	}
@@ -202,6 +205,10 @@ func (v *virtualCoordinator) checkRoute(batch *virtualRouteBatch) {
 	}
 	v.mu.Unlock()
 	for _, delivery := range batch.deliveries {
+		if delivery.status != 0 {
+			v.replyRoute(delivery, delivery.status)
+			continue
+		}
 		v.replyRoute(delivery, status)
 	}
 	for _, delivery := range rejected {

@@ -92,6 +92,7 @@ func initContextOptions(ctx *Context, actor vivid.Actor, userOptions []vivid.Act
 }
 
 type Context struct {
+	asyncState    atomic.Pointer[actorAsync]
 	options       *vivid.ActorOptions                // 当前 ActorContext 的选项
 	system        *System                            // 当前 ActorContext 所属的 ActorSystem
 	parent        vivid.ActorRef                     // 父 Actor 引用，如果为 nil 则表示根 Actor
@@ -451,6 +452,16 @@ func (c *Context) Available() bool {
 }
 
 func (c *Context) HandleEnvelop(envelop vivid.Envelop) {
+	switch event := envelop.Message().(type) {
+	case *deliveryEvent:
+		if !event.valid() {
+			return
+		}
+	case *topicEvent:
+		if !event.valid() {
+			return
+		}
+	}
 	// 非运行状态下：
 	// - 普通消息一律推入死信队列
 	// - 系统消息在 killing 阶段仍需要处理（例如子 Actor 的 OnKilled 事件），否则终止流程无法闭环
@@ -493,6 +504,8 @@ func (c *Context) HandleEnvelop(envelop vivid.Envelop) {
 func (c *Context) handleMessage(envelop vivid.Envelop, behavior vivid.Behavior) {
 	c.envelop = envelop
 	switch message := c.Message().(type) {
+	case *asyncCompletion:
+		c.onAsyncCompletion(message)
 	case *vivid.OnLaunch:
 		c.onLaunch(message, behavior)
 	case *vivid.OnKill:
@@ -673,6 +686,8 @@ func (c *Context) onRestart(message *RestartMessage, behavior vivid.Behavior) {
 	// 标记正在重启
 	atomic.StoreInt32(&c.state, killing) // 取代上方 CAS 注释
 	c.restarting = message
+	c.system.topics.restartOwner(c.ref.(*Ref).events)
+	c.system.deliveries.restartOwner(c.ref.(*Ref).events)
 	c.Logger().Debug("receive restart", log.String("path", c.ref.GetPath()), log.String("reason", message.Reason), log.Any("fault", message.Fault), log.String("stack", string(message.Stack)))
 
 	// 通知事件流

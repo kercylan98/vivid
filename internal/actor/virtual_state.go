@@ -72,7 +72,7 @@ func (s *virtualState) save(data []byte) error {
 	if !s.active {
 		return vivid.ErrorVirtualStateConflict
 	}
-	if len(data) > clusterstore.MaxVirtualStateBytes {
+	if len(data) > s.client.control.initial.Storage.Effective().ActorStateBytes {
 		return vivid.ErrorVirtualStateCapacity
 	}
 	command, err := clusterstore.VirtualStateCommand(s.ownership, s.revision, data)

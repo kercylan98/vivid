@@ -34,19 +34,32 @@ func raftGroupToken(config RaftConfig) [sha256.Size]byte {
 	var data [sha256.Size * 2]byte
 	copy(data[:sha256.Size], group[:])
 	copy(data[sha256.Size:], configuration[:])
-	if len(config.Registration) == 0 {
+	if len(config.Registration) == 0 && !customStoragePolicy(config.Storage) {
 		return sha256.Sum256(data[:])
 	}
 	command, _ := RegisterMembersCommand(0, config.Registration)
 	hash := sha256.New()
 	hash.Write(data[:])
-	hash.Write(command.Value)
+	if len(config.Registration) != 0 {
+		hash.Write(command.Value)
+	}
+	if customStoragePolicy(config.Storage) {
+		hash.Write(encodeStoragePolicy(config.Storage))
+	}
 	var token [sha256.Size]byte
 	hash.Sum(token[:0])
 	return token
 }
 
 func normalizeRaftConfig(config RaftConfig) (RaftConfig, error) {
+	if config.Storage.Validate() != nil {
+		return RaftConfig{}, ErrInvalidRaftConfig
+	}
+	if customStoragePolicy(config.Storage) {
+		config.Storage = config.Storage.Effective()
+	} else {
+		config.Storage = RaftConfig{}.Storage
+	}
 	if config.GroupID == "" || len(config.GroupID) > maxRaftGroupBytes || !utf8.ValidString(config.GroupID) || config.NodeID == 0 {
 		return RaftConfig{}, ErrInvalidRaftConfig
 	}

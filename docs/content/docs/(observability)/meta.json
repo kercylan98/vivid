@@ -1,0 +1,8 @@
+{
+  "title": "Testing and observability",
+  "pages": [
+    "../testing",
+    "../config/metrics",
+    "../benchmarks"
+  ]
+}

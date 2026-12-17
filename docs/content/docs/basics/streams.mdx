@@ -1,0 +1,89 @@
+---
+title: Typed stream processing
+description: Demand-driven Streams, bounded prefetch, async mapping, and Topic and Actor integration.
+---
+
+`Stream[T]` connects input, transformation, and consumption. By default, upstream advances only when downstream asks for another item. Execute a pipeline with ForEach, Collect, ToActor, ToTopic, or ToDelivery. These methods wait synchronously and must run outside the Actor message thread. Callbacks respond to cancellation through Context and must not directly read or write private Actor state or reuse ActorContext.
+
+## Sources and transformations
+
+```go
+values, err := vivid.StreamFromSlice([]int{1, 2, 3, 4, 5}).
+    Filter(func(_ context.Context, value int) (bool, error) {
+        return value%2 == 0, nil
+    }).
+    Map(func(_ context.Context, value int) (string, error) {
+        return strconv.Itoa(value * 10), nil
+    }).
+    Collect(ctx, 10)
+// values is []string{"20", "40"}.
+```
+
+StreamFromSlice copies the slice without deeply copying references inside elements. StreamFromChannel reads a caller-owned channel and ends normally when it closes. The pipeline never closes that channel; producers must handle cancellation themselves. Custom sources use NewStream(next, close). Returning io.EOF from next means normal completion; close may run concurrently with a waiting read.
+
+| Operation | Behavior |
+| --- | --- |
+| Map(fn) | One output per input; may change type |
+| Filter(fn) | Retains matching input |
+| FlatMap(fn) | Produces a slice of zero or more outputs per input; application controls slice size |
+| Take(n) | Processes at most n items, then closes upstream |
+| vivid.StreamBatch(stream, n) | Batches at most n items; also emits a partial final batch |
+| Buffer(n) | Bounded prefetch with at most n queued items, plus items being produced or consumed |
+| MapAsync(n, fn) | At most n in-flight work items, preserving input order in output |
+
+Default transformations start no background tasks. Buffer and MapAsync start on first consumption. Async callbacks must be concurrency-safe and cancellation-aware. Capacity counts items; callers control memory used by individual elements, batches, FlatMap output, and callbacks.
+
+Pipelines allow a single consumption. Connecting an operator transfers ownership of upstream to the new pipeline; the same input cannot be run again or consumed through multiple branches. Close is idempotent. Cancellation propagates upstream and into running consumption callbacks without canceling the caller-supplied Context. Errors or callback panics terminate the pipeline. User code ignoring Context cannot be forcibly interrupted; cancellation does not roll back side effects.
+
+## Consumption and Actor sinks
+
+- `ForEach(ctx, fn)` consumes synchronously one item at a time, requesting the next only after the callback completes.
+- `Collect(ctx, limit)` collects results, returning an error when the explicit limit is exceeded to avoid unbounded collection.
+- `ToActor(ctx, system, target)` issues one Ask at a time, advancing only after the target replies upon business completion. Timeout and cancellation neither recall sent messages nor trigger automatic resend.
+- `ToTopic(ctx, topic)` publishes items to a [cluster Topic](/docs/cluster/pubsub), stopping on partial rejection or unknown outcomes. For per-node results, use ForEach and call Publish directly.
+
+`ToDelivery(ctx, producer)` sends to a [reliable producer](/docs/basics/reliable-delivery), waiting for explicit consumer Confirm before reading the next item. Canceling the wait does not delete admitted messages. The caller still owns closing the producer.
+
+Actor sinks receive ordinary messages without a special wrapper:
+
+```go
+consumer := vivid.ActorFN(func(ctx vivid.ActorContext) {
+    if order, ok := ctx.Message().(*Order); ok {
+        save(order)
+        ctx.Reply(true)
+    }
+})
+
+// Run outside the Actor message thread and pass the system instance.
+err := flow.ToActor(ctx, system, consumerRef)
+```
+
+Only Reply completes the current Ask. Applications must agree on response formats. When replies require validation, use ForEach to call Ask and check the result.
+
+## Topic sources
+
+```go
+subscription, err := system.Cluster().Topic("orders").Subscribe(
+    vivid.WithTopicSubscriptionCapacity(64),
+)
+if err != nil {
+    return err
+}
+
+flow := vivid.StreamFromTopic[*Order](subscription).
+    Filter(func(_ context.Context, order *Order) (bool, error) {
+        return order.Amount > 0, nil
+    }).
+    Map(func(_ context.Context, order *Order) (*Order, error) {
+        order.Amount *= 2
+        return order, nil
+    })
+
+err = flow.ToActor(ctx, system, consumerRef)
+```
+
+StreamFromTopic owns the independent subscription and confirms the previous input when reading the next. Without prefetch operators, an Actor sink's Reply can drive release of subscription capacity. Completion, cancellation, or error closes the subscription. Input not matching T produces a type error and closes it.
+
+Buffer, Batch, and MapAsync prefetch upstream, acknowledging some inputs early. Such acknowledgments mean the pipeline has accepted input, not that final business processing completed. Streams and Topics provide no durable recovery, replay, or transactional processing. Finite sources with Take support bounded batch consumption; end continuous subscriptions through Context or Close.
+
+The complete `examples/topic-stream` example uses public APIs and a single-node cluster. Run `go run ./examples/topic-stream`.
