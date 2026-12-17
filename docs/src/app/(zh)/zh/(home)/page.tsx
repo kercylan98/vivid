@@ -32,45 +32,45 @@ const featureCards: Array<{
     icon: Zap,
     title: '完整 Actor 模型',
     description: 'ActorSystem、ActorContext、ActorRef 等核心抽象，树状层级与生命周期，类型安全的消息传递',
-    href: '/docs/introduction/what-is-vivid',
+    href: '/zh/docs/introduction/what-is-vivid',
   },
   {
     icon: MessageSquare,
     title: '灵活消息传递',
     description: 'Tell（发后即忘）与 Ask（请求-响应）、Reply、Future；PipeTo、Entrust 等进阶能力',
-    href: '/docs/basics/message-delivery',
+    href: '/zh/docs/basics/message-delivery',
   },
   {
     icon: Globe,
     title: '网络透明与 Remoting',
     description: '本地与远程同一套 API，ActorRef 按地址自动路由，内置跨节点通信与编解码',
-    href: '/docs/config/remoting',
+    href: '/zh/docs/config/remoting',
   },
   {
     icon: Shield,
     title: '监督与容错',
     description: 'OneForOne / OneForAll，重启、停止、恢复与升级，退避与抖动可配置',
-    href: '/docs/config/supervision',
+    href: '/zh/docs/config/supervision',
   },
   {
     icon: Clock,
     title: '调度与行为栈',
     description: 'Once / Loop / Cron 调度，Become / UnBecome 行为切换，适合状态机与定时任务',
-    href: '/docs/basics/scheduler',
+    href: '/zh/docs/basics/scheduler',
   },
   {
     icon: Type,
     title: '类型安全与错误体系',
     description: '消息与 Future 泛型、预定义错误码、errors.Is/As 与跨节点错误序列化',
-    href: '/docs/config/errors',
+    href: '/zh/docs/config/errors',
   },
 ];
 
 const docLinks: Array<{ title: string; href: string; brief: string }> = [
-  { title: '什么是 Vivid', href: '/docs/introduction/what-is-vivid', brief: '定位、核心特性与架构概览' },
-  { title: '快速开始', href: '/docs', brief: '安装到第一个 Actor 的完整步骤' },
-  { title: 'Actor 引用（ActorRef）', href: '/docs/basics/actor-ref', brief: '寻址与能力句柄、位置透明' },
-  { title: '消息投递', href: '/docs/basics/message-delivery', brief: 'Tell、Ask、Reply、Future' },
+  { title: '什么是 Vivid', href: '/zh/docs/introduction/what-is-vivid', brief: '定位、核心特性与架构概览' },
+  { title: '快速开始', href: '/zh/docs', brief: '安装到第一个 Actor 的完整步骤' },
+  { title: 'Actor 引用（ActorRef）', href: '/zh/docs/basics/actor-ref', brief: '寻址与能力句柄、位置透明' },
+  { title: '消息投递', href: '/zh/docs/basics/message-delivery', brief: 'Tell、Ask、Reply、Future' },
 ];
 
 const useCases = [
@@ -158,7 +158,7 @@ export default function HomePage() {
                   <p className="mt-4 text-sm leading-relaxed text-fd-muted-foreground">
                     在代码中通过 <code className="rounded bg-fd-muted/80 px-1.5 py-0.5 text-[var(--vivid-gold-soft)]">bootstrap.NewActorSystem()</code> 创建系统，用 <code className="rounded bg-fd-muted/80 px-1.5 py-0.5 text-[var(--vivid-gold-soft)]">ActorOf</code> 创建 Actor，Tell/Ask 收发消息。完整步骤与可运行示例见{' '}
                     <Link
-                      href="/docs"
+                      href="/zh/docs"
                       className="font-medium text-[var(--vivid-gold-soft)] underline underline-offset-2 hover:text-[var(--vivid-gold)]"
                     >
                       快速开始
@@ -304,7 +304,7 @@ export default function HomePage() {
             transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
           >
             <Link
-              href="/docs"
+              href="/zh/docs"
               className={`${buttonVariants({ color: 'primary', size: 'sm' })} vivid-btn-glow gap-2 px-8 py-4 text-base shadow-[0_0_24px_rgba(212,175,55,0.3)] md:px-10`}
             >
               <BookOpen className="size-5" />

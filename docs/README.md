@@ -1,47 +1,31 @@
-# docs
+# Vivid 文档站
 
-This is a Next.js application generated with
-[Create Fumadocs](https://github.com/fuma-nama/fumadocs).
+使用 Next.js 静态导出与 Fumadocs。默认英文，中文位于 `/zh`；正文与导航按语言独立生成，静态搜索包含中英文索引。
 
-It is a Next.js app with [Static Export](https://nextjs.org/docs/app/guides/static-exports) configured.
-
-Run development server:
-
-```bash
-npm run dev
-# or
+```sh
+pnpm install --frozen-lockfile
 pnpm dev
-# or
-yarn dev
 ```
 
-Open http://localhost:3000 with your browser to see the result.
+## 内容与目录
 
-## Explore
+- `content/docs/topic.mdx`：英文正文；同目录 `topic.zh.mdx`：中文正文。
+- `meta.json`：英文目录；`meta.zh.json`：中文目录。七个主题组按使用顺序组织，每篇正文只归属一组。
+- `(start)` 等括号目录只组织导航，不改变正文 URL。中文链接使用 `/zh/docs/...`，英文链接使用 `/docs/...`。
+- 新增或更新功能时同时维护两种语言，保留 API、示例、默认值和失败边界，不用语言回退隐藏缺失译文。
 
-In the project, you can see:
+## 验证
 
-- `lib/source.ts`: Code for content source adapter, [`loader()`](https://fumadocs.dev/docs/headless/source-api) provides the interface to access your content.
-- `lib/layout.shared.tsx`: Shared options for layouts, optional but preferred to keep.
+```sh
+pnpm check:content
+pnpm types:check
+pnpm lint
+```
 
-| Route                     | Description                                            |
-| ------------------------- | ------------------------------------------------------ |
-| `app/(home)`              | The route group for your landing page and other pages. |
-| `app/docs`                | The documentation layout and pages.                    |
-| `app/api/search/route.ts` | The Route Handler for search.                          |
+内容校验使用实际 Fumadocs loader，检查翻译覆盖、主题目录完整性、重复页面、语言切换路径及正文链接。类型检查仅生成内容声明和路由类型，不执行 `next build`。
 
-### Fumadocs MDX
+本地预览可核对 `/docs`、`/zh/docs`、搜索和亮暗切换；设置 `BASE_PATH=/vivid` 可验证 GitHub Pages 子路径。语言切换保留对应文章；主题切换从按钮位置扩散，不支持原生 View Transition 或开启减少动态效果时直接切换。
 
-A `source.config.ts` config file has been included, you can customise different options like frontmatter schema.
+## 发布
 
-Read the [Introduction](https://fumadocs.dev/docs/mdx) for further details.
-
-## Learn More
-
-To learn more about Next.js and Fumadocs, take a look at the following
-resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js
-  features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-- [Fumadocs](https://fumadocs.dev) - learn about Fumadocs
+仅在明确需要构建或部署时执行 `pnpm build`：先导出包含两种语言的搜索索引，再执行静态导出。GitHub Pages 工作流设置 `BASE_PATH=/vivid`，上传 `out`。日常内容修改不自动构建或部署。

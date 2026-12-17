@@ -1,38 +1,38 @@
 ---
-title: 集群概览
-description: 统一配置成员发现、协调存储与虚拟 Actor 路由
+title: Cluster overview
+description: Configure membership discovery, coordination storage, and virtual Actor routing together
 ---
 
-集群依赖 [远程通讯](/docs/config/remoting)，通过 **WithActorSystemClusterOptions** 启用，并使用 **WithActorSystemClusterName** 明确名称。框架创建内部 `@gossip` Actor，利用 Ping/Pong 在同名节点间交换成员视图和版本向量，并在系统停止时执行多阶段退出。
+Clustering depends on [Remoting](/docs/config/remoting). Enable it with **WithActorSystemClusterOptions** and set an explicit name with **WithActorSystemClusterName**. The framework creates an internal `@gossip` Actor, exchanges membership views and version vectors between nodes with the same name using Ping/Pong, and performs a staged departure when the system stops.
 
-## 启动与通信
+## Startup and communication
 
-每个节点使用 Remoting 的广告地址进行通信，每次启动生成独立的成员实例 ID。无种子时独立启动；配置种子后默认必须加入成功，失败不会自动自举。主动建立新组可显式启用 Bootstrap。`Start()` 启动运行时，加入与虚拟 Actor 路由由框架管理。
+Nodes communicate through their Remoting advertised addresses. Each startup generates a distinct member instance ID. A node without seeds starts independently; a node with seeds must join successfully by default and will not bootstrap automatically after failure. Enable Bootstrap explicitly to form a new group. `Start()` starts the runtime; the framework manages joining and virtual Actor routing.
 
-集群内部消息的编解码由框架注册。跨节点业务消息仍使用常规 Tell、Ask 等 API，并需要配置业务消息的编解码。业务无需导入 `internal` 包。
+The framework registers codecs for internal cluster messages. Business messages sent across nodes still use Tell, Ask, and other regular APIs and require business message codecs. Applications do not need to import `internal` packages.
 
-## 当前能力范围
+## Current capabilities
 
-当前实现提供成员发现、成员视图同步、退出状态传播、虚拟 Actor 路由、强一致 KV 存储和业务 Topic 发布订阅。业务使用 `system.Cluster().VirtualRef(kind, name)` 取得逻辑引用，通过 `system.Cluster().Store(namespace)` 读写[集群 KV](/docs/cluster/store)；需要成员诊断与运维时，显式引入 `pkg/clusteradmin`，见[本地成员查询](/docs/cluster/runtime/context)。连接认证使用 Remoting 的 TLS/mTLS。
+The implementation provides membership discovery, membership view synchronization, departure propagation, virtual Actor routing, a strongly consistent KV store, and business Topic publish/subscribe. Obtain logical references with `system.Cluster().VirtualRef(kind, name)` and access the [cluster KV store](/docs/cluster/store) with `system.Cluster().Store(namespace)`. Import `pkg/clusteradmin` explicitly for diagnostics and operations; see [Local membership queries](/docs/cluster/runtime/context). Connection authentication uses Remoting TLS/mTLS.
 
-成员状态、版本向量和本地视图稳定都不能作为实时健康或写入资格的依据。在同一集群配置中启用[协调节点](/docs/cluster/coordination)与[虚拟 Actor 路由](/docs/basics/virtual-actor#跨节点路由)，共用集群名称和协调成员表；无需另外建立虚拟 Actor 集群。失效会话可按需自动接管，跨机房业务仍需持久状态与资源端代次校验。
+Membership status, version vectors, and local view stability do not establish current health or write eligibility. Enable [coordination nodes](/docs/cluster/coordination) and [virtual Actor routing](/docs/basics/virtual-actor) in the same cluster configuration, sharing the cluster name and coordination member table. A separate virtual Actor cluster is unnecessary. Failed sessions can be taken over on demand; business operations across data centers still require durable state and generation checks at the resource.
 
-虚拟 Actor 尚无归属时，可从本地 Up 成员中[发现首次激活入口](/docs/basics/virtual-actor#首次激活入口)，无需逐 kind 配置地址。正常下线可先[排空虚拟 Actor](/docs/basics/virtual-actor#节点下线前排空)，保留协调服务直至业务收尾与归属释放。异常退出或分区后，由后续逻辑调用观察会话并[自动接管](/docs/basics/virtual-actor#自动故障接管)；人工维护仍可使用[条件撤销](/docs/basics/virtual-actor#异常退出后的显式恢复)。
+When a virtual Actor has no owner, its first activation entry can be discovered from locally known Up members without configuring addresses for each kind. Before a planned shutdown, [drain virtual Actors](/docs/basics/virtual-actor) and retain coordination services until business cleanup and ownership release finish. After a crash or partition, subsequent logical calls observe the session and trigger [automatic takeover](/docs/basics/virtual-actor). Conditional revocation remains available for manual maintenance.
 
-## 入门与配置
+## Getting started and configuration
 
-- [快速开始](/docs/cluster/quick-start)：可运行的单节点示例、种子加入与退出。
-- [业务发布订阅](/docs/cluster/pubsub)：跨节点 Topic、有限订阅队列与消费确认。
-- [集群 KV 存储](/docs/cluster/store)：跨节点强一致读取、创建、CAS 更新和条件删除。
-- [集群部署](/docs/cluster/deployment)：地址与网络要求、启动顺序和恢复验证。
-- [业务备份与灾难恢复](/docs/cluster/backup)：供部署和维护程序统一备份虚拟 Actor 状态与 KV。
-- [版本与恢复契约](/docs/cluster/releases)：同版本滚动重启、跨版本部署与备份格式的适用边界。
-- [协调节点](/docs/cluster/coordination)：新副本准备与接纳、成员角色变更、本地存储创建与恢复及状态查询。
-- [连接认证](/docs/cluster/auth/join-auth)：TLS/mTLS 的节点身份与接入边界。
-- [启动与加入就绪](/docs/cluster/runtime/readiness)：区分加入成功、独立启动与加入失败。
-- [本地成员查询](/docs/cluster/runtime/context)：读取实例身份与生命周期。
-- [本地可达性](/docs/cluster/runtime/reachability)：区分成员生命周期与直接往返观察。
-- [成员事件](/docs/cluster/events/events)：订阅本地成员视图的后续变更。
-- [配置选项](/docs/cluster/config/options)：实际可用的配置函数、默认值及组合行为。
-- [远程通讯](/docs/config/remoting)：地址、业务消息编解码与远程投递。
-- [多数据中心](/docs/cluster/topology/multi-datacenter)：跨机房连接、分区恢复及当前能力边界。
+- [Quick start](/docs/cluster/quick-start): runnable single-node example, seed joining, and shutdown.
+- [Publish/subscribe](/docs/cluster/pubsub): cross-node Topics, bounded subscription queues, and acknowledgments.
+- [Cluster KV store](/docs/cluster/store): strongly consistent reads, creation, CAS updates, and conditional deletion across nodes.
+- [Cluster deployment](/docs/cluster/deployment): addresses, network requirements, startup order, and recovery checks.
+- [Business backup and disaster recovery](/docs/cluster/backup): unified backup of virtual Actor state and KV for deployment and maintenance programs.
+- [Version and recovery contract](/docs/cluster/releases): boundaries for rolling restarts within one version, deployments across versions, and backup formats.
+- [Coordination nodes](/docs/cluster/coordination): preparing and admitting replicas, role changes, local storage creation and recovery, and status queries.
+- [Connection authentication](/docs/cluster/auth/join-auth): TLS/mTLS node identity and access boundaries.
+- [Startup and join readiness](/docs/cluster/runtime/readiness): distinguish successful joining, independent startup, and join failure.
+- [Local membership queries](/docs/cluster/runtime/context): instance identity and lifecycle.
+- [Local reachability](/docs/cluster/runtime/reachability): membership lifecycle versus direct round-trip observations.
+- [Membership events](/docs/cluster/events/events): subsequent changes to the local membership view.
+- [Configuration options](/docs/cluster/config/options): available functions, defaults, and composition.
+- [Remoting](/docs/config/remoting): addresses, business codecs, and remote delivery.
+- [Multiple data centers](/docs/cluster/topology/multi-datacenter): connectivity, partition recovery, and current boundaries.

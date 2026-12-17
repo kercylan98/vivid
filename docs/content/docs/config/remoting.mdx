@@ -1,62 +1,62 @@
 ---
-title: 远程通讯
-description: Remoting 启用、消息注册、Codec 与位置透明
+title: Remoting
+description: Enable Remoting, register messages, configure codecs, and use location transparency
 ---
 
-跨节点 Actor 通信需在创建 **ActorSystem** 时启用 **Remoting** 并配置消息**编解码**（消息注册或外部 Codec）。配置完成后，**本地与远程的消息投递对业务透明**：**同一套 API**（Tell、Ask、Reply、PipeTo 等）不因目标在本机或远程而改变，无需改写调用方式或增加分支；框架根据 **ActorRef** 的地址自动选择本地投递或跨网络发送，并完成序列化与反序列化。本文说明如何启用 Remoting、配置 消息注册或外部 Codec，以及远程连接读失败时的处理。入口配置见 [Actor System 配置](/docs/config/actor-system-config)。
+Cross-node Actor communication requires **Remoting** and message **encoding/decoding** through registration or an external Codec when creating the **ActorSystem**. Local and remote targets share the same APIs: Tell, Ask, Reply, PipeTo, and others. The framework uses the **ActorRef** address to choose local delivery or network transport and handles serialization. See [Actor System Configuration](/docs/config/actor-system-config).
 
 <Mermaid diagram={`flowchart LR
-  subgraph 本机
+  subgraph Local
     A[Actor A]
-    Local[本地邮箱]
+    LocalMailbox[Local mailbox]
   end
-  subgraph 框架
-    Ref[ActorRef 地址]
-    Codec[消息注册 / 外部 Codec]
+  subgraph Framework
+    Ref[ActorRef address]
+    Codec[Message registration / external Codec]
   end
-  subgraph 远程
-    Net[网络]
-    Remote[远程节点邮箱]
+  subgraph Remote
+    Net[Network]
+    RemoteMailbox[Remote mailbox]
     B[Actor B]
   end
   A -->|Tell/Ask| Ref
-  Ref -->|本地地址| Local
-  Ref -->|远程地址| Codec
+  Ref -->|Local address| LocalMailbox
+  Ref -->|Remote address| Codec
   Codec --> Net
-  Net --> Remote
-  Remote --> B
-`} title="Remoting：本地/远程路由与编解码" />
+  Net --> RemoteMailbox
+  RemoteMailbox --> B
+`} title="Remoting routes local and remote messages" />
 
-<Callout type="info" title="位置透明">
-配置好 Remoting 与 Codec 后，业务侧**无需区分**目标 Actor 在本机还是远程：`ctx.Tell(ref, msg)`、`ctx.Ask(ref, msg)` 等调用方式完全一致，框架根据 `ref` 的地址自动完成本地投递或跨网络序列化与发送。这就是 **location transparency**（位置透明）。
+<Callout type="info" title="Location transparency">
+After configuring Remoting and encoding, business code uses the same `ctx.Tell(ref, msg)` and `ctx.Ask(ref, msg)` calls for local and remote Actors. The framework selects delivery based on the reference address.
 </Callout>
 
-位置透明表示投递 API 一致。普通 ActorRef 绑定具体地址和路径，目标更换地址后需使用新的引用，已有引用不会自动跟随迁移。[虚拟 Actor](/docs/basics/virtual-actor)启用集群路由后，逻辑引用按已提交归属解析，后续调用可在迁移或接管后取得新位置；物理引用仍只代表当前实例。
+Location transparency means a consistent delivery API. An ordinary ActorRef binds a specific address and path; use a new reference after the target changes address. Existing references do not follow migration. With cluster routing enabled, [Virtual Actor](/docs/basics/virtual-actor) logical references resolve committed ownership and later calls can find a new location after migration or takeover. Physical references still identify only the current instance.
 
-## 启用 Remoting
+## Enabling Remoting
 
-通过 **WithActorSystemRemoting(bindAddr, advertiseAddr?)** 启用：
+Use **WithActorSystemRemoting(bindAddr, advertiseAddr?)**:
 
-- **bindAddr**（必填）：本机监听地址，如 `"0.0.0.0:8080"`。框架在此地址上启动 Listener 接受连接。
-- **advertiseAddr**（可选）：其他节点可访问的地址，例如 `"node1.example.com:8080"`。不传则使用 bindAddr；通配监听（如 `0.0.0.0:8080`、`[::]:8080`）必须显式设置广告地址，使用端口映射时也应配置映射后的地址与端口。
+- **bindAddr** (required): the local listening address, such as `"0.0.0.0:8080"`.
+- **advertiseAddr** (optional): an address reachable by other nodes, such as `"node1.example.com:8080"`. Defaults to bindAddr. Wildcard listeners such as `0.0.0.0:8080` and `[::]:8080` require an explicit advertised address. With port mapping, advertise the mapped address and port.
 
-广告地址必须使用非通配主机和 `1–65535` 的十进制端口，IPv6 使用方括号，如 `[2001:db8::1]:8080`；首尾空白会被裁剪。地址格式错误由 `Start()` 返回，可使用 `errors.Is(err, vivid.ErrorIllegalArgument)` 判断。格式校验不解析 DNS，也不保证远端可达。
+The advertised address must have a non-wildcard host and decimal port in `1–65535`. Enclose IPv6 addresses in brackets, for example `[2001:db8::1]:8080`. Leading and trailing whitespace is trimmed. `Start()` returns address-format errors; match them with `errors.Is(err, vivid.ErrorIllegalArgument)`. Validation does not resolve DNS or guarantee reachability.
 
-握手双方均须声明有效广告地址，响应地址须与连接目标一致；无效声明会使连接关闭，不使用 TCP 源端口推测节点地址。出站握手地址错误可通过连接失败事件的 `Error` 使用 `errors.Is(err, vivid.ErrorRemotingHandshake)` 判断。广告地址是通信声明，不构成身份认证。
+Both handshake participants must declare a valid advertised address, and the response address must match the connection target. Invalid declarations close the connection; the framework does not infer node addresses from TCP source ports. Outbound handshake address errors appear in the connection failure event's `Error`; use `errors.Is(err, vivid.ErrorRemotingHandshake)`. An advertised address is a communication declaration, not authentication.
 
-Remoting 使用 TCP 通信。启用后，`Start()` 成功返回表示本地监听已创建；端口占用、监听配置错误会使启动失败，可使用 `errors.Is(err, vivid.ErrorRemotingListen)` 判断，并通过 `errors.As` 获取底层原因。启动失败的实例不可重启，应修正配置后重新创建系统。
+Remoting uses TCP. A successful `Start()` means the local listener was created. Port conflicts or invalid listener settings fail startup; use `errors.Is(err, vivid.ErrorRemotingListen)` and `errors.As` to inspect the cause. A failed system instance cannot restart; correct the configuration and create another system.
 
-监听创建成功不代表远端可达、集群加入成功或业务已就绪；部署探针仍需按服务需求验证。
+A listener does not establish remote reachability, cluster membership, or business readiness. Deployment probes should check the service's actual requirements.
 
-双方同时发送首条消息时，框架在握手确认前完成连接选择，已建立的健康连接会继续复用。`ves.RemotingInboundConnectionEstablishedEvent` 在入站会话可用后发布；它表示传输连接建立，不能代替集群加入结果或业务就绪确认。
+If both peers send their first message simultaneously, the framework selects a connection before completing the handshake and continues reusing healthy connections. `ves.RemotingInboundConnectionEstablishedEvent` is published once an inbound session is usable. It confirms transport establishment, not cluster joining or business readiness.
 
-`Tell` 返回、写入 TCP 或连接建立均不表示远端 Actor 已处理消息。连接中断时仍可能丢失消息；重要操作应使用业务应答，并在重试时处理重复请求。`Ask` 超时也不能证明对端没有执行操作。
+A returning `Tell`, a TCP write, or an established connection does not mean the remote Actor processed the message. Disconnections can lose messages. Use business acknowledgments for important operations and handle duplicates when retrying. An `Ask` timeout does not prove that the remote operation did not execute.
 
-入站握手请求并行读取并限制并发，单个静默对端不会阻塞后续连接；达到并发上限时暂停接入，释放名额后继续。停止 Remoting 时会取消未完成的拨号并关闭待握手连接；已建立连接的关闭通知只做限时尝试，不保证待发送消息已交付。
+Inbound handshakes are read concurrently with a concurrency limit, so one silent peer does not block subsequent connections. Admission pauses when full and resumes as slots become available. Stopping Remoting cancels unfinished dials and closes connections awaiting handshake. Closure notifications for established connections are attempted with a time limit; pending message delivery is not guaranteed.
 
-## TLS 与双向认证
+## TLS and mutual authentication
 
-通过 `WithActorSystemRemotingTLSConfig` 统一配置入站和出站 TLS。下面使用节点证书和受信任 CA 启用 mTLS：
+`WithActorSystemRemotingTLSConfig` configures TLS for inbound and outbound connections. This example enables mTLS with a node certificate and trusted CA:
 
 ```go
 import (
@@ -80,7 +80,7 @@ func nodeTLSConfig(certFile, keyFile, caFile string) (*tls.Config, error) {
     }
     roots := x509.NewCertPool()
     if !roots.AppendCertsFromPEM(pem) {
-        return nil, fmt.Errorf("CA 文件不包含有效证书")
+        return nil, fmt.Errorf("CA file contains no valid certificates")
     }
     return &tls.Config{
         Certificates: []tls.Certificate{certificate},
@@ -92,7 +92,7 @@ func nodeTLSConfig(certFile, keyFile, caFile string) (*tls.Config, error) {
 }
 ```
 
-加载成功后，在创建系统时传入配置，并检查 `Start()` 的返回错误：
+Pass the configuration when creating the system, and check the error from `Start()`:
 
 ```go
 config, err := nodeTLSConfig("node.crt", "node.key", "ca.crt")
@@ -107,21 +107,21 @@ system := bootstrap.NewActorSystem(
 )
 ```
 
-- `Certificates` 提供本节点身份。每个节点同时作为服务端和客户端，mTLS 证书需支持 `ServerAuth` 和 `ClientAuth`，SAN 需包含其他节点访问它时使用的 DNS 名称或 IP。
-- `RootCAs` 用于出站服务端证书校验；为空时使用系统根证书。`ServerName` 为空时从每次连接的目标地址推导；显式设置后会用于所有出站目标的名称校验。
-- `ClientCAs` 和 `ClientAuth` 控制入站客户端认证。仅需服务端认证时，可省略这两项；启用 mTLS 时，所有节点需信任对方的证书链。
+- `Certificates` supplies this node's identity. Each node acts as server and client, so mTLS certificates need `ServerAuth` and `ClientAuth`. SANs must include the DNS names or IPs peers use to reach the node.
+- `RootCAs` verifies outbound server certificates; nil uses system roots. An empty `ServerName` is derived from each target address; an explicit value applies to every outbound target.
+- `ClientCAs` and `ClientAuth` control inbound client authentication. Omit them for server-only authentication. With mTLS, all nodes must trust each other's certificate chains.
 
-未配置 `TLSConfig` 时使用明文 TCP；启用后不会在 TLS 失败时降级到明文。已建立的连接继续复用，但加密仍有计算和流量开销。启动后不要修改配置及其引用的证书、证书池。
+Without `TLSConfig`, transport is plaintext TCP. TLS failures never fall back to plaintext. Established connections are reused, but encryption adds computation and traffic overhead. Do not mutate the configuration, certificates, or certificate pools after startup.
 
-`Start()` 成功只表示本地监听已创建。出站证书或握手失败通过 `ves.RemotingConnectionFailedEvent` 观察，并遵循连接重试策略。mTLS 验证证书身份，不自动绑定对方声明的 Remoting 地址，也不提供业务权限控制或防脑裂能力。
+A successful `Start()` only confirms local listener creation. Observe outbound certificate or handshake failures through `ves.RemotingConnectionFailedEvent`; connection retries follow the configured policy. mTLS verifies certificate identity but does not automatically bind it to the peer's advertised Remoting address, enforce business permissions, or prevent split brain.
 
-## 消息编解码
+## Message encoding
 
-框架内部消息由系统自动注册。业务消息可按类型注册，或交给外部 Codec；两种方式可以同时使用，**已注册类型优先，未注册类型才交给外部 Codec**。
+The framework registers internal messages automatically. Business messages may use type registration, an external Codec, or both. **Registered types take precedence; only unregistered types reach the external Codec.**
 
-### 按类型注册
+### Type registration
 
-通过 **WithActorSystemMessageRegister** 配置 **MessageRegister**，可使用 **MessageRegisterFN** 注册编码器与解码器。以固定宽度的订单消息为例：
+Configure a **MessageRegister** with **WithActorSystemMessageRegister**. **MessageRegisterFN** adapts a function that registers encoders and decoders. For a fixed-width order message:
 
 ```go
 type Order struct {
@@ -147,7 +147,7 @@ func registerOrder(registry vivid.MessageRegistry) {
 }
 ```
 
-创建系统时将注册函数传入，所有通信节点使用相同的注册名称与字段布局：
+Pass the registration function during system creation. All communicating nodes must use the same registered names and field layouts:
 
 ```go
 system := bootstrap.NewActorSystem(
@@ -156,11 +156,11 @@ system := bootstrap.NewActorSystem(
 )
 ```
 
-示例使用 `github.com/kercylan98/vivid` 和 `github.com/kercylan98/vivid/pkg/bootstrap`。类型自身实现 **MessageCodec** 时，也可通过 `registry.RegisterMessage` 注册。
+Import `github.com/kercylan98/vivid` and `github.com/kercylan98/vivid/pkg/bootstrap`. Types implementing **MessageCodec** can also use `registry.RegisterMessage`.
 
-### 外部 Codec
+### External Codec
 
-通过 **WithActorSystemCodec(codec)** 接入外部编解码器，接口参数使用公开的 Reader/Writer：
+Supply an external codec with **WithActorSystemCodec(codec)**. Its interface uses the public Reader/Writer:
 
 ```go
 type Codec interface {
@@ -169,38 +169,38 @@ type Codec interface {
 }
 ```
 
-外部 Codec 负责消息体，框架负责消息分帧与注册类型路由。支持多种未注册业务类型时，Codec 需自行携带类型标识并恢复对应的 Go 类型；Proto 集成示例见 [vivid-proto](/docs/integrations/vivid-proto)。
+The Codec handles message bodies; the framework handles framing and registered-type routing. To support several unregistered types, the Codec must include type identification and reconstruct the right Go type. See [vivid-proto](/docs/integrations/vivid-proto).
 
-未注册类型且没有外部 Codec 时，编码返回错误；对方无法识别的注册名称也返回错误，不会转交外部 Codec 猜测。codec 不能为 nil。第三方 Codec 需要匹配当前接口与分帧约定，接入前应验证双向消息往返。
+An unregistered type without an external Codec fails encoding. An unknown registered name also returns an error; the framework does not ask the external Codec to guess. The codec must not be nil. Third-party codecs must match the current interface and framing contract; verify messages in both directions before integration.
 
 ### Reader / Writer
 
-Reader/Writer 用于读写消息字段，也可通过 `vivid.NewWriter()` 和 `vivid.NewReader(data)` 独立使用。
+Reader/Writer encode fields and can also be used independently with `vivid.NewWriter()` and `vivid.NewReader(data)`.
 
-- **WriteInteger / ReadInteger**：Go 1.27 泛型方法，接受固定宽度整数及其自定义类型；例如 `w.WriteInteger(uint32(42))`、`r.ReadInteger(&id)`。泛型入口不接受 int/uint，协议字段应明确宽度。
-- **WriteFloat / ReadFloat**：泛型浮点读写，float32 为 4 字节，float64 为 8 字节，支持自定义浮点类型。
-- **WriteBool、WriteString、WriteBytes** 与对应的 **Read** 方法：已知字段类型时直接使用。
-- **Write(values...) / Read(destinations...)**：方便处理混合字段，复合类型使用反射；Read 目标必须为非 nil 指针。通用路径的 int/uint 固定使用 8 字节。
+- **WriteInteger / ReadInteger**: Go 1.27 generic methods for fixed-width integers and their defined types, for example `w.WriteInteger(uint32(42))` and `r.ReadInteger(&id)`. These generic methods do not accept int/uint; use explicit protocol widths.
+- **WriteFloat / ReadFloat**: generic methods for float32 (4 bytes), float64 (8 bytes), and defined float types.
+- **WriteBool, WriteString, WriteBytes** and corresponding **Read** methods: direct methods for known field types.
+- **Write(values...) / Read(destinations...)**: convenient mixed-field handling, using reflection for composite types. Read destinations must be non-nil pointers. The general path encodes int/uint with a fixed 8-byte width.
 
-数值使用大端序，浮点数使用 IEEE 754。字符串、切片、数组与 map 使用 uint32 长度前缀；结构体优先使用自身的 MessageCodec，否则按声明顺序处理导出字段。字段读写不携带字段名或结构体类型，双方必须使用一致的布局，不能替代远程消息注册。nil 指针、nil 接口和循环引用不受支持；nil 与空集合均编码为零长度，不保留两者的区别。
+Numbers use big-endian order and floats use IEEE 754. Strings, slices, arrays, and maps have uint32 length prefixes. Structs use their own MessageCodec when implemented, otherwise exported fields in declaration order. Field encoding contains no field names or struct type information: peers need matching layouts, and it does not replace remote message registration. Nil pointers, nil interfaces, and cycles are unsupported. Nil and empty collections both encode as zero length, losing their distinction.
 
-首次错误会保留，后续读写停止；失败前的字段可能已经更新。所有通信节点需使用相同的消息格式。
+The first error is retained and subsequent reads/writes stop. Fields read before an error may already be updated. All communicating nodes need the same message format.
 
-读取期间不要修改输入缓冲，解码后的字符串和字节切片可独立使用。Reader 会复用目标切片的容量，需要保留旧值时应使用新目标或复制数据。Writer.Bytes 返回当前缓冲的视图，继续写入可能改变已有视图。Reader/Writer 实例不可并发使用。
+Do not modify input buffers while reading. Decoded strings and byte slices can be used independently. Reader reuses destination slice capacity; use a fresh destination or copy data to preserve old values. Writer.Bytes returns a view of its current buffer, which later writes may change. Reader/Writer instances are not safe for concurrent use.
 
-### 解码资源预算
+### Decode resource budgets
 
-Reader 默认限制解码资源，避免异常输入引起过深嵌套或大量内存申请：
+Reader limits decoding resources by default to constrain nesting and allocations from abnormal input:
 
-| 配置 | 默认值 | 统计范围 |
-|------|--------|----------|
-| `MaxDepth` | 64 | 复合类型和消息解码的嵌套层数 |
-| `MaxElements` | `1 << 20` | 切片、数组元素和 map 条目的累计数量，嵌套集合合并统计；字符串与字节切片不计入 |
-| `MaxAllocationBytes` | `64 << 20`（64 MiB） | 框架解码过程中累计申请的内存估算值 |
+| Setting | Default | Scope |
+|---|---|---|
+| `MaxDepth` | 64 | Nesting of composite types and message decoding. |
+| `MaxElements` | `1 << 20` | Cumulative slice/array elements and map entries, including nested collections; excludes strings and byte slices. |
+| `MaxAllocationBytes` | `64 << 20` (64 MiB) | Estimated cumulative memory requested by framework decoding. |
 
-同一个 Reader 的多次读取共享预算；远程通信按单个信封统计，包含地址和消息体。省略配置或将字段设为零时，使用对应默认值。分配预算是估算值，不等同于实际堆内存上限。
+Multiple reads on one Reader share a budget. Remoting applies it per envelope, including addresses and message body. Omitted settings or zero fields use their corresponding defaults. Allocation accounting is an estimate, not an actual heap memory ceiling.
 
-通过远程选项调整接收侧预算：
+Adjust receive-side budgets with remoting options:
 
 ```go
 limits := vivid.DecodeLimits{
@@ -216,56 +216,56 @@ system := bootstrap.NewActorSystem(
 )
 ```
 
-独立使用时可传入 `vivid.NewReader(data, limits)`。超限通过 `errors.Is(err, vivid.ErrDecodeLimit)` 判断，之后该 Reader 停止读取；远程消息不会投递，连接按下方的读失败流程处理。
+For standalone use, pass `vivid.NewReader(data, limits)`. Match limit errors with `errors.Is(err, vivid.ErrDecodeLimit)`; the Reader then stops. A failed remote message is not delivered, and the connection follows the read-failure procedure below.
 
-自定义 Codec 使用 Reader 字段方法时自动受限。自行分配内存或遍历自定义集合时，应在操作前调用 `reader.ReserveAllocation(bytes)` 或 `reader.ReserveElements(count)` 并检查错误；第三方解码库的资源限制需自行配置。
+Custom codecs using Reader field methods are automatically limited. Before allocating memory or traversing custom collections yourself, call `reader.ReserveAllocation(bytes)` or `reader.ReserveElements(count)` and check the result. Configure third-party decoder limits separately.
 
-## 远程连接读失败处理
+## Remote read failures
 
-连接读取、帧解析或消息解码失败时，当前会话会关闭。可订阅 **`ves.RemotingConnectionClosedEvent`**，通过 `Address`、`PeerClosed` 和 `Error` 获取关闭原因；有待发送消息时，系统会尝试重新连接。
+A connection read, frame parsing, or message decode failure closes the current session. Subscribe to **`ves.RemotingConnectionClosedEvent`** and inspect `Address`, `PeerClosed`, and `Error`. If messages are pending, the system attempts to reconnect.
 
-断开后，没有待发送消息、连接或重试任务的端点会自动回收；健康连接继续复用。后续通信会按需创建端点，业务可继续使用原来的 ActorRef，无需手动管理端点生命周期。
+Disconnected endpoints with no pending messages, connections, or retry tasks are reclaimed automatically. Healthy connections stay in use. Later communication creates endpoints on demand; business code can keep using the same ActorRef without managing endpoint lifetimes.
 
-## 远程连接重试与死信
+## Connection retries and dead letters
 
-每个 ActorSystem 默认最多同时执行 **64** 个出站拨号与握手，另允许 **1024** 个地址按入队顺序等待名额。通过 `WithActorSystemRemotingMaxConcurrentDials` 和 `WithActorSystemRemotingMaxPendingDials` 分别配置，正值生效。等待不启动拨号任务、不额外消耗重试次数；拨号与握手超时从获得名额后开始计算，`Ask` 的等待超时仍包含排队时间。
+Each ActorSystem allows **64** concurrent outbound dials and handshakes by default, with another **1024** addresses waiting in queue order. Configure positive values with `WithActorSystemRemotingMaxConcurrentDials` and `WithActorSystemRemotingMaxPendingDials`. Waiting starts no dial task and consumes no retry attempt. Dial and handshake timeouts start after admission; `Ask` timeouts still include queue time.
 
-等待队列满时，该端点的待发消息转为死信，并发布 `ves.RemotingConnectionFailedEvent`，可通过 `errors.Is(event.Error, vivid.ErrorRemotingDialQueueFull)` 判断；本次不再重试，后续新消息可重新尝试。入站连接接管或端点停止会取消其等待。已有健康连接继续复用，不占拨号名额。
+When the queue is full, the endpoint's pending messages become dead letters and `ves.RemotingConnectionFailedEvent` is published. Match `errors.Is(event.Error, vivid.ErrorRemotingDialQueueFull)`. This attempt does not retry; a later message can try again. Inbound takeover or endpoint shutdown cancels waiting. Healthy connections reuse transport without consuming a dial slot.
 
-### 待发送消息上限
+### Pending message limits
 
-远程消息在进入发送邮箱前检查额度，覆盖入口排队、端点排队、重连和正在写入的消息，所有远程地址共享系统总量上限：
+Remote messages reserve capacity before entering the send mailbox, covering ingress queues, endpoint queues, reconnection, and active writes. All remote addresses share the system-wide limit:
 
-| 配置函数 | 默认值 | 范围 |
-|----------|--------|------|
-| `WithActorSystemRemotingMaxPendingEnvelops` | 1024 | 单个远程地址，包含该地址下的所有 Actor |
-| `WithActorSystemRemotingMaxTotalPendingEnvelops` | 16384 | 单个 ActorSystem 的全部远程地址 |
+| Option | Default | Scope |
+|---|---|---|
+| `WithActorSystemRemotingMaxPendingEnvelops` | 1024 | One remote address, including all Actors at that address. |
+| `WithActorSystemRemotingMaxTotalPendingEnvelops` | 16384 | All remote addresses in one ActorSystem. |
 
-两项均只接受正值；结构体字段未设置或非正值时使用默认值。额度满时，新消息立即转为死信，不阻塞调用，也不触发连接重试；已有消息继续发送。通过 `ves.RemotingEnvelopSendFailedEvent.Error` 与 `errors.Is` 判断 `vivid.ErrorRemotingPendingEnvelopsFull`（单地址）或 `vivid.ErrorRemotingTotalPendingEnvelopsFull`（系统总量）。两项同时超限时返回单地址错误。`Tell` 不直接返回该错误；`Ask` 仍可能因未收到应答而超时。
+Both accept only positive values. Unset or non-positive struct fields use defaults. When full, a new message immediately becomes a dead letter without blocking or triggering a connection retry; existing messages continue. Inspect `ves.RemotingEnvelopSendFailedEvent.Error` with `errors.Is` for `vivid.ErrorRemotingPendingEnvelopsFull` (address) or `vivid.ErrorRemotingTotalPendingEnvelopsFull` (system). If both limits are exceeded, the address error wins. `Tell` does not return the error directly; `Ask` may time out without a reply.
 
-本地写入完成或消息失败后归还额度，等待重连仍占用额度。系统停止时处理剩余待发消息；停止不保证消息已交付，失败时也不能证明远端没有执行。限制按消息条数统计，不限制单条业务对象大小，也不限制本地邮箱、死信和事件订阅者的积压，不能视为进程内存上限。
+Capacity is released after a local write completes or the message fails. Messages awaiting reconnection keep their slots. Shutdown handles remaining messages but does not guarantee delivery; a failure does not prove the remote side did not execute. Limits count messages, not individual object sizes, and do not bound local mailboxes, dead letters, or event subscriber queues. They are not a process memory limit.
 
-### 连接失败重试
+### Retrying connection failures
 
-向远程节点发送消息时，连接失败后按 **ActorSystemRemotingOptions** 中的策略有限重试。**NewActorSystemRemotingOptions()** 默认提供：额外重试 10 次、初始延迟 500ms、最大延迟 10s、退避因子 2.5，启用随机抖动。可通过 **WithActorSystemRemotingOption** 配置单项或使用 **WithActorSystemRemotingReconnect** 批量配置：
+Connection failures use bounded retries from **ActorSystemRemotingOptions**. **NewActorSystemRemotingOptions()** defaults to 10 additional attempts, 500ms initial delay, 10s maximum delay, factor 2.5, and random jitter. Set individual values with **WithActorSystemRemotingOption**, or use **WithActorSystemRemotingReconnect** together:
 
-- **ReconnectLimit**：首次拨号失败后的额外重试次数，0 表示不重试。对应 **WithActorSystemRemotingReconnectLimit**。
-- **ReconnectInitialDelay** / **ReconnectMaxDelay**：初始与最大退避间隔，首次重试也受最大值约束。对应 **WithActorSystemRemotingReconnectInitialDelay**、**WithActorSystemRemotingReconnectMaxDelay**。
-- **ReconnectFactor**：有限且不小于 1 的退避因子，1 表示固定间隔；非法值忽略。对应 **WithActorSystemRemotingReconnectFactor**。
-- **ReconnectJitter**：启用后，在当前退避间隔的 50% 到 100% 之间随机选择延迟。对应 **WithActorSystemRemotingReconnectJitter**。
+- **ReconnectLimit**: additional attempts after the first failed dial; 0 disables retries. Option: **WithActorSystemRemotingReconnectLimit**.
+- **ReconnectInitialDelay / ReconnectMaxDelay**: initial and maximum backoff; the maximum also applies to the first retry. Options: **WithActorSystemRemotingReconnectInitialDelay**, **WithActorSystemRemotingReconnectMaxDelay**.
+- **ReconnectFactor**: finite and at least 1; 1 uses a fixed interval. Invalid values are ignored. Option: **WithActorSystemRemotingReconnectFactor**.
+- **ReconnectJitter**: randomly chooses 50%–100% of the current backoff. Option: **WithActorSystemRemotingReconnectJitter**.
 
-退避期间的新消息进入待发送队列，不会提前触发拨号；已有连接接管或端点停止后，不再执行已取消的重试。重试耗尽只结束当前连接过程，后续新消息仍可使用原 ActorRef 重新发起连接，不是对某个地址永久禁用。
+New messages during backoff join the pending queue without triggering an early dial. Cancelled retries do not run after connection takeover or endpoint shutdown. Exhaustion ends the current connection attempt; later messages may connect again using the same ActorRef. It does not permanently disable an address.
 
-双方同时首次建连时，正常的重复连接仲裁不消耗重试次数，`ReconnectLimit` 为 0 也可完成连接选择。若优选拨号失败，框架会先尝试接管已接入的备用连接；备用连接仍受原握手超时约束，全部失败后才按重试策略处理待发送消息。
+When both sides first connect simultaneously, normal duplicate-connection arbitration consumes no retry attempts and works even with `ReconnectLimit` set to 0. If the preferred dial fails, the framework first tries an accepted backup connection within its original handshake timeout. Only after all alternatives fail does retry policy handle pending messages.
 
-连接失败时可订阅 **`ves.RemotingConnectionFailedEvent`**，通过 `Address` 和 `Error` 查看原因。重试耗尽后，待发送消息转为死信，可通过 **`ves.DeathLetterEvent`** 监控，参见 [死信](/docs/basics/death-letter)。
+Subscribe to **`ves.RemotingConnectionFailedEvent`** for `Address` and `Error`. After retries are exhausted, pending messages become dead letters observable through **`ves.DeathLetterEvent`**. See [Dead Letters](/docs/basics/death-letter).
 
-跨节点发送消息的双方都应启用 Remoting。
+Both communicating nodes should enable Remoting.
 
-## 与集群配合
+## Using a cluster
 
-在启用 Remoting 的前提下，将 **WithActorSystemClusterOptions(opts...)** 直接传给 **bootstrap.NewActorSystem** 启用集群，使用 **WithActorSystemClusterName(name)** 设置同组共享的名称，使用 **WithActorSystemClusterSeeds(addresses...)** 配置种子地址。集群使用 Remoting 的地址与编解码进行节点间成员发现与通信。完整示例见 [快速开始](/docs/cluster/quick-start)。
+With Remoting enabled, pass **WithActorSystemClusterOptions(opts...)** directly to **bootstrap.NewActorSystem**. Set the shared group name with **WithActorSystemClusterName(name)** and seeds with **WithActorSystemClusterSeeds(addresses...)**. The cluster uses Remoting addresses and encoding for discovery and node communication. See [Quick Start](/docs/cluster/quick-start).
 
-## 与引用解析配合
+## Parsing references
 
-远程节点的引用常以字符串形式存储或从配置/服务发现获取。使用 **system.ParseRef(actorRef string)** 可将字符串解析为引用（不要求目标存在），再用于发消息。详见 [Actor 引用](/docs/basics/actor-ref)。
+Remote references are often stored as strings or obtained from configuration or service discovery. **system.ParseRef(actorRef string)** parses a reference without requiring the target to exist. Use it for subsequent messages. See [Actor References](/docs/basics/actor-ref).

@@ -1,39 +1,39 @@
 ---
 title: ActorRef
-description: ActorRef 是 Actor 模型的寻址与能力句柄，将身份与位置解耦并实现位置透明，是向 Actor 投递消息的唯一入口。
+description: ActorRef is an addressing and capability handle that separates identity from location and provides a location-transparent entry point for messages.
 ---
 
-在 Actor 模型中，**Actor 不暴露内部状态、不共享内存**，与外界交互的唯一方式是**消息**。因此必然要回答：**消息发给谁？** 需要一个稳定、可传递的“收件人”标识——不依赖目标在本机还是远程、是否重启。**ActorRef**（Actor 引用）就是这一抽象：它既是 Actor 的**身份标识**，又是**向该 Actor 发消息的句柄**；你只管“发给谁”，框架根据引用里的地址与路径完成本地或跨节点投递。理解引用，是理解“为何 Actor 能自然扩展到分布式”的关键。
+Actors encapsulate their state and communicate through messages rather than shared memory. **ActorRef** provides the stable, transferable recipient handle needed to address those messages. It identifies an Actor and grants the ability to send it messages; the framework uses its address and path to deliver locally or across nodes.
 
-## 为什么需要引用
+## Why references matter
 
-- **封装与边界**：Actor 的边界由邮箱与行为定义，外部不能直接调用其方法或访问其状态，只能通过**发消息**与之通信。因此必须有一种“指向某个 Actor”的句柄，作为发消息的目标。
-- **身份与位置解耦**：Actor 可能在本进程、本机另一进程或远程节点。若依赖“进程 ID”“内存地址”等，就会与具体部署强绑定。**引用把“谁”（身份）和“在哪”（位置）分开**：引用里包含地址与路径，框架按地址选择本地投递或网络发送，业务只关心“发给这个引用”。
-- **可传递、可持久化**：引用可以在不同 Actor 之间传递、写入配置或服务发现；重启后仍能指向“逻辑上同一个” Actor（由路径与系统拓扑决定）。
+- **Encapsulation:** external code cannot directly call an Actor's methods or access its state. A reference is the target for message delivery across that boundary.
+- **Identity and location:** an Actor may run in this process, another local process, or a remote node. References separate who receives a message from where it runs, avoiding dependencies on process IDs or memory addresses.
+- **Transfer and storage:** references can be passed between Actors or stored in configuration and service discovery. Whether a reference still identifies the same logical Actor after a restart depends on its path and the system topology.
 
-因此，**引用不是可选的便利类型，而是寻址与通信的基石**：没有引用，就没有统一的、位置透明的消息入口。
+References are the foundation of uniform, location-transparent addressing.
 
-## 引用的含义与性质
+## Meaning and properties
 
-- **身份与能力**：每个 Actor 对应一个在系统内可区分的引用；可判断两个引用是否指向同一 Actor。谁持有引用，谁就可以向它发消息（在权限与拓扑允许的前提下）。
-- **地址与路径**：引用内包含**节点地址**（如 host:port）和**在该节点内的层级路径**。二者共同决定消息发往何处；框架据此做本地路由或跨网络发送。
-- **位置透明**：本地与远程的引用在用法上一致，只是地址不同。配置好 [远程通讯](/docs/config/remoting) 与编解码后，业务无需根据“是否本机”写分支，从而实现**位置透明**。
-- **可安全传递**：引用线程安全，可在多协程间传递与缓存；可复制出独立副本，便于存储或传递。
+- **Identity and capability:** references distinguish Actors within a system and can be compared for equality. Holding a reference permits sending messages, subject to permissions and topology.
+- **Address and path:** a node address, such as `host:port`, and a hierarchical path within that node determine the destination.
+- **Location transparency:** local and remote references use the same operations. After configuring [Remoting](/docs/config/remoting) and codecs, application code does not need a local/remote branch.
+- **Safe transfer:** references are thread-safe and may be passed or cached across goroutines. They can also be cloned into independent copies for storage or transfer.
 
-<Callout type="info" title="设计启示">
-引用将“身份”与“位置”解耦，使同一套发消息方式既能用于单机也能用于分布式。**你只关心“发给谁”，不关心“谁在哪”**。
+<Callout type="info" title="Design principle">
+A reference separates identity from location. Application code chooses the recipient; the framework chooses local or network delivery.
 </Callout>
 
-## 如何获取引用
+## Obtaining a reference
 
-- **创建时返回**：通过系统或上下文创建 Actor 时，会返回该 Actor 的引用，用于后续发消息或传给其他 Actor。详见 [创建与生命周期](/docs/basics/lifecycle)。
-- **当前自身**：在 Actor 处理消息时，通过上下文获取“当前 Actor 的引用”，常用于给自己发消息、监听他人、配合调度器等。
-- **按地址与路径构造**：已知节点地址和路径时，用 **CreateRef(address, path)** 构造引用，不要求目标存在；常用于远程节点上的 Actor。见下节。
-- **从字符串解析**：引用以字符串形式存储或从配置、服务发现获取时，用 **ParseRef** 仅做解析，或用 **FindActor** 查找本机已存在的 Actor。见下节。
+- **Creation:** creating an Actor through the system or context returns its reference. See [Creation and lifecycle](/docs/basics/lifecycle).
+- **Self:** the context provides the current Actor's reference for self-messaging, watching, or scheduling.
+- **Address and path:** `CreateRef(address, path)` constructs a reference without requiring the destination to exist.
+- **String:** `ParseRef` parses a stored reference; `FindActor` looks up an existing local Actor.
 
-## CreateRef：按地址与路径构造
+## CreateRef: address and path
 
-当已知**节点地址**与**路径**时，可用 **CreateRef(address, path)** 直接构造引用，不要求目标 Actor 已存在。构造出的引用与本地创建的引用用法一致，发消息时由框架按地址路由到本地或远程。
+Use `CreateRef(address, path)` when the node address and path are known. The Actor need not exist yet. The resulting reference uses the same delivery operations as a locally created reference.
 
 ```go
 ref, err := system.CreateRef("example.com:8080", "/user/worker-1")
@@ -43,45 +43,43 @@ if err != nil {
 ctx.Tell(ref, msg)
 ```
 
-## ParseRef 与 FindActor
+## ParseRef and FindActor
 
-| 方法 | 含义 | 典型场景 |
-|------|------|----------|
-| **ParseRef(actorRef string)** | 仅将字符串解析为引用，不要求目标在本机或存在 | 配置、服务发现中的字符串要发消息（本地或远程均可） |
-| **FindActor(actorRef string)** | 根据字符串查找**本节点**上已存在的 Actor 并返回其引用；若目标在远程或本机不存在则返回错误 | 确认本机有该 Actor 并拿到引用 |
+| Method | Meaning | Typical use |
+| --- | --- | --- |
+| `ParseRef(actorRef string)` | Parses a reference without requiring a local or existing destination | Send to a local or remote reference from configuration or discovery |
+| `FindActor(actorRef string)` | Finds an existing Actor on this node; remote or missing targets return an error | Verify local existence and obtain its reference |
 
-### 示例：从字符串解析后发消息（ParseRef）
+### Parse a string and send
 
 ```go
 ref, err := system.ParseRef("example.com:8080/user/worker-1")
 if err != nil {
-    // 格式错误或地址/路径无效
+    // Malformed reference or invalid address/path.
     return
 }
 ctx.Tell(ref, msg)
 ```
 
-### 示例：查找本机 Actor（FindActor）
+### Find a local Actor
 
 ```go
 ref, err := system.FindActor(actorRefString)
 if err != nil {
-    // 非本机地址、或本机不存在该路径的 Actor
+    // Non-local address or no local Actor at this path.
     return
 }
 ctx.Tell(ref, msg)
 ```
 
-### 注意
+### Constraints
 
-- 字符串格式需包含**地址**与**路径**（如 `host:port/path/to/actor`），否则 ParseRef/FindActor 解析阶段会失败。详见 [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid#ActorSystem.ParseRef)。
-- 向**远程**目标发消息需已配置 [远程通讯](/docs/config/remoting) 与编解码。
-- 解析或查找可能返回格式错误、地址/路径无效、或（FindActor）未找到等，可用标准库 `errors.Is` 判定，详见 [错误](/docs/config/errors)。
+- Strings must include both an address and path, such as `host:port/path/to/actor`; otherwise parsing fails. See [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid#ActorSystem.ParseRef).
+- Remote delivery requires [Remoting](/docs/config/remoting) and codecs.
+- Parsing and lookup can return format, address, path, or lookup errors. Use standard `errors.Is` checks; see [Errors](/docs/config/errors).
 
----
+## Related topics
 
-## 相关专题
-
-- **[消息投递](/docs/basics/message-delivery)**：发消息与请求-响应的用法。
-- **[远程通讯](/docs/config/remoting)**：跨节点时地址与解析引用的配合。
-- **[错误](/docs/config/errors)**：引用解析等相关错误码。
+- [Message delivery](/docs/basics/message-delivery): sending and request-response.
+- [Remoting](/docs/config/remoting): remote addresses and references.
+- [Errors](/docs/config/errors): reference-related error codes.

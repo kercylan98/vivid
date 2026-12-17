@@ -1,27 +1,27 @@
 ---
-title: 启动与加入就绪
-description: 区分运行时启动、加入成功、独立启动与加入失败
+title: Startup and join readiness
+description: Distinguish runtime startup, successful joining, independent startup, and join failure
 ---
 
-`Start()` 同步初始化运行时及集群组件，本地 Remoting 监听创建失败会直接返回错误；Actor 的启动回调与集群加入仍异步执行。部署或诊断工具需要初始加入结果时，先用 `clusteradmin.New(system)` 创建管理客户端，再调用 `admin.Ready(timeout...).Result()`。业务投递无需直接调用该接口。
+`Start()` initializes the runtime and cluster components synchronously, returning an error directly if the local Remoting listener cannot be created. Actor launch callbacks and cluster joining still run asynchronously. Deployment or diagnostic tools that need the initial join result create a client with `clusteradmin.New(system)`, then call `admin.Ready(timeout...).Result()`. Business delivery does not need to call this interface directly.
 
-## 默认启动规则
+## Default startup rules
 
-| 配置 | 行为 |
+| Configuration | Behavior |
 |------|------|
-| 未配置种子 | 独立启动并进入 Up |
-| 配置种子，Bootstrap 为 false（默认） | 依次尝试加入非本地种子，收到有效响应后进入 Up |
-| Bootstrap 为 true | 独立启动并进入 Up，之后仍联络种子 |
+| No seeds | Start independently and enter Up |
+| Seeds configured, Bootstrap false (default) | Try non-local seeds in sequence and enter Up after a valid response |
+| Bootstrap true | Start independently and enter Up, then continue contacting seeds |
 
-配置了种子却全部加入失败时，返回 `ErrorClusterJoinFailed`，节点停留在 Joining，不自动成为孤岛，也不自动重启新一轮加入。传输请求错误会在单个种子的加入预算内有限重试；耗尽所有种子后，应检查集群名称、地址与启动顺序，再停止并重新创建系统。只有自身种子时必须显式启用 Bootstrap，避免把配置错误当作加入成功。
+If every configured seed fails, the result is `ErrorClusterJoinFailed` and the node remains Joining. It neither forms an isolated group automatically nor starts another join round automatically. Transport errors receive bounded retries within each seed's join budget. After all seeds are exhausted, check the cluster name, addresses, and startup order, then stop and recreate the system. If the only seed is self, explicitly enable Bootstrap so that a configuration mistake is not treated as a successful join.
 
-种子名称不匹配时拒绝加入，并继续尝试后续种子。全部失败时，错误保留每个种子的地址与最终原因；名称误配和超时可分别用 `errors.Is` 判断，不受种子顺序影响。名称误配信息还包含双方名称。后续种子加入成功则返回成功。Bootstrap 同样遵守名称匹配规则。
+A mismatched seed name rejects joining and the next seed is tried. If all fail, the error retains each seed's address and final cause. Both name mismatch and timeout can be checked with `errors.Is`, independently of seed order; name mismatch also reports both names. A successful later seed yields success. Bootstrap also follows name-matching rules.
 
-需要建立初始组，或明确允许分区两侧独立启动后重新发现时，使用 `WithActorSystemClusterBootstrap(true)`。这不会授予独占写入资格，也不提供业务数据合并。
+Use `WithActorSystemClusterBootstrap(true)` to form an initial group or explicitly permit both sides of a partition to start independently and rediscover each other. This grants no exclusive write eligibility and does not merge business data.
 
-## 等待结果
+## Wait for the result
 
-示例需引入 `github.com/kercylan98/vivid/pkg/clusteradmin`：
+The example requires `github.com/kercylan98/vivid/pkg/clusteradmin`:
 
 ```go
 func waitCluster(system vivid.ActorSystem) error {
@@ -34,18 +34,18 @@ func waitCluster(system vivid.ActorSystem) error {
         return err
     }
     if result.Bootstrapped {
-        fmt.Printf("独立启动：%s\n", result.LocalID)
+        fmt.Printf("Started independently: %s\n", result.LocalID)
     } else {
-        fmt.Printf("加入完成：%s，种子：%s\n", result.LocalID, result.SeedAddress)
+        fmt.Printf("Joined: %s, seed: %s\n", result.LocalID, result.SeedAddress)
     }
     return nil
 }
 ```
 
-结果包含 `LocalID`、`Bootstrapped` 和 `SeedAddress`；独立启动时 SeedAddress 为空。加入成功表示已收到种子对本实例的有效加入响应，不代表所有节点已同步、当前健康或多数派授权。结果是本次系统启动的初始结果，后续分区不会将成功结果改成失败；当前状态请查询[本地成员视图](/docs/cluster/runtime/context)。
+The result contains `LocalID`, `Bootstrapped`, and `SeedAddress`; SeedAddress is empty for independent startup. Successful joining means a seed returned a valid join response for this instance. It does not establish synchronization of all nodes, current health, or majority authorization. This is the initial result for the current system startup; a later partition does not change success to failure. Query the [local membership view](/docs/cluster/runtime/context) for current state.
 
-未指定等待超时时，`clusteradmin.Client.Ready()` 等待本次初始加入结果或系统停止；传入正数可限制当前调用的等待时间，传入 `<= 0` 表示不限等待时间。超时或 `Future.Close(err)` 只结束本次调用的等待，不取消节点加入，不影响其他等待者；等待失败后可再次读取同一次初始结果。系统停止会结束尚未完成的等待。
+Without a timeout, `clusteradmin.Client.Ready()` waits for this initial join result or system shutdown. A positive timeout bounds this call; `<= 0` means unlimited waiting. Timeout or `Future.Close(err)` ends only this caller's wait, without canceling joining or affecting other waiters. After a failed wait, the same initial result can be read again. System shutdown ends pending waits.
 
-`WithActorSystemClusterJoinTimeout` 控制每个种子的加入总超时，包含有限重试和本地响应处理等待；处理时已过期的确认不会完成加入。种子会先去除自身和重复项，再按地址排序；传输请求失败会在该种子的总超时内有限重试，收到拒绝或无效响应则尝试下一个种子。多个种子、启动延迟及本地调度延迟可能使结果返回晚于单个种子的超时；调用方的等待时间由 `admin.Ready(timeout...)` 单独控制。
+`WithActorSystemClusterJoinTimeout` controls each seed's total join timeout, including bounded retries and local response processing. A confirmation already expired when processed cannot complete joining. Seeds are deduplicated, self is removed, and the remainder sorted by address. Transport failures receive bounded retries within that seed's total budget; rejection or an invalid response moves to the next seed. Multiple seeds, launch delay, and local scheduling delays can make the result take longer than one seed timeout. `admin.Ready(timeout...)` independently controls the caller's wait.
 
-启动延迟和等待种子期间仍可查询快照或停止系统。快照可能显示 None、Joining，不能用查询成功代替加入完成。错误判定见[集群错误](/docs/cluster/errors)。
+Snapshots and shutdown remain available during launch delay and seed waiting. A snapshot may show None or Joining; a successful query does not establish join completion. See [Cluster errors](/docs/cluster/errors) for error handling.

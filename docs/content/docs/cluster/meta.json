@@ -1,1 +1,25 @@
-{"title":"集群","pages":["index","quick-start","store","pubsub","deployment","releases","backup","coordination","auth","config/options","runtime/readiness","runtime/context","runtime/reachability","events","topology","errors","remoting"]}
+{
+  "title": "Clustering",
+  "pages": [
+    "index",
+    "quick-start",
+    "---Business capabilities---",
+    "../basics/virtual-actor",
+    "store",
+    "pubsub",
+    "---Deployment and operations---",
+    "deployment",
+    "topology",
+    "coordination",
+    "auth",
+    "backup",
+    "releases",
+    "---Reference---",
+    "config/options",
+    "runtime",
+    "events",
+    "errors",
+    "remoting",
+    "../config/remoting"
+  ]
+}

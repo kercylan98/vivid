@@ -1,15 +1,15 @@
 ---
-title: 快速开始
-description: 使用当前公共 API 启用集群并配置种子节点
+title: Quick start
+description: Enable clustering and configure seed nodes with the current public API
 ---
 
-## 前置条件
+## Prerequisites
 
-集群依赖 [远程通讯](/docs/config/remoting)。同一集群的节点必须配置完全相同的名称。每个节点需要可监听的绑定地址和其他节点能够访问的广告地址；种子使用广告地址，格式为 `host:port`，不包含 Actor 路径。
+Clustering depends on [Remoting](/docs/config/remoting). All nodes in a cluster must use exactly the same name. Each node needs a bind address it can listen on and an advertised address reachable by other nodes. Seeds use advertised addresses in `host:port` form, without an Actor path.
 
-## 启用集群
+## Enable clustering
 
-将 **WithActorSystemClusterOptions** 直接传给 **bootstrap.NewActorSystem**，子选项使用 **ActorSystemClusterOption**。以下为本机单节点示例，启动后按 Ctrl+C 退出：
+Pass **WithActorSystemClusterOptions** directly to **bootstrap.NewActorSystem**, using **ActorSystemClusterOption** values as its options. This local single-node example exits on Ctrl+C:
 
 ```go
 package main
@@ -44,11 +44,11 @@ func main() {
 }
 ```
 
-通过 `pkg/bootstrap` 创建系统即可，无需业务导入 `internal` 包。集群内部消息由框架注册编解码；跨节点发送业务自定义消息时，仍需按[远程通讯](/docs/config/remoting)配置外部 Codec 或消息注册。
+Create the system through `pkg/bootstrap`; business code does not import `internal` packages. The framework registers internal cluster codecs. Custom business messages sent across nodes still need an external Codec or message registration as described in [Remoting](/docs/config/remoting).
 
-## 加入种子节点
+## Join a seed node
 
-先启动上述节点。第二个节点使用不同的监听地址，并将集群选项替换为：
+Start the node above first. For a second node, use a different listening address and these cluster options:
 
 ```go
 system := bootstrap.NewActorSystem(
@@ -60,14 +60,14 @@ system := bootstrap.NewActorSystem(
 )
 ```
 
-跨机器部署时，将本机地址换为可达的广告地址，例如 `WithActorSystemRemoting("0.0.0.0:8080", "node1:8080")`，其他节点的种子填写 `node1:8080`。不要将 `0.0.0.0` 作为其他节点连接的地址。
+Across machines, replace local addresses with reachable advertised addresses, for example `WithActorSystemRemoting("0.0.0.0:8080", "node1:8080")`, and use `node1:8080` as the seed on other nodes. Do not use `0.0.0.0` as a connection target.
 
-无种子时独立启动；配置种子后默认必须加入成功，全部失败时不会自动成为孤岛。`Start()` 成功仅表示运行时启动；部署诊断需要检查初始加入结果时，详见[启动与加入就绪](/docs/cluster/runtime/readiness)。需要主动独立启动时，显式配置 `WithActorSystemClusterBootstrap(true)`。
+A node without seeds starts independently. With seeds, joining must succeed by default; failure of every seed does not create an isolated group automatically. Successful `Start()` only means the runtime started. See [Startup and join readiness](/docs/cluster/runtime/readiness) for deployment diagnostics that need the initial join result. Set `WithActorSystemClusterBootstrap(true)` explicitly when independent startup is intended.
 
-节点进入 Up 后，会在周期 Gossip 中继续联络配置的种子地址。网络恢复或种子同地址重启后可重新发现并核实当前实例。配置种子时应确保各组节点之间存在可恢复的联络路径。
+After entering Up, the node continues contacting configured seeds during periodic Gossip. When connectivity returns or a seed restarts at the same address, the current instance can be rediscovered and verified. Keep a recoverable contact path between groups when configuring seeds.
 
-## 配置行为
+## Configuration behavior
 
-统一使用 `WithActorSystemClusterOptions(opts...)` 启用和配置集群。首次调用初始化配置；后续调用仅应用传入的子选项，保留其他字段，空调用也不会重置已有配置。`WithActorSystemClusterSeeds` 追加种子列表，其余内置子选项覆盖对应字段。名称没有默认值，未设置时 `Start()` 返回参数错误。
+Use `WithActorSystemClusterOptions(opts...)` to enable and configure clustering. Its first call initializes the configuration; subsequent calls apply only their supplied options and retain other fields. An empty call also retains existing configuration. `WithActorSystemClusterSeeds` appends seeds; other built-in options replace their fields. The name has no default: `Start()` returns an argument error if it is missing.
 
-业务通过 `system.Cluster().VirtualRef(kind, name)` 使用虚拟 Actor；成员查询和就绪诊断通过独立运维工具完成。可用选项及默认值见[配置选项](/docs/cluster/config/options)，TLS/mTLS 接入见[连接认证](/docs/cluster/auth/join-auth)。
+Applications access virtual Actors with `system.Cluster().VirtualRef(kind, name)`. Separate administration tools provide membership queries and readiness diagnostics. See [Configuration options](/docs/cluster/config/options) for options and defaults, and [Connection authentication](/docs/cluster/auth/join-auth) for TLS/mTLS.

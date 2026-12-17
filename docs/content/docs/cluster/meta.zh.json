@@ -1,0 +1,25 @@
+{
+  "title": "集群与分布式",
+  "pages": [
+    "index",
+    "quick-start",
+    "---业务能力---",
+    "../basics/virtual-actor",
+    "store",
+    "pubsub",
+    "---部署与运维---",
+    "deployment",
+    "topology",
+    "coordination",
+    "auth",
+    "backup",
+    "releases",
+    "---参考---",
+    "config/options",
+    "runtime",
+    "events",
+    "errors",
+    "remoting",
+    "../config/remoting"
+  ]
+}

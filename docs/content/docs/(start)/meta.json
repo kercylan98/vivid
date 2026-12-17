@@ -1,0 +1,9 @@
+{
+  "title": "Getting started",
+  "pages": [
+    "../index",
+    "../introduction/what-is-vivid",
+    "../design-principles"
+  ],
+  "defaultOpen": true
+}

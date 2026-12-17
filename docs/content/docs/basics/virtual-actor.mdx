@@ -1,9 +1,9 @@
 ---
-title: 虚拟 Actor
-description: 按逻辑身份激活、钝化和配置跨节点路由
+title: Virtual Actors
+description: Activate and passivate logical Actor identities and configure cross-node routing.
 ---
 
-虚拟 Actor 使用 `(kind, name)` 标识。注册 kind 的 Provider 后，通过 `system.Cluster().VirtualRef(kind, name)` 取得逻辑引用并发送消息；同一系统内同一身份的并发首次投递合并为一次激活，不同身份可以并行初始化。
+Virtual Actors are identified by `(kind, name)`. After registering a Provider for the kind, obtain a logical reference through `system.Cluster().VirtualRef(kind, name)` and send messages. Concurrent first deliveries to the same identity in one system share one activation; different identities can initialize in parallel.
 
 ```go
 package main
@@ -42,19 +42,19 @@ func main() {
 }
 ```
 
-`kind` 和 `name` 不能为空。同一 kind 只能注册一次。Provider 应为每次调用返回新实例，不同身份的初始化可能并行执行。
+Kind and name must be nonempty. Register each kind only once. Providers should return a new instance on every call and support parallel initialization of different identities.
 
-## 空闲与生命周期
+## Idleness and lifecycle
 
-默认空闲 10 分钟后钝化，执行正常的 `OnKill`、子 Actor 收尾和 `OnKilled`。处理中的消息、待处理普通消息以及 Stash 中的消息会阻止自动钝化。业务需要定期工作时可使用 [Scheduler](/docs/basics/scheduler)，其投递同样算作活动。
+By default an idle Actor passivates after 10 minutes, running normal OnKill, child cleanup, and OnKilled. A message being processed, queued ordinary messages, or stashed messages prevent automatic passivation. Use [Scheduler](/docs/basics/scheduler) for periodic work; its deliveries also count as activity.
 
-钝化开始后，新发往逻辑身份的消息等待旧实例完成收尾，再触发新实例；物理 `ctx.Ref()` 只代表当前激活，不能代替长期保存的 `VirtualRef`。`ctx.Name()` 是框架生成的物理名称，业务身份从 Provider 参数取得。
+Once passivation starts, new logical deliveries wait for old-instance cleanup before triggering a new instance. A physical `ctx.Ref()` represents only the current activation and cannot replace a durable VirtualRef. `ctx.Name()` is a generated physical name; obtain business identity from Provider arguments.
 
-业务 Actor 的生命周期钩子、Become 和 Stash 保持普通 Actor 语义。物理名称及重启 Provider 由框架管理；重启再次使用原来的 `(kind, name)` 调用虚拟 Provider。
+Lifecycle hooks, Become, and Stash retain normal Actor semantics. The framework manages physical names and the restart Provider. Restart invokes the virtual Provider again with the original `(kind, name)`.
 
-## 激活身份与业务写入隔离
+## Activation identity and fencing business writes
 
-在 `OnLaunch`、业务处理或收尾中调用 `ctx.VirtualActivation()`，取得当前激活的值副本：
+Call ctx.VirtualActivation during OnLaunch, business handling, or cleanup to obtain a value copy of the activation:
 
 ```go
 activation, ok := ctx.VirtualActivation()
@@ -63,13 +63,13 @@ if ok {
 }
 ```
 
-普通 Actor 及其普通子级返回 `false`。本地虚拟 Actor 的 `ClusterName` 为空、`Generation` 为 0，不能用于跨节点隔离；启用集群路由后，代次来自已提交归属。原地重启保留代次，释放归属后重新激活取得更大代次。值副本可以传给异步任务，无需保存或跨线程使用 `ActorContext`。
+Ordinary Actors and their ordinary children return false. Local virtual Actors have an empty ClusterName and Generation 0, which cannot fence cross-node writes. With cluster routing enabled, generations come from committed ownership. In-place restart retains the generation; reactivation after releasing ownership obtains a larger generation. Value copies can be passed to async tasks without retaining or sharing ActorContext across threads.
 
-需要阻止旧实例延迟写入时，业务存储须按集群、kind、name，在同一原子操作中比较代次并更新数据；新代次登记后拒绝较小代次。同代次仍需业务幂等与去重。仅在业务代码中先检查再写入无法隔离并发旧写；框架不代做存储校验，代次也不表示当前仍有归属或租约。代次只能在同一未回退的协调存储历史内比较，删除重建协调存储后不能直接沿用原有隔离记录。
+To block late writes from old instances, the business store must atomically compare generations and update data, keyed by cluster, kind, and name. After recording a new generation, reject smaller ones. Operations in the same generation still need business idempotency and deduplication. Checking first and writing later in application code cannot fence concurrent old writes. The framework does not perform storage validation, and a generation does not prove current ownership or a lease. Compare generations only within one coordination-store history that has not rolled back; after deleting and recreating the store, existing fencing records cannot be reused directly.
 
-## 容量与超时
+## Capacity and timeouts
 
-通过系统选项调整默认行为：
+Adjust defaults through system options:
 
 ```go
 vivid.WithActorSystemVirtualActorOptions(vivid.VirtualActorOptions{
@@ -80,23 +80,23 @@ vivid.WithActorSystemVirtualActorOptions(vivid.VirtualActorOptions{
 })
 ```
 
-示例中的 `time` 来自标准库。各字段为 0 时使用上述默认值；`IdleTimeout < 0` 关闭自动钝化。并发数、等待上限和身份登记上限不能为负，配置无效时 `Start` 返回错误。
+Time is from the standard library. Zero fields use the defaults above; a negative IdleTimeout disables automatic passivation. Concurrency, pending limits, and identity registration limits cannot be negative. Invalid configuration makes Start return an error.
 
-等待上限统计全系统等待激活或钝化结束的消息，不限制活跃 Actor 的邮箱长度或消息字节数。超限时 Ask 返回 `ErrorVirtualPendingMessagesFull`；Provider 或预启动失败会结束本次等待，后续投递可以重新尝试。Tell 没有确认回执，失败通过日志报告；已经接纳后异步失败的 Tell 同时进入死信。
+The pending limit counts messages across the system waiting for activation or passivation, not active mailbox length or message bytes. Excess Ask calls return `ErrorVirtualPendingMessagesFull`. Provider or Prelaunch failure ends the current wait; later deliveries can try again. Tell has no acknowledgment; failures are logged, and asynchronous failures after admission also become dead letters.
 
-`ActivationLimit` 限制本系统同时保留的逻辑身份登记，包含创建中、活跃、释放中和等待恢复的身份；达到上限后新身份返回 `ErrorVirtualActivationLimitReached`，已有身份仍可恢复。结果未知的归属不能按超时直接删除；会话永久封禁且本地实例与在途工作全部收尾后，框架可清理其恢复登记并更换会话。该上限用于防止故障期间登记无限增长，不等于进程总内存上限，也不限制 Actor 邮箱、应用异步任务或外部资源。
+ActivationLimit bounds retained logical-identity registrations in this system, including creation, active ownership, release, and recovery waits. At the limit, new identities return `ErrorVirtualActivationLimitReached`, while existing identities can still recover. Unknown ownership outcomes cannot simply be deleted on timeout. After a session is permanently fenced and all local instances and in-flight work finish cleanup, the framework can clear recovery registrations and replace the session. This prevents unbounded registration growth during faults; it is not a total process-memory limit and does not bound Actor mailboxes, application async work, or external resources.
 
-Ask 超时包含排队和初始化等待，并沿用发起 Actor 的默认超时。尚未投递就已结束的 Ask 会跳过；超时不强制中断 Provider，也不能撤回已经投递的业务消息。阻塞初始化仍占用并发名额及等待登记，初始化和收尾中不要同步等待自身身份，也不要形成循环依赖；并发名额耗尽时，等待另一未激活身份同样可能互相阻塞。
+Ask timeout includes queueing and initialization and uses the initiating Actor's default timeout. An Ask that ends before delivery is skipped. Timeout cannot interrupt a Provider or recall delivered business messages. Blocked initialization still occupies concurrency and pending registrations. During initialization and cleanup, do not synchronously wait on the same logical identity or create cyclic dependencies. Exhausted concurrency can also deadlock waits on another inactive identity.
 
-## 使用边界
+## Scope
 
-未启用跨节点路由时，多个系统使用同一逻辑身份，各自可以创建实例；仅启用成员发现或协调节点不改变本地行为。
+Without cross-node routing, separate systems using the same logical identity may each create an instance. Membership discovery or coordination nodes alone do not change this local behavior.
 
-## 跨节点路由
+## Cross-node routing
 
-在同一套集群配置中启用虚拟 Actor，不创建另一种集群：
+Enable virtual Actors in the same cluster configuration, without creating a separate cluster.
 
-声明了初始 Learner 时，业务节点和发送节点也须使用相同成员地址表与 `WithActorSystemClusterCoordinationLearners`，详见[协调节点](/docs/cluster/coordination)。客户端按需发现已登记的新编号，联络后来晋升的 Leader；初始入口全部退出后，本地成员视图须含可用协调节点，新启动的客户端可用 `Seeds` 加入存活节点。发现不会重发结果未知的写入，也不授权迁移或接管已有归属。
+When initial Learners are declared, business and sender nodes must use the same member address table and WithActorSystemClusterCoordinationLearners; see [Coordination nodes](/docs/cluster/coordination). Clients discover newly registered IDs as needed and contact subsequently promoted Leaders. After all initial entry points exit, local membership must include an available coordination node; new clients can join live nodes through Seeds. Discovery does not resend unknown writes or authorize migration or takeover of existing ownership.
 
 ```go
 vivid.WithActorSystemClusterOptions(
@@ -110,58 +110,58 @@ vivid.WithActorSystemClusterOptions(
 )
 ```
 
-各节点启用 Remoting，使用相同集群名称与协调成员表。业务节点注册 `counter` 的 Provider，发送节点无需注册；参与投票的节点另配置[协调存储](/docs/cluster/coordination)。没有显式 Seeds 时，协调成员同时作为默认发现入口。首次激活、归属查询与故障接管由框架按需完成，业务直接向逻辑引用投递消息。
+Enable Remoting on each node and use the same cluster name and coordination member table. Business nodes register a counter Provider; sender nodes need not. Voting nodes additionally configure [coordination storage](/docs/cluster/coordination). Without explicit Seeds, coordination members are also default discovery entry points. The framework performs activation, ownership lookup, and failover on demand; applications send directly to logical references.
 
-调用仍为 `Tell(system.Cluster().VirtualRef(...), message)` 或 `Ask`。启用后，本机和远程逻辑投递都按归属路由；协调失败时不会降级成本地激活。跨节点请求与应答需注册业务类型或配置外部 Codec，完整示例见 `examples/virtual-cluster`：
+Calls remain `Tell(system.Cluster().VirtualRef(...), message)` or Ask. Both local and remote logical delivery route through ownership. Coordination failures do not fall back to local activation. Register business request/response types or configure an external Codec. The complete `examples/virtual-cluster` example runs with:
 
 ```sh
 go run ./examples/virtual-cluster -create -path node.wal
 go run ./examples/virtual-cluster -path node.wal
 ```
 
-示例在一个进程内运行两个独立系统并通过本机 TCP 通信，单成员协调仅用于演示，没有节点故障容错。
+It runs two independent systems in one process over local TCP. Single-member coordination is for demonstration and provides no node-failure tolerance.
 
-位置缓存默认最多 4096 项、在途路由默认最多 16 次，通过 `CacheCapacity`、`RoutingConcurrency` 调整；满额立即拒绝，Ask 返回 `ErrorVirtualRouteOverloaded`。`Timeout` 默认 5s，覆盖归属查询、首次发现时等待初始加入、成员查询与发现、激活和准入。业务无需预先调用 `Ready`；初始加入完成不表示全部成员或协调多数派可用。三个字段为 0 使用默认值，负值无效；缓存命中仍须由接收端复核归属。
+Location cache capacity defaults to 4096 entries; concurrent in-flight routes default to 16. Configure CacheCapacity and RoutingConcurrency. Exhaustion rejects immediately, with `ErrorVirtualRouteOverloaded` for Ask. Timeout defaults to 5 seconds and covers ownership lookup, waiting for initial join during first discovery, membership queries and discovery, activation, and admission. Applications need not call Ready first. Completing initial join does not establish availability of every member or a coordination majority. Zero selects defaults for these three fields; negatives are invalid. Cache hits still require receiver-side ownership checks.
 
-Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时，路由阶段仍受 `Timeout` 限制，入队后可以继续等待业务应答。取消或超时不撤回已发出的请求。Tell 不等待路由，失败记录日志，接纳后异步失败同时进入死信。路由独立并行，不保证多次调用的到达顺序；需要业务顺序时通过应答串联或业务序号控制。
+The original Ask timeout covers routing and the business response. Even an unlimited Ask has a routing phase bounded by Timeout; after enqueueing it may keep waiting for the response. Cancellation or timeout does not recall sent requests. Tell does not wait for routing; failures are logged and asynchronous post-admission failures also become dead letters. Routes run independently and do not guarantee arrival order between calls. Chain replies or use business sequence numbers when ordering is required.
 
-无法解析或确认目标返回 `ErrorVirtualRouteUnavailable`，归属比较失败返回 `ErrorVirtualOwnershipConflict`。`ErrorVirtualOutcomeUnknown`、普通 Ask 超时或连接失败均不能证明业务尚未执行，不能直接重试有副作用的消息；业务仍需幂等与去重。
+An unresolved or unconfirmed target returns `ErrorVirtualRouteUnavailable`; failed ownership comparison returns `ErrorVirtualOwnershipConflict`. `ErrorVirtualOutcomeUnknown`, ordinary Ask timeout, and connection failure cannot prove business logic did not execute. Do not directly retry messages with side effects; use idempotency and deduplication.
 
-长期保存逻辑引用。物理 `ctx.Ref()` 只代表当前激活，钝化、迁移或故障接管后可能改变。
+Keep logical references for long-term use. Physical ctx.Ref represents only the current activation and may change after passivation, migration, or failover.
 
-### 保存与恢复业务状态
+### Saving and restoring business state
 
-集群虚拟 Actor 可实现 `OnRestoreVirtualState(data []byte, save vivid.VirtualStateSaver) error`。激活和监督重启时，框架会传入该逻辑身份最后提交的快照。首次激活时 `data` 为 nil，恢复失败时实例不处理业务消息。
+Cluster virtual Actors may implement `OnRestoreVirtualState(data []byte, save vivid.VirtualStateSaver) error`. During activation and supervised restart, the framework supplies the last committed snapshot for that logical identity. Data is nil on first activation. An instance whose restoration fails does not process business messages.
 
-在消息回调中调用 `save(data)` 同步提交完整快照，成功后再更新内存并回复。上面的计数器示例使用同一个 WAL 连续运行两次，分别返回 2 和 4。每份快照最多 64 KiB，共享协调存储的 32 MiB 和 65536 条记录额度。容量不足返回 `ErrorVirtualStateCapacity`。
+Call save(data) in the message callback to synchronously commit a complete snapshot, then update memory and reply only after success. Running the counter example with the same WAL twice returns 2 and 4 respectively. Snapshots are limited to 64 KiB each and share the coordination store's 32 MiB and 65536-record quotas. Insufficient capacity returns `ErrorVirtualStateCapacity`.
 
-旧实例写入会被拒绝。收到 `ErrorVirtualOutcomeUnknown` 时，数据可能已提交，应先核对业务结果，避免重复执行。框架会停止无法继续安全保存状态的实例；若归属释放也未确认，后续新逻辑调用会先核对归属，再取得新代次恢复已提交快照，不重发失败的业务消息。
+Old-instance writes are rejected. On `ErrorVirtualOutcomeUnknown`, the data may already be committed; reconcile the business result before repeating work. The framework stops instances that can no longer save state safely. If ownership release is also unconfirmed, a subsequent logical call first verifies ownership, then obtains a new generation and restores the committed snapshot, without resending the failed business message.
 
-每个待恢复身份会保留一条本地记录，直到后续访问完成恢复，或系统排空、关闭；故障期间持续创建新身份会增加这部分内存保留。
+Each identity awaiting restoration retains a local record until a later access completes recovery or the system drains or closes. Creating new identities continuously during faults increases this retained memory.
 
-### 自动故障接管
+### Automatic failover
 
-托管节点首次激活时创建多数派提交的会话，默认每秒续约一次，全部 Actor 共用。调用方冷解析已有归属时观察会话版本；至少两次成功的一致性读取跨过 `FailureTimeout` 且版本未变，才能条件封禁该会话，再按原代次回收归属并选择托管节点。默认等待窗口为 10s，通过 `VirtualActorRoutingOptions.HeartbeatInterval` 和 `FailureTimeout` 调整，后者至少为前者的三倍。
+A host creates a majority-committed session on first activation. All its Actors share the session, renewed every second by default. Callers resolving existing ownership without a cached location observe session versions. At least two successful consistent reads must span FailureTimeout with no version change before conditionally fencing the session, reclaiming ownership at its original generation, and selecting a host. The default window is 10 seconds. Configure HeartbeatInterval and FailureTimeout in VirtualActorRoutingOptions; FailureTimeout must be at least three times HeartbeatInterval.
 
-接管由后续逻辑调用按需推进，没有业务调用时不主动重新激活。观察记录最多保留 `CacheCapacity` 个，淘汰或发现续约后重新等待完整窗口；窗口不包含此前未被观察的停机时间，也不是故障恢复耗时上限。网络、选主和调用预算不足时仍可能失败；没有多数派不能续约、封禁或接管。Gossip 的 Up、不可达及同地址重启都不直接授权接管。
+Subsequent logical calls drive takeover on demand; there is no proactive reactivation without business calls. At most CacheCapacity observation records are retained. Eviction or observed renewal restarts the full window. The window excludes previously unobserved downtime and is not a recovery-time bound. Network, election, or call-budget limits can still cause failure. Without a majority, sessions cannot renew, be fenced, or be taken over. Gossip Up status, unreachability, and restart at the same address do not directly authorize takeover.
 
-封禁后旧会话不能恢复。旧节点重新连通时终止原虚拟实例，等待收尾后用新会话恢复托管。正常排空和关闭不会重新开放。接管只恢复已提交的快照，不重发失败消息，也不能中断旧回调。外部资源仍须原子校验激活代次。
+A fenced session cannot recover. When the old node reconnects, it terminates old virtual instances, waits for cleanup, and resumes hosting under a new session. Normal draining and shutdown do not reopen hosting. Takeover restores committed snapshots only: it neither resends failed messages nor interrupts old callbacks. External resources must still atomically validate activation generations.
 
-协调存储最多保留最近 256 条封禁记录。回收旧记录时一并清理该会话仍持有的归属，保留已迁移的归属和已提交的业务快照。创建会话的首次查询位置过旧时也会被拒绝，托管节点会换用新会话恢复；仍然有效的存活会话可以继续续约。回收数量不限制存活会话、归属或业务快照的总量，它们仍共享协调存储容量。
+Coordination storage retains at most the latest 256 fencing records. Reclaiming an old record also removes ownership still held by that session, while preserving migrated ownership and committed business snapshots. A session-creation query based on an excessively old read position is also rejected; the host replaces the session to recover. Still-valid live sessions can continue renewing. This retention count does not cap all live sessions, ownership records, or business snapshots; they still share storage capacity.
 
-### 执行前归属复核
+### Ownership checks before execution
 
-集群虚拟 Actor 在执行 `OnLaunch`、重启指令和业务消息前，通过一致性读取复核本实例的会话和固定归属代次；物理引用、自投递、定时消息及 Stash 重放同样适用，已入队也不代表一定执行。确认失权后拒绝业务并终止旧实例；临时无法确认时丢弃本条消息并进入死信。执行复核拒绝的 Ask 返回 `ErrorVirtualOwnershipConflict` 或 `ErrorVirtualRouteUnavailable`，不会自动重投。启动复核失败会终止未完成启动的实例。
+Before OnLaunch, restart commands, and business messages execute, cluster virtual Actors consistently recheck their session and fixed ownership generation. Physical references, self-messages, scheduled messages, and Stash replay all follow this rule. Queue admission does not guarantee execution. Confirmed loss of ownership rejects business work and terminates the old instance. Temporarily unconfirmable ownership discards this message into dead letters. An Ask rejected by this check returns `ErrorVirtualOwnershipConflict` or `ErrorVirtualRouteUnavailable` without automatic resend. Failed startup checks terminate the instance before startup completes.
 
-每条业务消息执行会话与归属查询。执行复核的独立并发上限沿用 `ActivationConcurrency`，等待额度和查询共用一次 `Timeout` 预算；等待会占用该 Actor 的邮箱消费者，期间终止消息也须等待本次查询返回。该上限不限制邮箱积压或业务回调并发。
+Every business message queries session and ownership. Execution checks have an independent concurrency limit using ActivationConcurrency, with one Timeout budget shared by capacity waiting and the query. Waiting occupies that Actor's mailbox consumer, so termination messages also wait for the current query to return. This limit does not bound mailbox backlog or business callback concurrency.
 
-框架控制、终止通知及多阶段收尾保留执行能力。复核与回调之间仍可能改派归属，已运行回调、初始化钩子和异步任务也无法强制中断；外部副作用必须按[激活代次](/docs/basics/virtual-actor#激活身份与业务写入隔离)原子校验，不能把执行复核当作租约或唯一写入保证。
+Framework control, termination notifications, and multi-phase cleanup remain executable. Ownership may change between checking and invoking a callback. Running callbacks, initialization hooks, and async tasks cannot be forcibly interrupted. External effects must atomically validate the [activation generation](/docs/basics/virtual-actor#activation-identity-and-fencing-business-writes); execution checks are neither leases nor a guarantee of a sole writer.
 
-## 首次激活入口
+## First-activation entry points
 
-在发送和托管节点配置相同的 `PreferredDataCenters: map[string]string{"counter": "east"}`，可优先选择指定机房。没有可用入口时会回退到其他机房。同一个 kind 不能同时指定 `FirstCandidates`。
+Configure identical `PreferredDataCenters: map[string]string{"counter": "east"}` on senders and hosts to prefer a data center. If no entry point is available there, selection falls back to other data centers. A kind cannot also specify FirstCandidates.
 
-同一种 Actor 需要按租户或用户分布到不同机房时，可配置 `PreferredDataCenter`：
+Use PreferredDataCenter when one kind should distribute tenants or users across data centers:
 
 ```go
 vivid.VirtualActorRoutingOptions{
@@ -169,27 +169,27 @@ vivid.VirtualActorRoutingOptions{
         if kind == "profile" && name == "alice" {
             return "east"
         }
-        return "" // 沿用该 kind 的 PreferredDataCenters，未配置则按身份散列选址
+        return "" // Use the kind default; otherwise choose by identity hash.
     },
 }
 ```
 
-所有发送与托管节点使用相同策略；回调须并发安全且快速返回，不在其中访问远程服务。非法机房标识或 panic 会使本次选址失败。优先机房只影响首次选址与再平衡，不改变 `(kind, name)` 身份，不按访问入口建立副本；已有归属仍按多数派记录路由。显式 `FirstCandidates` 的 kind 使用固定入口，不调用此策略。
+Use the same policy on all senders and hosts. The callback must be concurrency-safe and fast; do not call remote services from it. Invalid data-center identifiers or panic fail this selection attempt. Preferences affect initial placement and rebalancing, without changing identity, creating replicas by access entry point, or overriding majority-recorded ownership. Kinds with explicit FirstCandidates use their fixed entry point without invoking the policy.
 
-托管节点默认每 30 秒巡检一次。连续两轮选中同一新目标后，等待邮箱业务和暂存消息清空，完成收尾并释放归属，再尝试唤醒新实例。交接未完成时，后续巡检先读取当前归属再继续激活，不重发业务消息；每节点至多保留一个未完成交接，完成后再推进其他迁移。设置 `RebalanceInterval` 为负值可关闭巡检，指定固定入口的 kind 不参与自动再平衡。
+Hosts inspect placement every 30 seconds by default. After choosing the same new target twice consecutively, a host waits for mailbox business messages and Stash to empty, completes cleanup and releases ownership, then attempts to activate the new instance. If handoff remains unfinished, later inspections read current ownership before continuing activation, without resending business messages. Each node retains at most one unfinished handoff and advances other migrations after it completes. A negative RebalanceInterval disables inspection. Kinds with fixed entry points do not rebalance automatically.
 
-一致性查询确认归属不存在时，默认从本地成员视图的 Up 地址中选择入口，按逻辑身份确定联系顺序，串行只读确认目标是否支持 kind 且仍接受托管。无需配置地址表；已排空或不支持该 kind 的节点不会被选中。成员视图只提供联系线索，最终激活仍须取得多数派确认的归属。
+When a consistent query confirms no ownership, default discovery selects Up addresses from the local member view. Logical identity determines contact order. Read-only requests serially verify that a candidate supports the kind and still accepts hosting. No address table is required; drained or unsupported nodes are skipped. Membership provides contact hints only; final activation still requires majority-confirmed ownership.
 
-成员查询和各次发现共用本次路由总超时；单次发现还会分配独立等待预算。视图不完整、不可达地址过多或托管节点稀少时，可能超时或找不到入口；调用不会无限扫描或后台等待成员变化。优先机房不提供实时负载均衡或故障恢复时限保证。
+Membership queries and discovery share the route's total timeout, and each discovery attempt also gets a separate wait budget. Incomplete views, many unreachable addresses, or few hosts may cause timeout or no entry point. Calls do not scan indefinitely or wait in the background for membership changes. Data-center preference guarantees neither real-time load balancing nor a failover deadline.
 
-需要限定某 kind 的首次入口时，可在发送节点的 `VirtualActorRoutingOptions` 中设置 `FirstCandidates`，例如 `FirstCandidates: map[string]string{"counter": "127.0.0.1:9201"}`。该 kind 只联系指定地址，失败不回退到其他成员；未指定的 kind 继续自动发现。
+To restrict a kind's first entry point, set FirstCandidates in the sender's VirtualActorRoutingOptions, for example `FirstCandidates: map[string]string{"counter": "127.0.0.1:9201"}`. That kind contacts only that address, with no fallback; other kinds continue automatic discovery.
 
-已有归属先按记录中的所有者与会话解析；只有会话已条件封禁并成功回收原代次时，才重新选址。只读发现失败可以继续联系下一候选；选中入口后的未知激活不会自动换节点或重发业务消息。显式 `FirstCandidates` 同样限制故障后的新激活入口。
+Existing ownership is first resolved through its recorded owner and session. Placement changes only after conditionally fencing the session and successfully reclaiming its original generation. Read-only discovery failure can try another candidate; unknown activation outcomes at a selected entry point do not automatically switch nodes or resend messages. Explicit FirstCandidates also restricts the entry point for new activation after failure.
 
-## 节点下线前排空
+## Draining before taking a node offline
 
-业务正常停止使用 `system.Stop()`。需要先停止虚拟 Actor 托管、保留系统完成其他下线工作时，由独立运维工具执行排空，见[协调节点与运维工具](/docs/cluster/coordination)。排空会永久关闭本节点的新激活和业务准入，不复制业务状态，也不重发失败或结果未知的消息。
+Use system.Stop for normal application shutdown. To stop virtual hosting while keeping the system available for other shutdown work, drain through the separate operations tool; see [Coordination nodes and operations](/docs/cluster/coordination). Draining permanently closes new activation and business admission on the node. It neither copies business state nor resends failed or unknown-outcome messages.
 
-## 异常退出后的显式恢复
+## Explicit recovery after abnormal exit
 
-正常故障恢复由会话接管自动推进。人工撤销归属属于运维恢复操作，必须先停止或可靠隔离旧所有者及外部写入，再通过独立工具核对归属；见[协调节点与运维工具](/docs/cluster/coordination)。网络超时、Gossip 不可达或同地址新进程不能代替这一隔离条件。
+Session takeover drives normal automatic recovery. Manually revoking ownership is an operational recovery action. First stop or reliably fence the old owner and its external writes, then inspect ownership with the separate tool; see [Coordination nodes and operations](/docs/cluster/coordination). Network timeout, Gossip unreachability, or a new process at the same address cannot substitute for this fencing.

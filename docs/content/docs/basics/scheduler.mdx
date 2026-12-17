@@ -1,149 +1,135 @@
 ---
-title: 调度器
-description: 定时与周期消息投递（Once、Loop、Cron）及任务管理
+title: Scheduler
+description: Schedule messages with Once, Loop, and Cron, and manage registered tasks.
 ---
 
-## 概述
+## Overview
 
-每个 **ActorContext** 拥有独立的 **Scheduler** 实例，通过 `ctx.Scheduler()` 获取。调度器用于在指定时间或周期向**目标 ActorRef**（通常为当前 Actor 或子 Actor）**投递消息**。
+Each **ActorContext** has its own **Scheduler**, available through `ctx.Scheduler()`. It delivers messages to a target ActorRef, usually self or a child, after a delay or on a schedule.
 
-- **生命周期**：任务与创建它的 Actor 绑定，终止或重启收尾后自动清理，旧 Scheduler 永久拒绝新任务；重启初始化时需重新调用 `ctx.Scheduler()` 并注册任务。`OnKill`、自身 `OnKilled` 收尾期间仍可注册，随后一并清理；`Stop` 等待超时不提前关闭仍在收尾的调度器。
-- **作用域**：reference 在所属 Scheduler 内唯一；不同 Actor、同路径重建的 Actor 可使用相同 reference，清理任务互不影响。`system.Scheduler()` 属于根 Actor。
-- **投递边界**：取消或清理任务不会撤回已取出、正在投递或已进入邮箱的消息。
-- **并发操作**：同一 Scheduler 支持并发注册、查询、取消与清理；相同 reference 的重复注册失败，不替换原任务。注册失败不会新增登记，`Exists` 只反映查询当时的状态。
+- **Lifecycle:** tasks belong to the creating Actor and are cleared after termination or restart cleanup. The old Scheduler permanently rejects new tasks. Obtain ctx.Scheduler again and register tasks during restart initialization. OnKill and the Actor's own OnKilled may still register tasks, which are then cleared. A Stop timeout does not prematurely close a Scheduler whose Actor is still cleaning up.
+- **Scope:** references are unique within a Scheduler. Different Actors, including replacements at the same path, may use the same reference without cross-cleanup. `system.Scheduler()` belongs to the root Actor.
+- **Delivery boundary:** cancellation and cleanup do not recall messages already taken for delivery, being delivered, or in a mailbox.
+- **Concurrency:** the same Scheduler supports concurrent registration, queries, cancellation, and cleanup. Duplicate references fail without replacing the existing task or adding a registration. Exists describes only the instant queried.
 
-调度在本进程运行；向远程 Actor 投递沿用普通消息传输，不提供任务持久化或故障后补执行。Actor 已收尾时注册返回 `ErrorActorDeaded`，系统停止完成后返回 `ErrorActorSystemStopped`；初始化失败也会关闭并清理本次调度器。
+Scheduling runs in this process. Remote targets use ordinary message transport; tasks are not durable and missed execution is not recovered after failure. Registration after Actor cleanup returns `ErrorActorDeaded`; after system shutdown it returns `ErrorActorSystemStopped`. Failed initialization also closes and clears its Scheduler.
 
-远程调度直接传输业务消息，须按普通远程消息配置编解码器或注册消息类型。
+Remote scheduling transmits business messages directly and requires the usual codecs or registered message types.
 
-调度沿用普通 `Tell` 的路由及框架消息语义。同一任务重复投递同一个消息对象，请按不可变对象使用；目标 Actor 的处理速度不会限制定时消息入队，需业务背压时可在处理结束后用 `Once` 安排下一次。
+Scheduling follows ordinary Tell routing and framework-message semantics. A repeating task delivers the same message object repeatedly, so treat it as immutable. Target processing speed does not bound scheduled enqueueing. For business backpressure, schedule the next Once after handling finishes.
 
-同一 ActorSystem 的任务共享分片计时队列，等待中的任务不会各自占用 goroutine；分片按需启动，到期投递的并发上限按系统创建时的 `GOMAXPROCS` 固定。大量任务集中到期时会排队延后，自定义引用、邮箱和日志应快速返回，阻塞投递会影响同分片的其他任务。调度不保证实时性，任务登记与消息积压仍需消耗内存；周期任务可分批启动，避免全部集中在同一时刻触发。
+Tasks in one ActorSystem share sharded timer queues; waiting tasks do not each occupy a goroutine. Shards start on demand, and due-delivery concurrency is fixed from GOMAXPROCS at system creation. Simultaneously due tasks can queue and run late. Custom references, mailboxes, and loggers should return quickly: a blocked delivery affects other tasks in its shard. Scheduling is not real-time, and registrations and message backlog consume memory. Stagger periodic task startup to avoid simultaneous triggers.
 
 <Mermaid diagram={`flowchart LR
   subgraph Scheduler
-    O[Once: 延时一次]
-    L[Loop: 固定延迟]
-    C[Cron: 日历表达式]
+    O[Once: one delay]
+    L[Loop: fixed delay]
+    C[Cron: calendar expression]
   end
-  subgraph 目标
+  subgraph Target["Target"]
     Ref[ActorRef]
   end
-  O -->|到期投递| Ref
-  L -->|投递后等待 interval| Ref
-  C -->|匹配时间点| Ref
-  Ref --> Mailbox[邮箱 → OnReceive]
-`} title="调度方式与投递目标" />
+  O -->|Deliver when due| Ref
+  L -->|Wait interval after delivery| Ref
+  C -->|Matching calendar time| Ref
+  Ref --> Mailbox[Mailbox to OnReceive]
+`} title="Schedule modes and destination" />
 
----
+## One-time delay with Once
 
-## 一次性延时（Once）
+Deliver one message after a delay.
 
-在**延时一段时间后**向目标 Actor **投递一次**消息。
+`Once(receiver ActorRef, delay time.Duration, message Message, options ...ScheduleOption) (ScheduledTask, error)`
 
-**方法**：`Once(receiver ActorRef, delay time.Duration, message Message, options ...ScheduleOption) (ScheduledTask, error)`
-
-| 参数 | 说明 |
-|------|------|
-| **receiver** | 接收消息的 ActorRef，常用 `ctx.Ref()` 发给自身 |
-| **delay** | 从当前时刻起算的延时 |
-| **message** | 待投递的消息 |
-| **options** | 可选，如 **WithSchedulerReference(id)** 便于后续取消或查询 |
+| Parameter | Meaning |
+| --- | --- |
+| receiver | Destination ActorRef; use ctx.Ref() for self |
+| delay | Delay from the current time |
+| message | Message to deliver |
+| options | Optional configuration such as WithSchedulerReference(id) for query/cancel |
 
 ```go
 task, err := ctx.Scheduler().Once(ctx.Ref(), 5*time.Second, &MyMessage{Data: "delayed"})
 ```
 
-- 注册成功返回任务句柄和 `nil`；失败返回 `nil` 和错误。非正延时的任务可能在注册方法返回前已取出投递。
-- **delay 非正**时尽快异步投递一次；到期可能因运行时调度而延迟，不因超过延时自动丢弃。
-- 任务取出投递时自动移除登记，可以重新使用相同 reference；此时消息可能仍在投递途中。
+- Success returns a task handle and nil; failure returns nil and an error. With nonpositive delays, delivery may already have been taken before registration returns.
+- A nonpositive delay schedules one asynchronous delivery as soon as possible. Runtime scheduling may delay execution; lateness does not automatically discard it.
+- Taking the task for delivery removes its registration, allowing the reference to be reused while the message may still be in transit.
 
----
+## Fixed-delay Loop
 
-## 固定延迟循环（Loop）
+Wait one interval initially, then wait another interval **after each delivery attempt ends**, until cancellation or the owning Actor lifetime ends.
 
-首次等待一个周期，之后在**每次投递尝试结束后再等待一个周期**，直到任务被取消或所属 Actor 结束生命周期。
+`Loop(receiver ActorRef, interval time.Duration, message Message, options ...ScheduleOption) (ScheduledTask, error)`
 
-**方法**：`Loop(receiver ActorRef, interval time.Duration, message Message, options ...ScheduleOption) (ScheduledTask, error)`
-
-| 参数 | 说明 |
-|------|------|
-| **receiver** | 接收消息的 ActorRef |
-| **interval** | 首次等待及每次投递尝试结束后的等待时间，必须大于零 |
-| **message** | 每次触发时投递的消息 |
-| **options** | 可选，如 **WithSchedulerReference(reference)** 便于后续取消 |
+| Parameter | Meaning |
+| --- | --- |
+| receiver | Destination ActorRef |
+| interval | Initial wait and wait after each attempt; must be positive |
+| message | Message delivered on each trigger |
+| options | Optional configuration such as WithSchedulerReference(reference) |
 
 ```go
 task, err := ctx.Scheduler().Loop(ctx.Ref(), 10*time.Second, &TickMessage{})
 ```
 
-周期为零或负值时，返回 `nil` 和 `ErrorIllegalArgument`，不创建任务。立即异步投递一次请使用 `Once`。
+A zero or negative interval returns nil and `ErrorIllegalArgument` without creating a task. Use Once for one immediate asynchronous delivery.
 
-同一任务不会并发投递，也不补发错过的周期；等待从投递尝试结束开始，**不等待目标 Actor 处理消息**。`Once`、`Loop` 的相对等待使用标准计时器，支持完整的正 `time.Duration` 范围。
+A task's deliveries never overlap, and missed intervals are not replayed. The next wait starts after the delivery attempt, **without waiting for target message handling**. Once and Loop use standard timers for relative waits and support the full positive time.Duration range.
 
----
+## Cron expressions
 
-## Cron 表达式（Cron）
+Deliver at calendar times matching a Cron expression.
 
-使用 **Cron 表达式**定义日历式调度，在匹配的时间点向目标 Actor 投递消息。
+`Cron(receiver ActorRef, cron string, message Message, options ...ScheduleOption) (ScheduledTask, error)`
 
-**方法**：`Cron(receiver ActorRef, cron string, message Message, options ...ScheduleOption) (ScheduledTask, error)`
-
-| 参数 | 说明 |
-|------|------|
-| **receiver** | 接收消息的 ActorRef |
-| **cron** | 六段表达式：秒 分 时 日 月 星期，可追加第七段年份（1970–9999），如 `"0 0 0 * * ?"` 表示每天 0 点 |
-| **message** | 在匹配时间点投递的消息 |
-| **options** | 可选，**WithScheduleLocation(loc)** 控制时区（默认 **time.Local**），**WithSchedulerReference** 便于取消 |
+| Parameter | Meaning |
+| --- | --- |
+| receiver | Destination ActorRef |
+| cron | Six fields: second, minute, hour, day, month, weekday; optional seventh year field, 1970–9999. `"0 0 0 * * ?"` means daily midnight |
+| message | Message for matching times |
+| options | WithScheduleLocation(loc) sets timezone (default time.Local); WithSchedulerReference supports cancellation |
 
 ```go
-// 每天 0 点
+// Every day at midnight.
 task, err := ctx.Scheduler().Cron(ctx.Ref(), "0 0 0 * * ?", &DailyJob{})
 ```
 
-- 若 Cron 表达式非法，返回 **ErrorCronParse**。
-- 星期使用 `0–6`（周日至周六）或 `SUN–SAT`，月份可使用 `JAN–DEC`；支持 `*`、列表、范围、步长，`?` 仅用于日或星期。日与星期不能同时限制，不支持 `L/W/#`。
-- 支持 `@yearly`、`@annually`、`@monthly`、`@weekly`、`@daily`、`@midnight`、`@hourly`；时区由 `WithScheduleLocation` 设置。
-- 注册时没有未来触发时间，返回 **ErrorScheduledTaskExpired**。任务到期后尽快投递一次；慢投递经过的时间点不补发，同一任务的投递尝试不重叠。
-- 无后续触发时间时自动释放登记，随后可复用 reference；末次消息可能仍在投递或处理。夏令时跳过不存在的时刻，回拨时重复的匹配时刻可分别触发；系统时间调整在计时器下次唤醒时重新计算。
+- Invalid expressions return `ErrorCronParse`.
+- Weekdays are 0–6 (Sunday–Saturday) or SUN–SAT; months accept JAN–DEC. Wildcards, lists, ranges, and steps are supported. `?` is allowed only in day or weekday. Day and weekday cannot both be restricted. `L/W/#` are unsupported.
+- Supported descriptors: `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, and `@hourly`. Set the timezone through WithScheduleLocation.
+- No future trigger at registration returns `ErrorScheduledTaskExpired`. Due tasks deliver once as soon as possible; times missed during slow delivery are not replayed, and attempts never overlap.
+- The registration is released when no future trigger remains; its reference can then be reused even while the last message is in transit or processing. DST skips nonexistent times and can trigger both occurrences of a repeated matching time. System clock changes are recalculated on the next timer wake-up.
 
----
+## Task management
 
-## 任务管理
-
-`Once`、`Loop`、`Cron` 注册成功均返回 **ScheduledTask**。保存句柄即可查询和取消，无需自行生成名称：
+Once, Loop, and Cron return a **ScheduledTask** on success. Keep the handle to query or cancel without generating a name:
 
 ```go
 task, err := ctx.Scheduler().Once(ctx.Ref(), time.Minute, msg)
 if err != nil {
     return err
 }
-reference := task.Reference() // 未指定时由框架生成
-exists := task.Exists()      // 本次注册是否仍有登记
-err = task.Cancel()         // 只取消本次注册
+reference := task.Reference() // Generated if omitted.
+exists := task.Exists()      // Whether this registration remains.
+err = task.Cancel()         // Cancels only this registration.
 ```
 
-句柄绑定一次注册。同名任务重新注册或 Actor 重启后，旧句柄不会查询或取消新任务；旧登记释放后 `Exists()` 返回 `false`，`Cancel()` 返回 `ErrorNotFound`。这些结果不表示消息已处理。
+A handle belongs to one registration. After reusing a name or restarting the Actor, old handles cannot query or cancel new tasks. Once the old registration is released, Exists returns false and Cancel returns `ErrorNotFound`. Neither result indicates whether the message was processed.
 
-如需按名称管理任务，可在注册时指定 `WithSchedulerReference(reference)`。`Scheduler.Exists(reference)` 和 `Scheduler.Cancel(reference)` 始终作用于当前同名登记。
+For name-based management, specify WithSchedulerReference(reference). Scheduler.Exists(reference) and Scheduler.Cancel(reference) always address the current registration with that name.
 
-### 检查任务是否存在（Exists）
+### Exists
 
-查询当前 Scheduler 是否保留指定 reference 的登记。
+`Exists(reference string) bool` reports whether the Scheduler retains that registration. Once removes it when taken for delivery; Cron removes it when no next trigger remains. Existence cannot establish processing completion.
 
-**方法**：`Exists(reference string) bool`
+### Cancel
 
-- 返回 **true** 表示仍有登记，**false** 表示没有登记。`Once` 在取出投递时移除登记；`Cron` 无后续触发时间时移除登记。不能据此判断消息是否已处理。
+`Cancel(reference string) error` cancels the current registration with the given name. Use task.Cancel to target only one specific registration.
 
-### 取消任务（Cancel）
-
-按 reference 取消当前同名任务；只取消某次注册时使用 `task.Cancel()`。
-
-**方法**：`Cancel(reference string) error`
-
-- 取消成功返回 **nil**。
-- 若 reference 不存在，返回 **ErrorNotFound**。
-- 一次任务已取出投递时返回 **ErrorNotFound**；后续投递仍可能完成。
+- Success returns nil.
+- A missing reference returns `ErrorNotFound`.
+- A one-time task already taken for delivery returns ErrorNotFound; delivery may still complete.
 
 ```go
 refID := "my-timer-1"
@@ -154,23 +140,17 @@ if err != nil {
 err = ctx.Scheduler().Cancel(refID)
 ```
 
-### 清空全部任务（Clear）
+### Clear
 
-取消当前 Scheduler 上**全部**已注册任务。
+`Clear()` cancels all current registrations. It takes no arguments and returns nothing. It permits later registration; concurrent registrations may join after cleanup.
 
-**方法**：`Clear()`
+## Schedule options
 
-- 无参数、无返回值，清除当前任务；不禁止后续注册，并发注册的任务可能在清理后加入。
+Configure through vivid.NewScheduleOptions, WithScheduleOptions, WithScheduleLocation, or WithSchedulerReference:
 
----
+| Option | Meaning |
+| --- | --- |
+| Location | Cron timezone, default time.Local |
+| Reference | Unique task name for Exists / Cancel; generated if omitted |
 
-## 调度选项（ScheduleOptions）
-
-通过 **vivid.NewScheduleOptions** 或 **WithScheduleOptions**、**WithScheduleLocation**、**WithSchedulerReference** 配置：
-
-| 选项 | 说明 |
-|------|------|
-| **Location** | Cron 使用的时区，默认 **time.Local** |
-| **Reference** | 任务唯一标识，用于 **Exists** / **Cancel**；不传则自动生成 |
-
-配置项按顺序应用；`WithScheduleOptions` 整体替换配置，空字段在最后补齐默认值，`nil` 配置项忽略。重复名称返回 `ErrorScheduledTaskAlreadyExists`，不替换原任务。
+Options apply in order. WithScheduleOptions replaces the entire configuration; missing values receive defaults at the end. Nil options are ignored. Duplicate names return `ErrorScheduledTaskAlreadyExists` without replacing the original task.

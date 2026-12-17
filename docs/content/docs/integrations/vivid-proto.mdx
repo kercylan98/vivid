@@ -1,21 +1,21 @@
 ---
 title: Protocol Buffers Codec
-description: 为 Vivid Remoting 提供 Proto 消息体编解码
+description: Protocol Buffers message-body encoding for Vivid Remoting
 ---
 
-**vivid-proto** 是 [Vivid](/docs/introduction/what-is-vivid) 的可选集成，为 [Remoting](/docs/config/remoting) 提供 Protocol Buffers 消息体编解码。它实现当前 `vivid.Codec` 的 Reader/Writer 接口；Vivid 负责帧和外层路由，Codec 负责序列化业务消息并在解码时恢复具体消息类型。
+**vivid-proto** is an optional [Vivid](/docs/introduction/what-is-vivid) integration providing Protocol Buffers message-body encoding for [Remoting](/docs/config/remoting). It implements the current Reader/Writer-based `vivid.Codec` interface. Vivid handles frames and outer routing; the Codec serializes business messages and restores their concrete types during decoding.
 
-仅当应用启用 Remoting 并选择 Proto 作为业务消息格式时才需要该依赖。也可使用 Vivid 自带的消息注册接口或其他 Codec。
+You need this dependency only when enabling Remoting and choosing Proto for business messages. Vivid's message registration or another Codec can also be used.
 
-## 安装
+## Installation
 
 ```bash
 go get github.com/kercylan98/vivid-proto
 ```
 
-## 使用
+## Usage
 
-使用 `protoc` 为业务 `.proto` 生成 Go 代码。标准生成代码会在初始化时向 `protoregistry.GlobalTypes` 注册消息类型。跨节点发送的业务消息必须实现 `proto.Message`，且接收节点必须注册对应的消息类型。
+Generate Go code for your business `.proto` files with `protoc`. Standard generated code registers message types in `protoregistry.GlobalTypes` during initialization. Messages sent across nodes must implement `proto.Message`, and receivers must register the corresponding types.
 
 ```go
 package main
@@ -28,42 +28,42 @@ import (
 
 func main() {
     system := bootstrap.NewActorSystem(
-        vivid.WithActorSystemRemoting("0.0.0.0:8080"),
+        vivid.WithActorSystemRemoting("0.0.0.0:8080", "127.0.0.1:8080"),
         vivid.WithActorSystemCodec(codec.New()),
     )
     if err := system.Start(); err != nil {
         panic(err)
     }
     defer system.Stop()
-    // 创建 Actor 并发送 Proto 消息。
+    // Create Actors and send Proto messages.
 }
 ```
 
-本地 Actor 投递不经过 Remoting Codec，因此仍可使用普通 Go 消息类型。双 ActorSystem 的完整 Tell/Ask 往返示例见 [vivid-proto 仓库](https://github.com/kercylan98/vivid-proto/tree/main/example)。
+Local Actor delivery does not use the Remoting Codec, so ordinary Go message types remain usable locally. See the [vivid-proto examples](https://github.com/kercylan98/vivid-proto/tree/main/example) for full Tell/Ask round trips between two ActorSystems.
 
-## 类型注册表
+## Type registry
 
-默认的 `codec.New()` 使用 protobuf 全局类型注册表。需要隔离类型集合时，可向 `codec.NewWithRegistry` 传入独立的 `*protoregistry.Types`；生成代码需注册到该注册表。两种方式都要求通信节点注册相同的 Proto 完整类型名。
+`codec.New()` uses the global protobuf registry. For an isolated set of types, pass an independent `*protoregistry.Types` to `codec.NewWithRegistry` and register generated types there. Both approaches require communicating nodes to register the same fully qualified Proto type names.
 
-## 消息格式与限制
+## Message format and limits
 
-Codec 向 Vivid Writer 依次写入 Proto 完整类型名和二进制载荷，均由 Vivid Writer 以 uint32 长度前缀编码。本 Codec 不再维护单独的 protobuf wrapper schema。Vivid 负责 Remoting 分帧和外层消息路由；Proto 消息名仍须随消息体传输，以便 Codec 在接收端查找并创建正确类型。
+The Codec writes the fully qualified Proto name followed by its binary payload. Vivid Writer encodes each with a uint32 length prefix. There is no separate protobuf wrapper schema. Vivid handles framing and outer routing; the Proto name still travels in the body so the receiving Codec can look up and instantiate the correct type.
 
-非 Proto 消息、未注册类型、截断或无效载荷会返回错误；Remoting 读失败会关闭当前会话，见[远程连接读失败处理](/docs/config/remoting#远程连接读失败处理)。Proto 运行时的嵌套消息分配不由 Vivid Reader 的自定义解码预算完全计量，部署时仍应结合可信网络边界和消息尺寸限制评估资源消耗。
+Non-Proto messages, unregistered types, truncated data, and invalid payloads return errors. Remoting read failures close the current session; see [Remote read failures](/docs/config/remoting#remote-read-failures). Allocations for nested messages inside the Proto runtime are not fully accounted for by Vivid Reader's custom decode budget. Evaluate resource use with your trusted network boundaries and message size limits.
 
-不同节点应部署可互相理解的消息定义。本库不声明跨应用版本的兼容保证。
+Nodes should deploy mutually understandable message definitions. This library does not promise compatibility across application versions.
 
-## 与按类型注册的取舍
+## Choosing type registration or Proto
 
-| 方式 | 适用场景 |
+| Approach | Suitable use |
 |---|---|
-| `vivid-proto` | 业务消息使用 Proto，希望自动按完整类型名恢复消息类型。 |
-| `WithActorSystemMessageRegister` | 使用自定义 Go 消息结构、精细控制字段布局，或需采用其他线缆格式。 |
+| `vivid-proto` | Business messages use Proto and need automatic type restoration by fully qualified name. |
+| `WithActorSystemMessageRegister` | Custom Go message structures, precise field layouts, or another wire format. |
 
-两者都是远程业务消息编码方式。配置外部 Codec 时，未注册的消息由它处理；已由框架注册的消息仍按框架注册的编码器处理。详见[远程通讯](/docs/config/remoting#消息编解码)。
+Both encode remote business messages. With an external Codec, unregistered messages go to it; framework-registered messages retain their registered encoders. See [Message encoding](/docs/config/remoting#message-encoding).
 
-## 相关链接
+## Related links
 
-- [vivid-proto 源码与示例](https://github.com/kercylan98/vivid-proto/tree/main/example)
-- [远程通讯](/docs/config/remoting)
-- [Actor System 配置](/docs/config/actor-system-config)
+- [vivid-proto source and examples](https://github.com/kercylan98/vivid-proto/tree/main/example)
+- [Remoting](/docs/config/remoting)
+- [Actor System Configuration](/docs/config/actor-system-config)

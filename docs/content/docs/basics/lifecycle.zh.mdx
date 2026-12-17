@@ -1,0 +1,199 @@
+---
+title: 创建与生命周期
+description: Actor 的创建方式、生命周期状态与系统消息（含 Prelaunch、OnLaunch/OnKill/OnKilled）、发起终止
+---
+
+本文说明 Actor 的**创建方式**、**生命周期**与**发起终止**：如何创建根/子 Actor、生命周期中的预启动与系统消息、如何发起终止。Watch/Unwatch、主动上报故障、僵尸状态、[ActorRef 与从字符串解析](/zh/docs/basics/actor-ref)、组合多个 Actor 见各专题。实现方式见 [实现 Actor](/zh/docs/basics/implementing-actor)，创建时选项见 [Actor 配置](/zh/docs/config/actor-config)。
+
+## 创建与层级
+
+<Mermaid diagram={`flowchart LR
+  A[ActorSystem] -->|ActorOf| B[根 Actor]
+  B -->|ctx.ActorOf| C[子 Actor]
+  B -->|ctx.ActorOf| D[子 Actor]
+  C -->|ctx.ActorOf| E[子 Actor]
+`} title="创建方式：系统级与上下文中" />
+
+### 系统级创建（根 Actor）
+
+在程序入口通常只创建一个 **ActorSystem**，再在系统上创建**根 Actor**：
+
+```go
+system := bootstrap.NewActorSystem()
+// ...
+ref, err := system.ActorOf(&MyActor{}, vivid.WithActorName("root"))
+```
+
+- **`system.ActorOf(actor, options...)`** 为**并发安全**，可在多 goroutine 中调用。
+- 返回的 **ActorRef** 用于后续 Tell/Ask、传给其他 Actor 或查找。
+
+### 在上下文中创建子 Actor
+
+在某个 Actor 的 **OnReceive** 内，通过 **ActorContext** 创建**子 Actor**：
+
+```go
+childRef, err := ctx.ActorOf(&WorkerActor{}, vivid.WithActorName("worker-1"))
+```
+
+- 子 Actor 的父级为当前 **`ctx.Ref()`**，生命周期由当前 Actor 管理。
+- **父级会自动 Watch 子级**，子级终止时父级会收到 **`*vivid.OnKilled`**，无需手动 Watch；该监听由父子关系绑定，**父 Actor 无法对子 Actor 调用 Unwatch 取消**。主动监听非子级 Actor 的终止见 [Watch 与 Unwatch](/zh/docs/basics/watch-unwatch)。
+- 同一父级下子 Actor **名称必须唯一**；不指定名称时系统会自动分配。
+- 创建成功后，子 Actor 会经历**预启动（Prelaunch）**（若实现），再收到 **`*vivid.OnLaunch`**，然后开始接收业务消息。**`ctx.Children()`** 返回当前已创建的子 Actor 引用列表（快照），可用于批量 Tell、监控或监督逻辑。
+
+<Callout type="warn" title="并发限制">
+**`ctx.ActorOf` 非并发安全**，应在所属 Actor 的消息处理流程内创建子 Actor。外部 goroutine 创建系统直属 Actor 时使用 **`system.ActorOf`**；不要保存上下文交给外部 goroutine 操作。
+</Callout>
+
+### 命名与配置
+
+- **WithActorName(name)**：指定名称，同父下唯一；不传则系统自动生成。
+- 其他创建时选项（邮箱、默认 Ask 超时、Logger、监督策略、Provider 等）见 [Actor 配置](/zh/docs/config/actor-config)。
+
+### 创建失败与错误
+
+**ActorOf** 可能返回 **ErrorActorAlreadyExists**（同父下名称重复）、**ErrorActorSpawnFailed**（创建或预启动失败）、**ErrorActorDeaded**（在已死亡的父级上创建）等。可用 **`errors.Is(err, vivid.ErrorActorAlreadyExists)`** 等方式判定。错误体系见 [错误](/zh/docs/config/errors)。
+
+---
+
+## 生命周期概览
+
+**单个 Actor** 的状态流转：
+
+<Mermaid diagram={`stateDiagram-v2
+  direction LR
+  [*] --> 已创建
+  已创建 --> 预启动: Prelaunch（可选）
+  预启动 --> 运行中: OnLaunch
+  运行中 --> 运行中: 业务消息
+  运行中 --> 终止中: 收到 OnKill
+  终止中 --> 已终止: 处理完毕
+  已终止 --> [*]
+`} title="单个 Actor 生命周期状态" />
+
+**父子与终止、OnKilled**：父创建子后，子经历上述生命周期；子被 Kill 或故障终止后，父级会收到 **OnKilled**（Ref 为该子）。父自身终止时也会在流程中收到 Ref 为自己的 OnKilled。
+
+<Mermaid diagram={`sequenceDiagram
+  participant 父 as 父 Actor
+  participant 框架 as 框架
+  participant 子 as 子 Actor
+
+  父->>框架: ActorOf(子)
+  框架->>子: Prelaunch（可选）→ OnLaunch
+  子->>子: 运行中（业务消息）
+
+  Note over 父,子: 子被 Kill 或 子 Failed/panic 等
+  父->>框架: Kill(子) 或 监督触发
+  框架->>子: OnKill
+  子->>子: 终止中 → 已终止
+  框架->>父: OnKilled(Ref=子)
+`} title="子 Actor 创建、销毁与父级收到 OnKilled" />
+
+在 **OnReceive** 中可通过类型断言区分**系统消息**与业务消息：
+
+| 消息类型 | 含义 |
+|----------|------|
+| **`*vivid.OnLaunch`** | 启动后收到的第一条业务前消息，用于初始化 |
+| **`*vivid.OnKill`** | 收到终止请求，可做优雅收尾 |
+| **`*vivid.OnKilled`** | 某 Actor 已终止的通知（Ref 为被终止的 Actor），用于清理或通知 |
+
+### Prelaunch 与 OnLaunch 的区别
+
+| 维度 | Prelaunch（OnPrelaunch） | OnLaunch |
+|------|--------------------------|----------|
+| **时机** | 在 Actor 正式“启动”之前，尚未开始接收消息 | 启动后收到的第一条消息，已具备完整邮箱与上下文 |
+| **上下文** | **PrelaunchContext** 提供基础系统访问与预启动配置，**不能**直接 Tell/ActorOf/Watch | **ActorContext** 完整可用，可发消息、创建子 Actor、订阅等 |
+| **典型场景** | 配置校验、环境检查、依赖注入、预加载只读数据；任一失败可令启动中止（返回 error） | 向注册中心注册、订阅 EventStream、创建子 Actor、发起首次 Tell/调度；需要与系统其它部分交互的“上线”逻辑 |
+| **失败后果** | 返回 error → Actor 不启动，**ActorOf** 返回错误 | 若在此 panic 或 **Failed**，由父级监督策略处理（如重启） |
+
+**OnPrelaunch** 可通过 **`ctx.System().ActorOf`** 创建其他系统直属 Actor；它们不属于当前 Actor 的子级，当前初始化失败不会自动终止它们。不同创建的初始化可以并行执行；不要在创建回调中同步等待本系统 **Stop**，关闭会等待该创建返回。
+
+简单划分：**仅做校验与准备、且不需发消息或创建子 Actor 时用 Prelaunch**；**需要与系统其它 Actor 或组件交互的“上线”逻辑放在 OnLaunch**。
+
+---
+
+## 启动阶段
+
+### Prelaunch
+
+在**首次创建与重启**时，若 Actor 实现了 **PrelaunchActor**，系统会在投递 **OnLaunch** 之前先调用 **OnPrelaunch**，用于依赖注入、配置校验、资源预加载等。该阶段在生命周期图中对应「预启动」。
+
+| 接口 | 方法 | 调用时机 |
+|------|------|----------|
+| **PrelaunchActor** | `OnPrelaunch(ctx PrelaunchContext) error` | 正式启动前（在 OnLaunch 之前）；返回 error 则启动失败 |
+
+**PrelaunchContext** 提供 **System()**、**Logger()**、**Ref()**、**EventStream()** 与 **WithPhaseKill(...)**；不提供消息发送、子 Actor 创建等运行时能力。不定义新类型时可用 **`vivid.NewPrelaunchActor(prelaunchFn, actor)`** 挂载预启动逻辑；未传入的 `actor` 使用占位空实现。
+
+首次创建会在预启动前检查并预留名称，同名 Actor 已存在或正在初始化时返回 **ErrorActorAlreadyExists**，不执行本次预启动回调。预启动返回错误时，框架释放本次订阅和名称，不触发 OnLaunch、OnKill 或 OnKilled；自行申请的外部资源需在回调失败前自行释放。回调 panic 时同样回滚框架登记，但 panic 仍向调用方传播。
+
+---
+
+## 运行阶段
+
+### OnLaunch
+
+Actor 通过预启动（若有）并完成创建后，收到的**第一条系统消息**。此时已有完整 **ActorContext**（可 Tell/Ask、ActorOf、Watch、EventStream、Scheduler 等），适合做**需要运行时上下文**的操作：向外部或本系统其它 Actor 注册自己、订阅事件流、创建子 Actor、调度首次任务等。
+
+成功重启后，被重启的 Actor 会再次收到 **OnLaunch**，然后继续处理排队的业务消息；父 Actor 不会因此再次收到启动消息。初始化逻辑需支持重复执行。
+
+### OnKill
+
+收到 **`*vivid.OnKill`** 时，可读取以下字段并做收尾：
+
+| 字段 | 说明 |
+|------|------|
+| **Killer** | 发起终止请求的 ActorRef |
+| **Reason** | 终止原因描述，便于日志记录与问题定位 |
+| **Poison** | `false` 为立即终止（OnKill 作为系统消息投递，不处理剩余用户消息队列）；`true` 为毒丸模式（OnKill 作为用户消息入队，处理完当前与队列中的用户消息后再处理 OnKill 并终止） |
+
+收到 **OnKill** 时，终止已经注定开始，**msg.Poison** 仅表示本次是以何种方式被请求终止（立即或毒丸），用于日志或收尾策略参考；无法通过代码改变终止方式，只能根据字段做相应清理或记录。
+
+示例：
+
+```go
+case *vivid.OnKill:
+    // 根据 Poison / Reason 决定收尾粒度或打日志；终止流程由框架继续
+    if msg.Poison { /* 本次为毒丸模式 */ } else { /* 本次为立即终止 */ }
+```
+
+### OnKilled
+
+**`*vivid.OnKilled`** 表示“某 Actor 已终止”，当前 Actor 会在以下情况收到：
+
+- **自己**：终止流程中会收到一条 **Ref** 为自己的 OnKilled。
+- **子 Actor**：父级自动监听子级，子级终止时父级收到，**Ref** 为该子 Actor。
+- **通过 Watch 监听的 Actor**：被监听者终止时收到，**Ref** 为被监听的 Actor。
+
+消息中的 **Ref** 为被终止的 Actor 引用，可根据 **Ref** 判断是谁终止，并做清理、重新创建或告警。主动监听非子级 Actor 见 [Watch 与 Unwatch](/zh/docs/basics/watch-unwatch)。
+
+**OnKill** 与自身 **OnKilled** 中仍可发起 Ask 或 Entrust 做收尾；自身 OnKilled 回调结束后，尚未完成的收尾等待以 **ErrorActorDeaded** 失败。等待结束不撤销已投递的请求，也不强制中断任务。重启同样清理旧实例的等待，新实例可正常发起请求。
+
+---
+
+## 发起终止（Kill）
+
+向指定 **ActorRef** 发送终止请求：框架会向该 Actor 投递 **`*vivid.OnKill`**，目标可在 OnReceive 中处理并做优雅收尾。
+
+```go
+ctx.Kill(targetRef, poison, "reason")
+// 或
+system.Kill(targetRef, poison, "reason")
+```
+
+- **poison**：`false` 立即终止（不处理剩余队列）；`true` 毒丸模式（处理完当前与队列中的消息后再终止）。
+- **reason**：可变参数，会拼接为字符串写入 **OnKill.Reason**。
+- 终止请求**异步**，调用后立即返回；目标终止后会向所有 **Watch** 该 ref 的 Actor 发送 **OnKilled**。监听其他 Actor 终止见 [Watch 与 Unwatch](/zh/docs/basics/watch-unwatch)。
+
+### 多阶段终止
+
+在预启动中通过 **`PrelaunchContext.WithPhaseKill(completed, timeout, behavior)`** 注册多阶段终止。收到 **OnKill** 后先执行当前行为的收尾逻辑，收到 `completed` 信号、通道关闭或等待超时后继续终止。等待期间可消费的普通消息由 `behavior` 处理；子 Actor 需由收尾逻辑主动终止，自身仍需等待子 Actor 结束。
+
+普通邮箱暂停不阻塞系统终止请求和阶段完成通知，也不会因完成通知恢复普通消息消费；毒丸请求仍需等待普通邮箱恢复。`timeout` 仅限制完成信号的等待时间，不能打断正在执行的行为，也不是整个终止流程的耗时保证。需要支持重启时，应在每次预启动中重新注册完成通道。
+
+---
+
+## 相关专题
+
+- **[Actor 引用](/zh/docs/basics/actor-ref)**：引用概念与 ParseRef / FindActor / CreateRef。
+- **[监视（Watch / Unwatch）](/zh/docs/basics/watch-unwatch)**：监听任意 Actor 的终止事件。
+- **[监督策略](/zh/docs/config/supervision)**：**主动上报故障（Failed）**、**重启失败与僵尸状态**、决策与重启阶段钩子。
+- **[组合多个 Actor](/zh/docs/config/complex-combination-actor)**：将多个逻辑 Actor 合并为一个对外 Actor。

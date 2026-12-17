@@ -1,30 +1,30 @@
 ---
-title: 可达性检测（Ping）
-description: 系统级 Ping/Pong、可达性检测与 RTT
+title: Reachability Checks (Ping)
+description: System-level Ping/Pong, reachability checks, and RTT
 ---
 
-**Ping** 向目标 **ActorRef** 发送系统级 Ping 消息，并同步等待 **Pong** 响应，用于可达性检测或往返时延（**Pong.Duration()** 为 RTT）。与普通 **Ask** 不同：Ping 为系统消息，由框架直接处理，不经过目标 Actor 的 **OnReceive**；多数业务只需 Tell/Ask，仅在需要健康检查或探测时使用，不宜高频。
+**Ping** sends a system-level Ping to an **ActorRef** and synchronously waits for **Pong**, for reachability checks or round-trip timing (**Pong.Duration()** is the RTT). The framework handles Ping directly as a system message, without calling the target's **OnReceive**. Most business logic needs only Tell/Ask; use Ping for health checks or probes and avoid high frequency.
 
-## 用法
+## Usage
 
 ```go
 pong, err := ctx.Ping(targetRef, 2*time.Second)
 if err != nil {
-    return // 超时或不可达
+    return // Timed out or unreachable.
 }
 rtt := pong.Duration()
 ```
 
-- **targetRef**：目标 Actor 引用（本地或远程）。
-- **timeout**：可选；不传时使用系统默认 Ask 超时。
-- 返回 **Pong** 含发送/响应时间，**Duration()** 为 RTT；超时或不可达时返回 error。
+- **targetRef**: a local or remote Actor reference.
+- **timeout**: optional; defaults to the system Ask timeout.
+- **Pong** contains send/response times; **Duration()** is the RTT. Timeout or unreachability returns an error.
 
-基础消息投递见 [消息投递](/docs/basics/message-delivery)。
+See [Message Delivery](/docs/basics/message-delivery).
 
-## 框架可用状态（Probe）
+## Framework availability (Probe)
 
-使用 **ActorSystem.Probe(ref, timeout...).Result()** 查询 **Heartbeat.Available**：本地直接查询，远程由框架应答，不执行用户行为，不能代替业务健康检查。重启初始化中或失败的 Actor 不可用。
+Use **ActorSystem.Probe(ref, timeout...).Result()** to query **Heartbeat.Available**. Local targets are queried directly; remote targets are answered by the framework. It does not execute user behavior and cannot replace a business health check. Actors undergoing restart initialization or whose restart failed are unavailable.
 
-发起探测的系统停止完成后，本地与远程探测均返回 **ErrorActorSystemStopped**。
+After the probing system finishes stopping, both local and remote probes return **ErrorActorSystemStopped**.
 
-远程探测省略超时时使用系统默认 Ask 超时；首个参数为正时使用该等待预算，为零或负值时不设超时。等待包含排队、建连及应答，超时返回 **ErrorFutureTimeout**，与成功返回 **Available == false** 不同。超时或主动关闭 Future 仅结束本次等待，不关闭共享连接，也不撤销已投递请求。
+Remote probes use the system Ask timeout when omitted. A positive first argument sets the wait budget; zero or negative disables the timeout. The wait includes queueing, connection setup, and response. Timeout returns **ErrorFutureTimeout**, which differs from a successful **Available == false** response. Timing out or explicitly closing the Future only ends this wait; it does not close the shared connection or withdraw an already delivered request.

@@ -1,20 +1,20 @@
 ---
-title: 连接认证
-description: 使用 Remoting TLS/mTLS 配置节点连接身份与信任边界
+title: Connection authentication
+description: Configure node connection identities and trust boundaries with Remoting TLS/mTLS
 ---
 
-集群复用 Remoting 连接。通过 `WithActorSystemRemotingTLSConfig` 为入站和出站统一配置 TLS；需要双方提供证书时启用 mTLS。完整配置示例见[远程通讯](/docs/config/remoting#tls-与双向认证)。
+Clustering reuses Remoting connections. Use `WithActorSystemRemotingTLSConfig` to configure TLS for both inbound and outbound connections; enable mTLS when both peers must present certificates. See [Remoting](/docs/config/remoting) for a complete example.
 
-## 节点证书
+## Node certificates
 
-每个节点同时作为服务端和客户端。mTLS 证书需支持两种认证用途，SAN 需包含其他节点访问它时使用的 DNS 名称或 IP。
+Every node acts as both server and client. An mTLS certificate must support both authentication uses, and its SAN must contain the DNS name or IP that other nodes use to reach it.
 
-`RootCAs` 验证出站服务端；`ClientCAs` 与 `ClientAuth` 控制入站客户端认证。集群所有节点需使用相容的传输配置和信任关系，TLS 失败不会降级为明文。证书握手成功仍需继续等待初始加入结果，见[启动与加入就绪](/docs/cluster/runtime/readiness)。
+`RootCAs` verifies outbound servers; `ClientCAs` and `ClientAuth` control inbound client authentication. All cluster nodes need compatible transport settings and trust relationships. TLS failure does not fall back to plaintext. A successful certificate handshake still requires waiting for the initial join result; see [Startup and join readiness](/docs/cluster/runtime/readiness).
 
-## 接入边界
+## Access boundaries
 
-通过 `WithActorSystemClusterName` 为每个节点设置逻辑集群名称。加入与周期 Gossip 只接收名称完全相同的成员视图；不同环境应使用不同名称。名称不匹配的加入响应不携带成员视图，调用方可通过 `ErrorClusterNameMismatch` 判断原因。
+Set each node's logical cluster name with `WithActorSystemClusterName`. Joining and periodic Gossip accept membership views only when names match exactly. Use different names for different environments. A join response with a mismatched name contains no membership view; callers can identify this with `ErrorClusterNameMismatch`.
 
-名称是公开标识，不是认证凭据，不能阻止主动伪造或隔离直接远程业务消息。部署网络中应限制可访问 Remoting 端口的来源。种子列表只是联络地址；当前没有集群级加入令牌或地址白名单。
+The name is a public identifier, not an authentication credential. It cannot prevent deliberate impersonation or isolate direct remote business messages. Restrict which sources can reach Remoting ports in the deployment network. Seeds are contact addresses only; there is currently no cluster-level join token or address allowlist.
 
-mTLS 验证受信证书，不自动将对方声明的 Remoting 地址绑定到证书身份，也不授予业务操作权限。可通过同一信任域建立连接的节点，应纳入同一接入边界考虑；业务权限需在应用协议中校验。
+mTLS verifies trusted certificates. It does not automatically bind a peer's declared Remoting address to its certificate identity or grant business permissions. Consider nodes that can connect within the same trust domain part of the same access boundary. Validate business permissions in the application protocol.

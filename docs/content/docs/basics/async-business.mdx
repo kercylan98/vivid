@@ -1,11 +1,11 @@
 ---
-title: 异步业务编程
-description: 在 Actor 邮箱内续接请求和任务，控制重入、在途额度与延迟回复
+title: Asynchronous business logic
+description: Continue requests and tasks inside an Actor mailbox, with reentrancy, in-flight limits, and deferred replies.
 ---
 
-`ctx.Async()` 提供有界的异步业务入口。请求或任务在后台等待，结果回到所属 Actor 的邮箱，再串行执行续接函数；业务不需要另建关联表或在 goroutine 中访问 Actor 状态。
+`ctx.Async()` provides a bounded entry point for asynchronous business logic. Requests and tasks wait in the background; their results return to the owning Actor's mailbox, where continuations run serially. Applications do not need a separate correlation table or goroutines that access Actor state.
 
-## 非阻塞请求
+## Nonblocking requests
 
 ```go
 handle, err := ctx.Async().Request(worker, request,
@@ -14,7 +14,7 @@ handle, err := ctx.Async().Request(worker, request,
             ctx.Reply(result.Error)
             return
         }
-        // 在邮箱内更新 Actor 状态，回复最初的请求方。
+        // Update Actor state in the mailbox and reply to the original sender.
         ctx.Reply(result.Message)
     }, 3*time.Second)
 if err != nil {
@@ -22,19 +22,19 @@ if err != nil {
     return
 }
 requestID := handle.ID()
-_ = requestID // 可用于日志、取消和业务关联。
+_ = requestID // For logging, cancellation, and business correlation.
 ```
 
-`Request` 接纳后立即返回。`AsyncResult.ID` 与句柄的 `ID()` 一致，每个结果独立排队续接，不保证不同请求之间的完成或续接顺序。续接中的 `ctx.Sender()` 保留发起该操作时的发送者，`ctx.Message()` 是本次 `AsyncResult`。
+`Request` returns immediately after admission. `AsyncResult.ID` matches the handle's `ID()`. Each result queues its own continuation; completion and continuation order across requests is not guaranteed. Inside the continuation, `ctx.Sender()` retains the sender at the time the operation started, and `ctx.Message()` is the current `AsyncResult`.
 
-省略超时使用 Actor 的默认 Ask 超时；显式传入非正值沿用 Ask 的无限等待语义。请求使用现有 ActorRef 路由，可寻址本地、远程和虚拟 Actor；远程消息与回复需要注册业务 Codec。续接函数及句柄只在本地存在。
+Omitting the timeout uses the Actor's default Ask timeout. An explicit nonpositive value follows Ask's unlimited-wait semantics. Requests use existing ActorRef routing for local, remote, and virtual Actors. Remote messages and replies require registered business codecs. Continuations and handles exist only locally.
 
-不要在 `OnReceive` 内调用 `Future.Result()`、`Wait()` 或等待句柄的 `Done()`。这些等待会阻塞当前邮箱，无法通过重入配置解除。
+Do not call `Future.Result()`, `Wait()`, or wait on a handle's `Done()` inside `OnReceive`. These waits block the current mailbox, regardless of reentrancy settings.
 
-## 异步任务
+## Asynchronous tasks
 
 ```go
-id := request.ID // 在回调内取得需要的业务值。
+id := request.ID // Capture the required business values inside the callback.
 _, err := ctx.Async().Task(3*time.Second,
     func(taskCtx context.Context) (vivid.Message, error) {
         return repository.Load(taskCtx, id)
@@ -51,11 +51,11 @@ if err != nil {
 }
 ```
 
-`Task` 要求正超时，并向任务传入带截止时间的 `context.Context`。任务在独立 goroutine 执行，应将该 context 传给数据库或 HTTP 客户端。任务只访问显式传入的数据，不能保存或使用 ActorContext，也不能直接修改 Actor 状态。请求、任务输入与结果沿用普通消息的所有权规则；投递后不要修改仍可能被框架或业务使用的对象。
+`Task` requires a positive timeout and supplies a `context.Context` with a deadline. It runs in a separate goroutine; pass that context to database or HTTP clients. Tasks may access only explicitly supplied data. They must not retain or use ActorContext or directly change Actor state. Requests, task inputs, and results follow normal message ownership rules: after delivery, do not mutate objects still in use by the framework or application.
 
-任务 panic 会成为 `ErrorFutureUnexpected` 结果；续接 panic 则沿用 Actor 监督策略。超时返回 `ErrorFutureTimeout`。Go 代码不能被强制中断，不响应取消的任务继续运行，直到真正退出前仍占用异步额度。
+A task panic produces `ErrorFutureUnexpected`; a continuation panic follows the Actor's supervision policy. Timeout produces `ErrorFutureTimeout`. Go code cannot be forcibly interrupted: a task that ignores cancellation keeps running and occupies async capacity until it actually exits.
 
-## 重入与容量
+## Reentrancy and capacity
 
 ```go
 ref, err := system.ActorOf(actor,
@@ -65,15 +65,15 @@ ref, err := system.ActorOf(actor,
 )
 ```
 
-默认允许在异步等待期间继续处理普通消息，所有行为和续接仍串行执行。设置 `WithActorAsyncReentrancy(false)` 后，只要尚有请求或任务等待续接，就暂停普通消息；系统控制消息和异步续接仍能运行。它不会锁住其他 Actor，也不会自动防止跨 Actor 的循环等待。
+By default, ordinary messages continue while async operations wait; all behaviors and continuations still execute serially. With `WithActorAsyncReentrancy(false)`, ordinary messages pause while any request or task awaits continuation. System control messages and async continuations can still run. This does not lock other Actors or prevent cyclic waits between Actors.
 
-异步等待与显式邮箱暂停独立：完成不会解除显式暂停；暂停期间结果保留，恢复后再续接。普通邮箱已满时，已接纳操作仍能通过预留的续接额度完成。
+Async waiting is independent of an explicit mailbox pause. Completion does not resume an explicitly paused mailbox; results are retained until it resumes. Reserved continuation capacity allows admitted operations to complete even when the ordinary mailbox is full.
 
-每个 Actor 生命周期默认有 **64** 个共享异步名额，配置范围为 **1～32768**，零使用默认值；每个节点总上限为 **32768**。请求、任务、等待续接的结果与未完成的延迟回复共享额度。满载返回 `ErrorAsyncOverloaded`，被拒绝的请求不发送、任务不启动。`ctx.Async().Stats()` 返回当前入口的 `Pending` 和 `Capacity`。
+Each Actor lifetime has **64** shared async slots by default. The configurable range is **1–32768**, with zero selecting the default; each node has a total limit of **32768**. Requests, tasks, results awaiting continuation, and unfinished deferred replies share these slots. Exhaustion returns `ErrorAsyncOverloaded`: rejected requests are not sent and rejected tasks do not start. `ctx.Async().Stats()` reports the current entry point's `Pending` and `Capacity`.
 
-这些额度限制操作数量，不限制消息对象、结果或任务自行申请的内存。普通 `Ask`、`Entrust` 和 `PipeTo` 使用原有语义，不受该异步入口的名额管理。默认邮箱、有界邮箱及虚拟 Actor 邮箱支持请求和任务续接；自定义邮箱返回 `ErrorAsyncMailboxUnsupported`，仍可使用延迟回复或已有的 Future / PipeTo。
+Slots limit operation counts, not memory used by messages, results, or task allocations. Ordinary `Ask`, `Entrust`, and `PipeTo` retain their existing semantics and are outside this quota. Default, bounded, and virtual Actor mailboxes support request/task continuations. Custom mailboxes return `ErrorAsyncMailboxUnsupported`; deferred replies and existing Future / PipeTo operations remain available.
 
-## 延迟回复
+## Deferred replies
 
 ```go
 reply, err := ctx.Async().DeferReply(3*time.Second)
@@ -81,29 +81,29 @@ if err != nil {
     ctx.Reply(err)
     return
 }
-// 可以保存 reply，或交给现有的外部异步操作；无需保存 ctx。
+// Store reply or pass it to an external async operation; retaining ctx is unnecessary.
 externalOperation(func(value vivid.Message) {
     if err := reply.Reply(value); err != nil {
-        // 句柄可能已超时、已完成或所属 Actor 已结束。
+        // The handle may have timed out, completed, or outlived its Actor.
     }
 })
 ```
 
-`DeferReply` 捕获当前发送者，句柄可从其他 goroutine 使用，只能完成一次。它要求有效发送者和正超时，省略超时使用 Actor 默认 Ask 超时；每个原请求应只创建一个句柄。
+`DeferReply` captures the current sender. Its handle is safe to use from other goroutines and can complete only once. It requires a valid sender and positive timeout; omitting the timeout uses the Actor's default Ask timeout. Create only one handle per original request.
 
-延迟回复只占容量，不暂停普通消息。超时后尝试向原发送者返回 `ErrorFutureTimeout`，Actor 收尾后尝试返回 `ErrorActorDeaded`。`Reply` 返回成功表示句柄已完成并尝试投递，不保证请求方收到；请求方自己的超时不会自动撤销这个句柄。重复完成返回 `ErrorAsyncCompleted`，生命周期失效时也可能返回 `ErrorAsyncClosed`。
+A deferred reply occupies capacity without pausing ordinary messages. On timeout it attempts to return `ErrorFutureTimeout` to the original sender; after Actor cleanup it attempts `ErrorActorDeaded`. A successful `Reply` means the handle completed and delivery was attempted, not that the requester received it. The requester's own timeout does not cancel the handle. Repeated completion returns `ErrorAsyncCompleted`; an expired lifecycle can also return `ErrorAsyncClosed`.
 
-## 取消、停止与虚拟 Actor
+## Cancellation, stopping, and virtual Actors
 
-`handle.Cancel()` 可并发调用，首个成功取消选定 `context.Canceled` 结果；正常运行的 Actor 随后在邮箱内收到一次续接。`Done()` 表示结果已选定，续接可能仍在排队；`Err()` 可读取所选错误。
+`handle.Cancel()` is concurrency-safe. The first successful cancellation selects a `context.Canceled` result, followed by one mailbox continuation on a normally running Actor. `Done()` means a result has been selected; its continuation may still be queued. `Err()` reads the selected error.
 
-取消和超时只结束本地等待，不撤回已投递的请求，也不证明业务没有执行。框架不会自动重发，业务写入应使用幂等身份，或通过查询核对未知结果。
+Cancellation and timeout end only the local wait. They do not recall delivered requests or prove that business logic did not execute. The framework does not resend automatically. Use idempotent operation identities for writes or query to reconcile unknown outcomes.
 
-入口和句柄绑定本次 Actor 生命周期。终止或重启会取消任务 context、关闭延迟回复，并清理旧续接；重启后重新取得 `ctx.Async()`。收尾阶段不能新建异步操作。系统关闭不等待不响应取消的业务任务退出，也无法撤回其外部副作用。
+Entry points and handles belong to the current Actor lifetime. Termination or restart cancels task contexts, closes deferred replies, and clears old continuations. Obtain `ctx.Async()` again after restart. New async operations cannot start during cleanup. System shutdown does not wait for tasks that ignore cancellation and cannot undo their external effects.
 
-虚拟 Actor 有待处理异步操作时不会因空闲而钝化；续接执行前仍要核对虚拟归属，失权或核对失败的续接会被丢弃，不执行旧实例业务。这里没有持久化工作流或跨迁移恢复：后台任务写外部状态时，仍应由业务存储校验激活代次。
+A virtual Actor with pending async work does not passivate for idleness. Ownership is checked again before a continuation runs; loss of ownership or a failed check discards the continuation without running old-instance business logic. This is not a durable workflow or recovery across migration. External stores must still validate activation generations for background writes.
 
-完整示例见仓库的 `examples/async-business`，运行：
+Run the complete `examples/async-business` example:
 
 ```sh
 go run ./examples/async-business

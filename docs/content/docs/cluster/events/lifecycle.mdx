@@ -1,35 +1,35 @@
 ---
-title: 节点生命周期
-description: 当前集群成员状态、退出与重新加入边界
+title: Node lifecycle
+description: Cluster member states, departure, and rejoining boundaries
 ---
 
-集群成员通过 Gossip 交换生命周期状态。状态反映加入与退出进度，不表示实时网络可达性。
+Cluster members exchange lifecycle states through Gossip. States describe join and departure progress, not current network reachability.
 
-| 状态 | 含义 |
+| State | Meaning |
 |------|------|
-| None | 尚未开始加入 |
-| Joining | 正在加入，或初始加入失败后等待处理 |
-| Up | 已完成加入或独立启动，参与周期 Gossip |
-| Leaving | 已请求退出，传播离开状态 |
-| Exiting | 继续推进退出流程 |
-| Removed | 已完成本节点的退出状态迁移 |
+| None | Joining has not started |
+| Joining | Joining, or awaiting handling after initial join failure |
+| Up | Joined or started independently; participates in periodic Gossip |
+| Leaving | Departure requested; propagating the leaving state |
+| Exiting | Continuing the departure process |
+| Removed | This node's departure state transitions have completed |
 
-## 启动与退出
+## Startup and departure
 
-无种子或显式 Bootstrap 时独立启动；配置种子且未启用 Bootstrap 时，必须收到有效加入响应才会进入 Up，全部失败则停留在 Joining。部署诊断可区分初始加入结果，见[启动与加入就绪](/docs/cluster/runtime/readiness)。Up 节点会继续联络配置的种子地址。
+A node without seeds or with explicit Bootstrap starts independently. With seeds and no Bootstrap, it enters Up only after a valid join response; failure of all seeds leaves it Joining. Deployment diagnostics can distinguish initial outcomes; see [Startup and join readiness](/docs/cluster/runtime/readiness). Up nodes continue contacting configured seeds.
 
-正常停止时，节点依次进入 Leaving、Exiting 和 Removed；退出过程受 `GracefulShutdownTimeout` 限制。已进入 Up 的节点依据当前成员视图的本地稳定观察推进退出；成员或阶段变化后重新观察，旧视图的稳定通知不推进新阶段。这不提供所有远端已确认退出的保证。
+During normal shutdown, the node enters Leaving, Exiting, then Removed, within `GracefulShutdownTimeout`. Nodes that reached Up advance departure using local stability observations of the current membership view. A member or phase change starts a new observation; stability notifications from old views do not advance a new phase. This does not guarantee that every remote node acknowledged departure.
 
-本地稳定观察按 `GossipInterval` 周期采样，密集收到相同视图不会加速，调度延迟也不会补算错过的周期；没有远端响应时仍继续采样。较长周期会延长正常退出，预算不足或视图持续变化时由退出超时结束等待。
+Local stability is sampled at `GossipInterval`. Receiving identical views rapidly does not accelerate sampling, and scheduling delays do not count missed intervals retroactively. Sampling continues without remote responses. Longer intervals extend normal departure; insufficient budget or continued view changes end the wait through the departure timeout.
 
-同一实例的生命周期只能保持或向退出方向前进；传播可能跳过中间阶段。回退记录即使版本更高也不会被接收，对应版本同样被忽略；已进入 Removed 的实例不能恢复为 Up，重新加入须使用新的实例 ID。
+An instance's lifecycle can stay unchanged or progress toward departure only. Propagation may skip intermediate stages. Regressive records and their versions are ignored even if the version is higher. A Removed instance cannot return to Up; rejoining requires a new instance ID.
 
-成员记录与对应版本一起回收，不以局部视图稳定作为回收依据。新鲜的直接往返可续期；单向消息与转发视图不能延长保留时间。`MemberRetention` 默认 10 分钟，周期检查可能受 Gossip 间隔和调度延迟影响。
+Member records and their versions are reclaimed together, independently of local view stability. Fresh direct round trips renew retention; one-way messages and forwarded views do not. `MemberRetention` defaults to 10 minutes. Gossip interval and scheduling delays may affect periodic checks.
 
-## 故障与重新加入
+## Failure and rejoining
 
-生命周期不包含 Suspect、Unreachable 或 Down。`ClusterMember.Reachability` 单独表示本地直接往返观察，见[本地可达性](/docs/cluster/runtime/reachability)。进程崩溃或网络分区不会自动将已有成员标记为 Removed；Up 不能作为健康检查或故障迁移的依据。
+Lifecycle has no Suspect, Unreachable, or Down state. `ClusterMember.Reachability` separately records local direct round-trip observations; see [Local reachability](/docs/cluster/runtime/reachability). A crash or network partition does not automatically mark existing members Removed. Up is not a health check or takeover authorization.
 
-每次启动生成独立实例 ID，同地址重启使用新的成员记录及版本，旧实例的迟到状态不会覆盖新实例。种子是联络地址，旧实例的 Removed 记录不会阻止该地址上新实例的发现。
+Every startup generates a distinct instance ID. A restart at the same address uses a new record and version; late state from the old instance cannot overwrite it. A seed is a contact address, so a Removed record for the old instance does not prevent discovery of a new instance there.
 
-同地址的新实例经直接核实后替换旧实例；未收到新鲜直接应答的记录也会到期回收。回收前，崩溃实例仍可能显示 Up。分区中被回收的存活实例可以重新核实加入，迟到的转发记录不能直接恢复它。实例 ID 不表示新旧顺序或独占资格，同地址重启本身不授权接管。虚拟 Actor 通过独立的[多数派会话封禁](/docs/basics/virtual-actor#自动故障接管)按需接管，跨机房边界见[多数据中心](/docs/cluster/topology/multi-datacenter)。
+A directly verified new instance at an address replaces the old one. Records also expire without fresh direct responses; crashed instances may remain Up until reclamation. A live instance reclaimed during a partition can rejoin after reverification, but late forwarded records cannot restore it directly. IDs do not establish age order or exclusivity, and restarting at the same address does not authorize takeover. Virtual Actors use separate [majority session fencing](/docs/basics/virtual-actor) for on-demand takeover. See [Multiple data centers](/docs/cluster/topology/multi-datacenter) for cross-data-center boundaries.

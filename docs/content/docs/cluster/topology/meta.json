@@ -1,4 +1,6 @@
 {
-  "title": "跨机房部署",
-  "pages": ["multi-datacenter"]
+  "title": "Regions and data centers",
+  "pages": [
+    "multi-datacenter"
+  ]
 }

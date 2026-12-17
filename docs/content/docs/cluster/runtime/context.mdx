@@ -1,13 +1,13 @@
 ---
-title: 本地成员查询
-description: 使用 ClusterSnapshot 查询成员实例、生命周期与本地可达性
+title: Local membership queries
+description: Query member instances, lifecycle, and local reachability with ClusterSnapshot
 ---
 
-成员查询属于诊断能力。通过 `clusteradmin.New(system)` 创建管理客户端后，`admin.Snapshot(timeout...)` 返回 `Future[vivid.ClusterSnapshot]`；查询由本地 Gossip Actor 处理，不发起远程探测。
+Membership queries are diagnostic operations. Create a client with `clusteradmin.New(system)`; `admin.Snapshot(timeout...)` returns a `Future[vivid.ClusterSnapshot]`. The local Gossip Actor handles the query without issuing remote probes.
 
-在启用集群并完成 `Start()` 后调用，超时规则与 Ask 一致。启动延迟与加入期间也可查询，但结果可能仍为 None 或 Joining；初始加入结果使用 [clusteradmin.Client.Ready](/docs/cluster/runtime/readiness) 等待。
+Call it after enabling clustering and completing `Start()`. Timeout rules match Ask. Queries also work during launch delay and joining, but may still return None or Joining. Wait for the initial join result with [clusteradmin.Client.Ready](/docs/cluster/runtime/readiness).
 
-示例需引入 `github.com/kercylan98/vivid/pkg/clusteradmin`：
+The example requires `github.com/kercylan98/vivid/pkg/clusteradmin`:
 
 ```go
 func printMembers(system vivid.ActorSystem) error {
@@ -26,24 +26,24 @@ func printMembers(system vivid.ActorSystem) error {
 }
 ```
 
-| 接口 | 含义 |
+| Interface | Meaning |
 |------|------|
-| `LocalID()` | 当前观察节点的实例 ID |
-| `Revision()` | 本地视图的变更序号，仅在相同 LocalID 下比较 |
-| `Len()` | 当前保留的成员实例数，可能包含尚未回收的退出记录 |
-| `Member(id)` | 按实例 ID 查询，返回 `ClusterMember` 值及是否存在 |
-| `Members()` | 按实例 ID 排序的独立切片 |
+| `LocalID()` | Instance ID of the observing node |
+| `Revision()` | Local view change sequence; compare only within the same LocalID |
+| `Len()` | Number of retained member instances, possibly including departed records not yet reclaimed |
+| `Member(id)` | Look up an instance ID, returning a `ClusterMember` value and whether it exists |
+| `Members()` | Independent slice sorted by instance ID |
 
-`ClusterMember` 包含 `ID`、`Address`、`DataCenter`、`Status`、`Revision`、`CreatedAt` 和 `Reachability`。`DataCenter` 是实例启动时声明的机房，空表示未声明，配置与边界见[多数据中心](/docs/cluster/topology/multi-datacenter)。成员的 Revision 是该实例的状态版本，与快照的本地观察序号含义不同。生命周期常量为 `vivid.ClusterMemberStatusNone`、`Joining`、`Up`、`Leaving`、`Exiting`、`Removed`，均使用 `ClusterMemberStatus` 前缀。
+`ClusterMember` contains `ID`, `Address`, `DataCenter`, `Status`, `Revision`, `CreatedAt`, and `Reachability`. `DataCenter` is declared at instance startup; empty means undeclared. See [Multiple data centers](/docs/cluster/topology/multi-datacenter) for configuration and boundaries. A member's Revision is its state version, distinct from the snapshot's local observation sequence. Lifecycle constants are `vivid.ClusterMemberStatusNone`, `Joining`, `Up`, `Leaving`, `Exiting`, and `Removed`, all with the `ClusterMemberStatus` prefix.
 
-`Reachability` 是本地最近一次直接往返观察，与生命周期独立，详见[本地可达性](/docs/cluster/runtime/reachability)。快照的 Revision 在成员记录或可达性发生变化时递增。
+`Reachability` is the most recent local direct round-trip observation, independent of lifecycle. See [Local reachability](/docs/cluster/runtime/reachability). Snapshot Revision increases when membership records or reachability change.
 
-快照可安全保留，后续变更不会修改旧快照；修改返回的成员值或切片不会影响系统及其他订阅者。查询不发起远程探测，按 ID 查询单个成员可避免复制整个列表。
+Snapshots can be retained safely; later changes do not mutate earlier snapshots. Changing returned member values or slices affects neither the system nor other subscribers. Queries do not probe remote nodes; looking up one member by ID avoids copying the entire list.
 
-未启动、停止中或已停止、未启用集群时，分别返回 `ErrorActorSystemNotStarted`、`ErrorActorSystemStopped`、`ErrorClusterNotEnabled`。查询也可能因超时失败；通过 Future 的 `Close(err)` 可取消等待。
+Queries before startup, during or after shutdown, or without clustering enabled return `ErrorActorSystemNotStarted`, `ErrorActorSystemStopped`, or `ErrorClusterNotEnabled`, respectively. A query may also time out. Cancel waiting with the Future's `Close(err)`.
 
-成员实例的地址、机房和创建时间在本次启动内固定；变更这些声明需以新实例加入。无效的直接发送方消息会被丢弃，转发视图中的无效成员记录及其版本会被忽略，不影响其他合法记录的合并。
+An instance's address, data center, and creation time are fixed for its startup. Changing them requires joining as a new instance. Messages with invalid direct senders are discarded; invalid member records and their versions in forwarded views are ignored without preventing other valid records from merging.
 
-完整成员列表可能包含尚未回收的退出记录，不能将成员数或 Up 数量作为健康节点数。被回收的成员不再出现在新快照中，已返回的快照保持不变。状态与重启边界见[节点生命周期](/docs/cluster/events/lifecycle)。
+The full list may include departed records awaiting reclamation. Neither member count nor Up count measures healthy nodes. Reclaimed members disappear from new snapshots; returned snapshots remain unchanged. See [Node lifecycle](/docs/cluster/events/lifecycle) for status and restart boundaries.
 
-需要持续观察时，先订阅再查询初始快照，参见[成员事件](/docs/cluster/events/events)。正常退出由 `system.Stop()` 驱动，当前没有独立的集群 Leave 或 Quorum 查询接口。
+For ongoing observation, subscribe before querying the initial snapshot; see [Membership events](/docs/cluster/events/events). `system.Stop()` drives normal departure. There is currently no separate cluster Leave or Quorum query API.

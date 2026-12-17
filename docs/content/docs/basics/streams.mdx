@@ -1,11 +1,11 @@
 ---
-title: 类型化流处理
-description: 需求驱动的 Stream、有限预取、异步映射及 Topic 与 Actor 集成
+title: Typed stream processing
+description: Demand-driven Streams, bounded prefetch, async mapping, and Topic and Actor integration.
 ---
 
-`Stream[T]` 将输入、转换和消费连接起来，默认只有下游请求下一条时才推进上游。使用 `ForEach`、`Collect`、`ToActor`、`ToTopic` 或 `ToDelivery` 执行管线；这些方法同步等待，应在 Actor 消息线程之外运行。回调通过 Context 响应取消，不能直接读写 Actor 私有状态或复用 ActorContext。
+`Stream[T]` connects input, transformation, and consumption. By default, upstream advances only when downstream asks for another item. Execute a pipeline with ForEach, Collect, ToActor, ToTopic, or ToDelivery. These methods wait synchronously and must run outside the Actor message thread. Callbacks respond to cancellation through Context and must not directly read or write private Actor state or reuse ActorContext.
 
-## 创建与转换
+## Sources and transformations
 
 ```go
 values, err := vivid.StreamFromSlice([]int{1, 2, 3, 4, 5}).
@@ -16,35 +16,35 @@ values, err := vivid.StreamFromSlice([]int{1, 2, 3, 4, 5}).
         return strconv.Itoa(value * 10), nil
     }).
     Collect(ctx, 10)
-// values 为 []string{"20", "40"}。
+// values is []string{"20", "40"}.
 ```
 
-`StreamFromSlice` 复制切片，但不深拷贝元素中的引用。`StreamFromChannel` 读取调用方 channel，channel 关闭后正常结束；管线不会关闭该 channel，生产者应自行处理取消。自定义源使用 `NewStream(next, close)`，`next` 返回 `io.EOF` 表示正常完成，`close` 可能与正在等待的读取并发。
+StreamFromSlice copies the slice without deeply copying references inside elements. StreamFromChannel reads a caller-owned channel and ends normally when it closes. The pipeline never closes that channel; producers must handle cancellation themselves. Custom sources use NewStream(next, close). Returning io.EOF from next means normal completion; close may run concurrently with a waiting read.
 
-| 操作 | 行为 |
+| Operation | Behavior |
 | --- | --- |
-| `Map(fn)` | 每条输入转换为一条输出，可改变类型 |
-| `Filter(fn)` | 保留符合条件的输入 |
-| `FlatMap(fn)` | 每条输入生成零条或多条输出切片；切片大小由业务控制 |
-| `Take(n)` | 最多处理 n 条，结束后关闭上游 |
-| `vivid.StreamBatch(stream, n)` | 生成最多 n 条的批次，末尾不足一批仍输出 |
-| `Buffer(n)` | 有限预取，队列最多 n 条，另有生产和消费中的元素 |
-| `MapAsync(n, fn)` | 最多保留 n 个在途工作项，输出保持输入顺序 |
+| Map(fn) | One output per input; may change type |
+| Filter(fn) | Retains matching input |
+| FlatMap(fn) | Produces a slice of zero or more outputs per input; application controls slice size |
+| Take(n) | Processes at most n items, then closes upstream |
+| vivid.StreamBatch(stream, n) | Batches at most n items; also emits a partial final batch |
+| Buffer(n) | Bounded prefetch with at most n queued items, plus items being produced or consumed |
+| MapAsync(n, fn) | At most n in-flight work items, preserving input order in output |
 
-默认转换不启动后台任务；`Buffer` 和 `MapAsync` 在首次消费时启动。异步回调必须并发安全并响应取消。容量按条数计量，单条元素、批次、FlatMap 输出及业务回调的内存由调用方控制。
+Default transformations start no background tasks. Buffer and MapAsync start on first consumption. Async callbacks must be concurrency-safe and cancellation-aware. Capacity counts items; callers control memory used by individual elements, batches, FlatMap output, and callbacks.
 
-管线是单次消费的：连接算子即将上游所有权移交给新管线，同一输入不能再次执行或分叉消费。`Close()` 可重复调用，取消会传播到上游及正在执行的消费回调，不取消调用方传入的 Context。错误或回调 panic 终止管线；忽略 Context 的用户代码无法被强行中断，取消也不会回滚已发生的副作用。
+Pipelines allow a single consumption. Connecting an operator transfers ownership of upstream to the new pipeline; the same input cannot be run again or consumed through multiple branches. Close is idempotent. Cancellation propagates upstream and into running consumption callbacks without canceling the caller-supplied Context. Errors or callback panics terminate the pipeline. User code ignoring Context cannot be forcibly interrupted; cancellation does not roll back side effects.
 
-## 消费与 Actor Sink
+## Consumption and Actor sinks
 
-- `ForEach(ctx, fn)`：逐条同步消费，当前回调结束后才请求下一条。
-- `Collect(ctx, limit)`：收集结果；超过显式上限返回错误，避免无限收集。
-- `ToActor(ctx, system, target)`：逐条 Ask，目标业务完成后 Reply 才继续；超时或取消不撤回已发送的消息，也不自动重发。
-- `ToTopic(ctx, topic)`：逐条发布到[集群 Topic](/docs/cluster/pubsub)，部分拒绝或结果未知时停止。需要逐节点结果时使用 `ForEach` 自行调用 `Publish`。
+- `ForEach(ctx, fn)` consumes synchronously one item at a time, requesting the next only after the callback completes.
+- `Collect(ctx, limit)` collects results, returning an error when the explicit limit is exceeded to avoid unbounded collection.
+- `ToActor(ctx, system, target)` issues one Ask at a time, advancing only after the target replies upon business completion. Timeout and cancellation neither recall sent messages nor trigger automatic resend.
+- `ToTopic(ctx, topic)` publishes items to a [cluster Topic](/docs/cluster/pubsub), stopping on partial rejection or unknown outcomes. For per-node results, use ForEach and call Publish directly.
 
-`ToDelivery(ctx, producer)` 将当前消息交给[可靠生产者](/docs/basics/reliable-delivery)，等待消费者显式 Confirm 后才读取下一条。等待取消不会删除已接纳消息，调用方仍负责关闭生产者。
+`ToDelivery(ctx, producer)` sends to a [reliable producer](/docs/basics/reliable-delivery), waiting for explicit consumer Confirm before reading the next item. Canceling the wait does not delete admitted messages. The caller still owns closing the producer.
 
-Actor Sink 接收普通消息，不需要专用消息包装：
+Actor sinks receive ordinary messages without a special wrapper:
 
 ```go
 consumer := vivid.ActorFN(func(ctx vivid.ActorContext) {
@@ -54,13 +54,13 @@ consumer := vivid.ActorFN(func(ctx vivid.ActorContext) {
     }
 })
 
-// 在 Actor 消息线程之外执行，传入系统实例。
+// Run outside the Actor message thread and pass the system instance.
 err := flow.ToActor(ctx, system, consumerRef)
 ```
 
-只有 Reply 才表示当前 Ask 完成。业务应约定应答格式；如果应答需要校验，使用 `ForEach` 调用 Ask 并检查结果。
+Only Reply completes the current Ask. Applications must agree on response formats. When replies require validation, use ForEach to call Ask and check the result.
 
-## 从 Topic 接入
+## Topic sources
 
 ```go
 subscription, err := system.Cluster().Topic("orders").Subscribe(
@@ -82,8 +82,8 @@ flow := vivid.StreamFromTopic[*Order](subscription).
 err = flow.ToActor(ctx, system, consumerRef)
 ```
 
-`StreamFromTopic` 接管独立订阅，并在下一次读取输入时确认上一条。没有预取算子的管线可以让 Actor Sink 的 Reply 推动订阅容量释放；输出完成、取消或错误会关闭订阅。输入类型与 `T` 不符时，管线返回类型错误并关闭订阅。
+StreamFromTopic owns the independent subscription and confirms the previous input when reading the next. Without prefetch operators, an Actor sink's Reply can drive release of subscription capacity. Completion, cancellation, or error closes the subscription. Input not matching T produces a type error and closes it.
 
-加入 `Buffer`、`Batch` 或 `MapAsync` 后，上游会预取并提前确认部分输入；这些确认表示输入已交给管线，不等于最终业务处理完成。流处理和 Topic 均不提供持久恢复、重放或事务处理语义。有限源配合 `Take` 可以完成一次批次消费，持续订阅则通过 Context 或 `Close()` 结束。
+Buffer, Batch, and MapAsync prefetch upstream, acknowledging some inputs early. Such acknowledgments mean the pipeline has accepted input, not that final business processing completed. Streams and Topics provide no durable recovery, replay, or transactional processing. Finite sources with Take support bounded batch consumption; end continuous subscriptions through Context or Close.
 
-完整示例位于 `examples/topic-stream`，使用真实公共 API 和单节点集群，运行 `go run ./examples/topic-stream`。
+The complete `examples/topic-stream` example uses public APIs and a single-node cluster. Run `go run ./examples/topic-stream`.

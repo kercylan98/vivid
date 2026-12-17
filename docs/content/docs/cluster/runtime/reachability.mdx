@@ -1,11 +1,11 @@
 ---
-title: 本地可达性
-description: 查询成员实例的直接往返观察，区分超时、过期与生命周期
+title: Local reachability
+description: Query direct round-trip observations of member instances and distinguish timeout, expiry, and lifecycle
 ---
 
-诊断工具通过 `clusteradmin.Client.Snapshot()` 返回成员的 `Reachability`，无需单独启动探测。观察复用已有 Gossip 往返，不增加独立探测消息；查询只读取本地结果。视图一致时的轻量应答沿用相同的直接观察校验，不会更新成员或状态版本。
+Diagnostic tools read member `Reachability` through `clusteradmin.Client.Snapshot()` without starting separate probes. Observations reuse existing Gossip round trips and add no separate probe messages; queries only read local results. Lightweight responses for matching views use the same direct-observation validation and do not update members or state versions.
 
-示例需引入 `github.com/kercylan98/vivid/pkg/clusteradmin`：
+The example requires `github.com/kercylan98/vivid/pkg/clusteradmin`:
 
 ```go
 func printReachability(system vivid.ActorSystem) error {
@@ -24,40 +24,40 @@ func printReachability(system vivid.ActorSystem) error {
 }
 ```
 
-## 结果含义
+## Meaning of results
 
-| 值 | 含义 |
+| Value | Meaning |
 |----|------|
-| `ClusterReachabilityUnknown` | 尚未得到结果、结果已过期，或该成员不适用 |
-| `ClusterReachabilityReachable` | 该实例在等待预算内直接回应了本节点的请求 |
-| `ClusterReachabilityUnreachable` | 请求超时，或目标地址由另一个实例回应 |
+| `ClusterReachabilityUnknown` | No result yet, an expired result, or observation does not apply to this member |
+| `ClusterReachabilityReachable` | This instance directly answered the local node's request within the waiting budget |
+| `ClusterReachabilityUnreachable` | The request timed out, or a different instance answered at the target address |
 
-常量位于 `vivid` 包。自身、None、Joining 和 Removed 实例不展示远程可达性。可达性不会改变成员的生命周期或状态版本；同地址的不同实例分别记录，第三方转发的 Up 记录不能刷新结果。
+Constants are in `vivid`. Self, None, Joining, and Removed instances do not show remote reachability. Reachability changes neither lifecycle nor state version. Different instances at the same address are tracked separately; third-party forwarded Up records cannot refresh the result.
 
-结果只代表本节点最近的直接往返观察。超时也可能由单向故障、拥塞、调度延迟造成，不证明对方已经死亡；成功不保证业务 Actor 能及时处理消息，也不提供多数派确认、写入授权或故障切换资格。
+Results describe only this node's latest direct round trip. Timeout can also result from one-way faults, congestion, or scheduling delays and does not prove that the peer has died. Success does not guarantee prompt processing by a business Actor or establish majority confirmation, write authorization, or takeover eligibility.
 
-## 等待与过期
+## Waiting and expiry
 
-`WithActorSystemClusterProbeTimeout` 设置一次往返的总等待预算，默认 3 秒。重复发送沿用原截止时间，迟到或旧实例的请求结果不会续期。
+`WithActorSystemClusterProbeTimeout` sets the total waiting budget for one round trip, defaulting to 3 seconds. Repeated sends retain the original deadline; late results and old-instance results do not renew it.
 
-`WithActorSystemClusterReachabilityTTL` 设置成功或失败观察的有效期，默认 10 秒。没有新的有效结果时回到 Unknown。周期处理和快照查询会检查过期；已经返回的快照保留其采集时的结果。
+`WithActorSystemClusterReachabilityTTL` sets the validity of successful and failed observations, defaulting to 10 seconds. Without a new valid result, reachability returns to Unknown. Periodic processing and snapshot queries check expiry; previously returned snapshots retain the results at collection time.
 
-目标按地址去重。本地未声明机房时，空闲观察额度优先交给最久未开始探测的地址；声明后先在有空闲候选的机房间轮换，再在机房内按最久未开始探测的地址轮换。未声明机房的地址和未知种子共同参与未知组轮换，见[多数据中心](/docs/cluster/topology/multi-datacenter)。
+Targets are deduplicated by address. Without a local data center declaration, available observation slots go first to addresses least recently probed. With a declaration, selection rotates between data centers with eligible candidates, then between their least recently probed addresses. Undeclared addresses and unknown seeds share the unknown group; see [Multiple data centers](/docs/cluster/topology/multi-datacenter).
 
-正在等待的请求不会重新占用额度，重复发送也不推进新观察轮换或延长截止时间。本地声明机房时，其余发送名额独立按发送历史轮换机房与地址；未声明时继续随机选择。普通发送不算新的可达性观察。
+Pending requests do not consume another slot. Repeated sends neither advance rotation for new observations nor extend deadlines. With a local data center declaration, remaining send slots rotate independently by data center and address send history; otherwise they are chosen randomly. An ordinary send does not count as a new reachability observation.
 
-## 发送与并发
+## Sending and concurrency
 
-`WithActorSystemClusterGossipPeersCount` 限制每轮联络的地址数，`WithActorSystemClusterMaxConcurrentProbes` 独立限制未完成观察的地址数，默认均为 5，必须为正值。修改其中一项不会自动修改另一项；观察并发可跨多轮积累，也可小于单轮发送数量。
+`WithActorSystemClusterGossipPeersCount` limits addresses contacted per round. `WithActorSystemClusterMaxConcurrentProbes` independently limits pending observation addresses. Both default to 5 and must be positive; changing either does not change the other. Observation concurrency may accumulate across rounds or be lower than the per-round send count.
 
-例如每轮发送 2 个地址、观察并发上限 10，慢应答可以占用跨轮保留的名额，而每轮仍最多发送 2 个地址。并发满额后继续普通 Gossip，有效应答、超时或候选地址移除会释放名额。增大并发会保留更多等待记录，应结合往返延迟与成员规模设置；它不会提高每轮发送上限，也不约束初始种子加入流程。
+For example, with 2 addresses per round and 10 concurrent observations, slow replies can occupy slots across rounds while each round still sends to at most 2 addresses. Ordinary Gossip continues when observation slots are full. Valid responses, timeouts, or removal of candidate addresses release slots. Higher concurrency retains more waiting records; configure it for round-trip delay and membership size. It neither raises the per-round send limit nor limits initial seed joining.
 
-每轮数量不是每秒消息数或带宽限制，成员变化也可能触发立即 Gossip。配置方式见[配置选项](/docs/cluster/config/options)。
+The per-round count is not a message-per-second or bandwidth limit; membership changes can also trigger immediate Gossip. See [Configuration options](/docs/cluster/config/options).
 
-候选集合固定、周期持续处理时，每个地址都会轮到开始请求，未知种子也参与轮换。候选地址移除后会释放其待请求与调度记录，同地址重启仍共用地址轮换位置。
+With fixed candidates and continued periodic processing, every address gets an opportunity to start a request, including unknown seeds. Removing a candidate releases its pending request and scheduling records. Restarts at the same address retain the address's rotation position.
 
-轮换只保证尝试机会；慢目标仍会占用预算，结果也可能在下一次观察前过期为 Unknown。`ProbeTimeout` 不是整个集群的故障发现时限，应结合 Gossip 周期、节点规模、网络延迟和调度负载设置预算与有效期。
+Rotation guarantees only opportunities to try. Slow targets still consume budget, and results may expire to Unknown before their next observation. `ProbeTimeout` is not a cluster-wide failure detection deadline. Set budgets and validity for the Gossip interval, node count, network delay, and scheduling load.
 
-## 订阅变化
+## Subscribe to changes
 
-订阅 `ves.ClusterReachabilityChangedEvent` 获取变化后的完整快照。观察变化、过期或正常退出时清除观察会通知，连续相同结果只续期。需要同时跟踪生命周期时也订阅 `ves.ClusterMembersChangedEvent`；两种事件共用本地观察序号，使用方式见[成员事件](/docs/cluster/events/events)。
+Subscribe to `ves.ClusterReachabilityChangedEvent` for the complete updated snapshot. Changes, expiry, and observation clearing during normal departure produce notifications; repeated identical results only renew validity. Also subscribe to `ves.ClusterMembersChangedEvent` to track lifecycle. Both events share the local observation sequence; see [Membership events](/docs/cluster/events/events).

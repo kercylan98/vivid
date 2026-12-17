@@ -1,22 +1,22 @@
 ---
-title: 指标
-description: 启用指标、自定义 Metrics 与指标更新通知
+title: Metrics
+description: Enable metrics, supply custom Metrics, and receive update notifications
 ---
 
-Actor 系统可选的指标能力用于观察 Actor 数量、失败、重启、死信与远程通信。可查询内存快照、接入 Prometheus，或注入自定义 Metrics。入口配置见 [Actor System 配置](/docs/config/actor-system-config)。
+Optional Actor system metrics track Actor counts, failures, restarts, dead letters, and remoting. Query in-memory snapshots, expose Prometheus metrics, or inject a custom Metrics implementation. See [Actor System Configuration](/docs/config/actor-system-config).
 
-## 启用指标
+## Enabling metrics
 
-- **WithActorSystemEnableMetrics(true)**：启用指标采集。若未同时设置 **WithActorSystemMetrics**，框架会使用**默认实现**（内存统计）。
-- **WithActorSystemMetrics(m)**：使用自定义 **metrics.Metrics** 实现，替代默认实现。可与 **EnableMetrics** 配合使用，用于将指标写入 Prometheus、日志或自有监控系统。
+- **WithActorSystemEnableMetrics(true)** enables collection. Without **WithActorSystemMetrics**, the framework uses the **default in-memory implementation**.
+- **WithActorSystemMetrics(m)** supplies a custom **metrics.Metrics** implementation. Combine it with **EnableMetrics** to send metrics to Prometheus, logs, or your monitoring system.
 
-启用后，系统会创建并维护内部 Metrics Actor，在 Actor 创建/终止、失败、重启、死信等事件发生时更新指标。**ctx.Metrics()** 返回的即为当前系统配置的 Metrics 实例，可供业务打点（如自定义 Counter、Gauge）。
+The system maintains an internal Metrics Actor that updates metrics for creation, termination, failures, restarts, dead letters, and other events. **ctx.Metrics()** returns the configured Metrics instance, which business code can also use for custom Counters and Gauges.
 
-生命周期指标异步更新，业务应答完成不表示对应指标已处理。默认 Histogram 的 Count、Sum、Min、Max 在同一次观察边界采集；不同指标之间不构成事务快照。Values 仅保留最初最多 1000 个样本，不能据此计算完整分布或当前窗口的分位数。
+Lifecycle metrics update asynchronously; a business reply does not mean its metrics have been processed. The default Histogram collects Count, Sum, Min, and Max at the same observation boundary, but different metrics do not form a transactional snapshot. Values retains only the first 1000 samples at most; it cannot describe the complete distribution or current-window quantiles.
 
-## Prometheus 抓取
+## Prometheus scraping
 
-`pkg/metrics/prometheus` 提供标准 text 0.0.4 格式的 `http.Handler`，只在抓取时读取快照。它不自动监听端口、不启动轮询任务，也不登记到全局 Registry。
+`pkg/metrics/prometheus` provides an `http.Handler` for the standard text 0.0.4 format. It reads snapshots only when scraped. It does not open a listening port, start polling, or register with the global Registry.
 
 ```go
 m := metrics.NewDefaultMetrics()
@@ -32,21 +32,21 @@ mux := http.NewServeMux()
 mux.Handle("/metrics", handler)
 ```
 
-以上导入标准库 `net/http`、根包 `vivid`、`pkg/bootstrap`、`pkg/metrics` 和 `pkg/metrics/prometheus`。把 Handler 挂到应用已有的 HTTP 服务，系统仍按普通流程 Start/Stop；抓取端口、访问控制及 HTTP 服务关闭由应用管理。
+Import `net/http`, the root `vivid` package, `pkg/bootstrap`, `pkg/metrics`, and `pkg/metrics/prometheus`. Attach the handler to your application's HTTP service and Start/Stop the Actor system normally. The application manages the scrape port, access control, and HTTP shutdown.
 
-默认加 `vivid_` 前缀，例如 `vivid_messages_processed_total`。`WithNamespace("service")` 可替换前缀，空字符串不加前缀。进程和实例通常由 Prometheus 的抓取目标区分，不要用用户 ID、Actor 路径或业务键创建无界指标名。
+The default prefix is `vivid_`, for example `vivid_messages_processed_total`. `WithNamespace("service")` replaces it; an empty string removes the prefix. Prometheus scrape targets normally distinguish processes and instances. Avoid unbounded metric names derived from user IDs, Actor paths, or business keys.
 
-Counter 与 Gauge 按原类型导出。现有 Histogram 没有完整桶数据，因此导出为不含 quantile 的 summary，只有累计 `_count` 与 `_sum`；超过样本保留上限后仍包含全部观察。可以计算平均耗时，不能使用这些数据计算 P95/P99 或 `histogram_quantile`。
+Counters and Gauges retain their types. The existing Histogram has no complete bucket data, so it is exported as a summary with cumulative `_count` and `_sum`, without quantiles. These include all observations beyond the sample retention limit. They support averages, but cannot calculate P95/P99 or `histogram_quantile`.
 
-非法指标名、不同类型重名、summary 派生名称冲突或 Snapshot panic 会返回 HTTP 500，不输出部分指标。自定义 Metrics 须支持并发更新和抓取，并返回可独立读取的快照。
+Invalid metric names, names shared by different types, conflicts with derived summary names, or a Snapshot panic return HTTP 500 without partial output. Custom Metrics implementations must support concurrent updates and scraping and return independently readable snapshots.
 
-运行完整示例：
+Run the full example:
 
 ```sh
 go run ./examples/metrics -listen 127.0.0.1:2112
 ```
 
-Prometheus 对应配置：
+Prometheus configuration:
 
 ```yaml
 scrape_configs:
@@ -55,33 +55,33 @@ scrape_configs:
       - targets: ["127.0.0.1:2112"]
 ```
 
-平均协调持久化耗时可用 `rate(vivid_coordination_storage_duration_seconds_sum[5m]) / rate(vivid_coordination_storage_duration_seconds_count[5m])` 观察；没有新调用时结果可能为空或 NaN，不代表零延迟。
+Observe average coordination persistence time with `rate(vivid_coordination_storage_duration_seconds_sum[5m]) / rate(vivid_coordination_storage_duration_seconds_count[5m])`. Without new calls, the result may be empty or NaN; that does not mean zero latency.
 
-## 指标更新通知（EventStream）
+## Update notifications (EventStream)
 
-`WithActorSystemEnableMetricsUpdatedNotify(duration)` 控制内部 Metrics Actor 处理事件后，是否将指标快照推送到事件流：
+`WithActorSystemEnableMetricsUpdatedNotify(duration)` controls snapshot publication after the internal Metrics Actor processes an event:
 
-| 取值 | 行为 |
-|------|------|
-| **&lt; 0** | 不推送（默认） |
-| **= 0** | 每次处理指标事件后推送一次快照 |
-| **&gt; 0** | 处理事件时，距上次推送达到 duration 才推送；空闲时不定时推送 |
+| Value | Behavior |
+|---|---|
+| **&lt; 0** | No publication (default). |
+| **= 0** | Publishes after every metrics event. |
+| **&gt; 0** | Publishes while handling an event only when duration has elapsed since the last publication; no periodic publication while idle. |
 
-直接调用自定义 Counter、Gauge 或 Histogram 不触发这类通知；Prometheus 抓取和显式 Snapshot 查询仍能读取其当前值。
+Direct custom Counter, Gauge, and Histogram calls do not trigger these notifications. Prometheus scraping and explicit Snapshot queries still read their current values.
 
-订阅方通过 **ctx.EventStream().Subscribe(ctx, metrics.MetricsSnapshot{})** 接收快照（类型来自 **github.com/kercylan98/vivid/pkg/metrics**），用于监控大盘、告警或日志。快照包含 Counters、Gauges、Histograms 等字段，详见 [pkg.go.dev - metrics](https://pkg.go.dev/github.com/kercylan98/vivid/pkg/metrics)。
+Subscribe with **ctx.EventStream().Subscribe(ctx, metrics.MetricsSnapshot{})**, using the type from **github.com/kercylan98/vivid/pkg/metrics**, for dashboards, alerts, or logs. Snapshots include Counters, Gauges, and Histograms. See [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid/pkg/metrics).
 
-## 协调存储
+## Coordination storage
 
-在托管协调节点的系统启用 `WithActorSystemEnableMetrics(true)` 后，运行期的保存、压缩和快照安装提供以下指标。名称常量位于 `pkg/metrics`。
+Enabling `WithActorSystemEnableMetrics(true)` on a system with a managed coordination node exposes the following metrics for runtime saves, compaction, and snapshot installation. Name constants are in `pkg/metrics`.
 
-| 指标 | 含义 |
-|------|------|
-| `coordination_storage_in_progress` | 正在执行的持久化调用数；阻塞期间仍可通过系统 Metrics 快照读取 |
-| `coordination_storage_duration_seconds` | 已结束调用的耗时，单位秒，包含返回错误的调用 |
-| `coordination_storage_failed_total` | 返回错误的调用累计次数；等待方超时不计为存储错误 |
+| Metric | Meaning |
+|---|---|
+| `coordination_storage_in_progress` | Persistence calls currently running; readable from system Metrics snapshots while blocked. |
+| `coordination_storage_duration_seconds` | Duration in seconds of completed calls, including failed calls. |
+| `coordination_storage_failed_total` | Calls returning an error; a waiter's timeout does not count as a storage error. |
 
-这些指标不包含启动创建、恢复或关闭，不等于单次磁盘 Sync 耗时、业务请求数或多数派提交数；失败也不证明写入未生效。提案、竞选、当选、授票、普通日志复制、Leader 提交位置与普通响应中的更高任期的耗时记录后台持久化执行，不包含此前排队、准备和后续状态应用；压缩一次可能包含多次文件操作。未结束的调用尚未计入耗时样本。
+These exclude startup creation, recovery, and shutdown. They do not represent individual disk Sync latency, business request counts, or majority commits. Failure does not prove that a write had no effect. Timings for proposals, election attempts, election wins, vote grants, ordinary log replication, Leader commit positions, and higher terms in ordinary responses cover background persistence execution. They exclude earlier queueing and preparation and later state application. A compaction may include multiple file operations. Calls still running have no duration sample yet.
 
 ```go
 if provider, ok := system.(vivid.MetricsProvider); ok {
@@ -90,4 +90,4 @@ if provider, ok := system.(vivid.MetricsProvider); ok {
 }
 ```
 
-示例中的 `fmt` 来自标准库，`metrics` 来自 `github.com/kercylan98/vivid/pkg/metrics`。慢存储期间，状态查询返回最近完成的协调状态；直接读取指标快照可辅助识别仍未结束的持久化调用。自定义 Metrics 实现须支持并发读取。持久化等待与调用方超时的关系见[协调节点](/docs/cluster/coordination#持久化与超时)。
+Import standard-library `fmt` and `github.com/kercylan98/vivid/pkg/metrics`. During slow storage, status queries return the most recently completed coordination state. Reading metrics directly helps identify unfinished persistence calls. Custom Metrics must support concurrent reads. See [Persistence and timeouts](/docs/cluster/coordination) for the relationship between persistence waits and caller timeouts.

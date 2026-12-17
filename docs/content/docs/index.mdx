@@ -1,40 +1,40 @@
 ---
-title: 快速开始
-description: 从安装到运行第一个 Actor 的完整步骤
+title: Quick Start
+description: Install Vivid and run your first Actor
 ---
 
-本文介绍如何安装 Vivid、创建 Actor 系统与第一个 Actor，并完成一次消息收发。更多概念与配置见各指南与配置章节，测量范围与性能图表见[基准测试](/docs/benchmarks)；完整 API 见 [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid)。
+Install Vivid, create an Actor system and your first Actor, and exchange a message. Explore the guides and configuration pages for more concepts. See [Benchmarks](/docs/benchmarks) for measurements and [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid) for the full API.
 
 <Steps>
 
 <Step>
 
-### 环境要求
+### Requirements
 
-- **Go**：1.27 及以上
-- **平台**：Go 支持的操作系统与架构（如 Linux、macOS、Windows，amd64、arm64 等）
+- **Go**: 1.27 or later.
+- **Platform**: Go-supported operating systems and architectures, including Linux, macOS, Windows, amd64, and arm64.
 
 </Step>
 
 <Step>
 
-### 安装依赖
+### Install the dependency
 
 ```bash
 go get github.com/kercylan98/vivid
 ```
 
-<Callout type="info" title="依赖说明">
-核心依赖保持精简，主要包括：`github.com/google/uuid`、`github.com/reugn/go-quartz`、`golang.org/x/sync`。所有依赖均经过筛选，确保稳定与安全。
+<Callout type="info" title="Dependencies">
+Core dependencies are kept small. They include `github.com/google/uuid`, `github.com/robfig/cron/v3`, `golang.org/x/sync`, and `golang.org/x/sys`; see `go.mod` for the full list.
 </Callout>
 
 </Step>
 
 <Step>
 
-### 创建 Actor 系统并启动
+### Create and start the Actor system
 
-应用通常只需一个 **ActorSystem** 实例。推荐通过 `github.com/kercylan98/vivid/pkg/bootstrap` 包创建：
+An application normally needs one **ActorSystem**. Create it through `github.com/kercylan98/vivid/pkg/bootstrap`:
 
 ```go
 package main
@@ -54,60 +54,60 @@ func main() {
 		}
 	}()
 
-	// do something
+	// Do something.
 }
 ```
 
-- **Start()**：同步阻塞直至系统及托管 Actor 启动完成。重复调用会返回 **ErrorActorSystemAlreadyStarted**。
-- **Stop(timeout ...time.Duration)**：有序停止系统及所有 Actor，不保证排空普通消息。不传参数时使用系统配置的 **StopTimeout**；超时仅结束本次等待，后台继续关闭，可再次等待。关闭完成后重复调用返回 **ErrorActorSystemAlreadyStopped**。详见[系统停止](/docs/config/actor-system-config#系统停止)。
+- **Start()** blocks until the system and managed Actors finish starting. A repeated call returns **ErrorActorSystemAlreadyStarted**.
+- **Stop(timeout ...time.Duration)** stops the system and Actors in order, without guaranteeing that ordinary messages are drained. Without an argument it uses the configured **StopTimeout**. A timeout ends only this wait; shutdown continues and can be awaited again. After shutdown completes, repeated calls return **ErrorActorSystemAlreadyStopped**. See [Stopping the system](/docs/config/actor-system-config#stopping-the-system).
 
 </Step>
 
 </Steps>
 
-## 创建第一个 Actor
+## Create your first Actor
 
-### 实现接口
+### Implement the interface
 
-实现 `vivid.Actor` 接口（仅需实现 `OnReceive(ctx vivid.ActorContext)`），在 `OnReceive` 中根据 `ctx.Message()` 处理消息：
+Implement `vivid.Actor`, which requires only `OnReceive(ctx vivid.ActorContext)`, and handle `ctx.Message()`:
 
 ```go
 type MyActor struct{}
 
 func (a *MyActor) OnReceive(ctx vivid.ActorContext) {
-	switch msg := ctx.Message().(type) {
+	switch ctx.Message().(type) {
 	case *vivid.OnLaunch:
 		ctx.Logger().Info("actor launched")
 	case string:
-		ctx.Reply("pong") // 若有发送者则回复
+		ctx.Reply("pong") // Reply if there is a sender.
 	default:
-		// 忽略或记录未知类型
+		// Ignore or log unknown types.
 	}
 }
 ```
 
-### 创建方式
+### Create an instance
 
-- **系统级（根）**：`ref, err := system.ActorOf(&MyActor{}, vivid.WithActorName("my-actor"))`
-- **在 Actor 内创建子 Actor**：`ref, err := ctx.ActorOf(&MyActor{}, vivid.WithActorName("child"))`
+- **System level**: `ref, err := system.ActorOf(&MyActor{}, vivid.WithActorName("my-actor"))`
+- **Child inside an Actor**: `ref, err := ctx.ActorOf(&MyActor{}, vivid.WithActorName("child"))`
 
-创建成功后，子 Actor 会收到一条 `*vivid.OnLaunch` 消息，可用于初始化。
+After successful creation, the Actor receives `*vivid.OnLaunch`, which can initialize its state.
 
-## 发送与接收消息
+## Send and receive messages
 
-### Tell（发后即忘）
+### Tell (fire and forget)
 
-`ctx.Tell(recipientRef, "hello")`，不等待回复。
+`ctx.Tell(recipientRef, "hello")` sends without waiting for a reply.
 
-### Ask（请求-响应）
+### Ask (request and response)
 
-`future := ctx.Ask(recipientRef, "ping", 5*time.Second)`，通过 `result, err := future.Result()` 等待回复；对方使用 `ctx.Reply(msg)` 回复。
+`future := ctx.Ask(recipientRef, "ping", 5*time.Second)` returns a Future. Wait with `result, err := future.Result()`; the recipient responds with `ctx.Reply(msg)`.
 
-消息体可以是任意类型（推荐使用结构体以增强类型安全）；通过 `ctx.Message()` 获取当前消息并做类型断言后处理。
+Message bodies can have any type. Structs are recommended for clearer type contracts. Read the current message with `ctx.Message()` and handle it after a type assertion.
 
-## 完整示例
+## Complete example
 
-下面是一个最小可运行示例：创建系统 → 创建根 Actor → 用 Ask 发请求并打印回复。
+This runnable example starts a system, creates a root Actor, sends an Ask request, and prints the reply:
 
 ```go
 package main
@@ -156,6 +156,6 @@ func main() {
 }
 ```
 
-<Callout type="info" title="说明">
-`ActorSystem` 与 `ActorContext` 均提供 `Tell`、`Ask` 等消息能力。在 main 中无 Context，故使用 `system.Ask(ref, message, timeout)`；在 Actor 内部则使用 `ctx.Ask(recipientRef, message, timeout)`。
+<Callout type="info" title="System and Actor context">
+Both `ActorSystem` and `ActorContext` provide `Tell`, `Ask`, and other message operations. In main, use `system.Ask(ref, message, timeout)`; inside an Actor, use `ctx.Ask(recipientRef, message, timeout)`.
 </Callout>

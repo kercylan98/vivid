@@ -1,18 +1,18 @@
 ---
-title: 业务备份与灾难恢复
-description: 运维工具统一备份虚拟 Actor 状态和 KV，离线恢复到新集群
+title: Business backup and disaster recovery
+description: Back up virtual Actor state and KV together with administration tools, then restore offline into a new cluster
 ---
 
-`pkg/clusteradmin` 提供独立的离线运维工具，供部署程序和维护人员执行灾备。业务 Actor 与 Store 不提供备份操作。先停止选定协调副本，保留完整节点目录，再用该副本的原始集群配置导出：
+`pkg/clusteradmin` provides separate offline disaster recovery tools for deployment programs and operators. Business Actors and Store do not expose backup operations. Stop the selected coordination replica, retain its complete node directory, and export with that replica's original cluster configuration:
 
 ```go
-// 引入 github.com/kercylan98/vivid/pkg/clusteradmin。
+// Import github.com/kercylan98/vivid/pkg/clusteradmin.
 err := clusteradmin.ExportBackup("business.backup", sourceCluster)
 ```
 
-`sourceCluster` 是 `*vivid.ActorSystemClusterOptions`，包含原始名称、协调成员表、初始角色以及该副本的 `Coordination.NodeID` 和 `Coordination.Path`。导出要求 WAL 已存在且未被占用，`Create` 不影响导出。工具加载快照并回放该副本持久化的已提交日志，从同一个已提交状态点保存虚拟 Actor 最近提交的完整快照和全部 KV 命名空间，包括空值；已删除的记录不导出。副本可能落后于原组；离线导出不联络多数派，不保证包含原组最新数据，也不保存未提交写入或尚未通过 `VirtualStateSaver` 提交的内存状态。
+`sourceCluster` is a `*vivid.ActorSystemClusterOptions` containing the original name, coordination member table, initial roles, and the replica's `Coordination.NodeID` and `Coordination.Path`. Export requires an existing WAL that is not in use; `Create` does not affect export. The tool loads the snapshot and replays this replica's durable committed log. From one committed state point, it saves the latest committed complete virtual Actor snapshots and every KV namespace, including empty values; deleted records are excluded. The replica may lag behind the original group. Offline export does not contact a majority or guarantee the latest group data, and excludes uncommitted writes and in-memory state not yet committed through `VirtualStateSaver`.
 
-灾备时选择从未使用的新集群名称、新成员地址和独立 WAL 路径，为每个初始协调节点使用**同一份备份**及相同的新名称、成员表和初始角色分别恢复：
+For disaster recovery, choose a never-used cluster name, new member addresses, and independent WAL paths. Restore each initial coordination node using **the same backup** and identical new name, member table, and initial roles:
 
 ```go
 targetCluster := vivid.NewActorSystemClusterOptions(
@@ -34,10 +34,10 @@ system := bootstrap.NewActorSystem(
     vivid.WithActorSystemClusterOptions(func(o *vivid.ActorSystemClusterOptions) {
         *o = *targetCluster
     }),
-    // 按原 kind 注册实现 StatefulVirtualActor 的业务 Provider。
+    // Register business Providers implementing StatefulVirtualActor under the original kinds.
 )
 ```
 
-恢复拒绝与备份来源相同的集群名称、Learner 的首次引导凭据及已有 WAL，不能注入运行节点。新组仅保留虚拟 Actor 逻辑身份与快照、KV 命名空间与键值；旧归属、托管会话、代次、成员变更、任期和选票不延续。KV 版本重置，必须在新组重新读取后进行 CAS 或条件删除，不沿用旧组版本。以 `Create: false` 启动这些节点后，等待新组形成多数派，按原 kind/name 或 KV 命名空间与键访问；`OnRestoreVirtualState` 收到恢复内容，新的激活取得新组代次。所有发送节点同步改用新集群声明。原组与新组之间的外部存储隔离、流量切换和副作用去重由应用负责；代次不能跨两个组比较。
+Restore rejects the source cluster name, first-bootstrap credentials for a Learner, and an existing WAL. It cannot inject state into a running node. The new group retains only virtual Actor logical identities and snapshots, and KV namespaces, keys, and values. It does not retain ownership, hosting sessions, generations, membership changes, terms, or votes. KV revisions reset: read them again in the new group before CAS or conditional deletion, and never reuse old revisions. Start these nodes with `Create: false`, wait for the new group to form a majority, then access the original kind/name or KV namespace/key. `OnRestoreVirtualState` receives the restored content; new activations receive new-group generations. Update the cluster declaration on every sending node. The application is responsible for isolating external storage between old and new groups, switching traffic, and deduplicating side effects. Generations cannot be compared across the two groups.
 
-虚拟状态和 KV 分别遵守各自容量限制；KV 满额不阻止恢复时登记新组成员。备份和恢复都校验格式、校验和、条数与容量。备份不覆盖已有文件；恢复先刷盘完整快照和候选 WAL，最后无覆盖发布最终 WAL 名称作为恢复入口。发布前中断可能留下未引用文件，发布后即能恢复完整初始状态；返回 I/O 错误时最终入口可能已经发布，应保留目录并检查，不能据此清空重建。校验和用于发现损坏，不提供认证；备份应通过可信通道保存和传递。这些边界不代替文件系统和存储设备的持久化承诺。
+Virtual state and KV retain their separate capacity limits. Full KV capacity does not prevent registration of the restored group's members. Both backup and restore validate format, checksums, record counts, and capacity. Backup never overwrites an existing file. Restore first syncs a complete snapshot and candidate WAL, then publishes the final WAL name without replacement as the recovery entry point. Interruption before publication may leave unreferenced files; after publication, the complete initial state is recoverable. An I/O error may be returned after the final entry point has been published. Preserve and inspect the directory instead of clearing it and recreating it. Checksums detect corruption and do not authenticate data; store and transfer backups through trusted channels. These boundaries do not replace filesystem or storage-device durability commitments.

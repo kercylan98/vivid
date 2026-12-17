@@ -1,4 +1,6 @@
 {
-  "title": "连接认证",
-  "pages": ["join-auth"]
+  "title": "Connection authentication",
+  "pages": [
+    "join-auth"
+  ]
 }

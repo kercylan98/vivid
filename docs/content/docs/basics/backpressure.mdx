@@ -1,54 +1,54 @@
 ---
-title: 背压与过载保护
-description: Actor 有界邮箱、本地准入检查与可靠通道的流量额度
+title: Backpressure and overload protection
+description: Bounded Actor mailboxes, local admission checks, and reliable-channel flow limits.
 ---
 
-持续发送快于处理时，需要限制积压并将拒绝传回上游。Vivid 提供可选有界 Actor 邮箱，以及 [Topic](/docs/cluster/pubsub)、[可靠通道](/docs/basics/reliable-delivery) 和 [Stream](/docs/basics/streams) 中的有界消费方式。
+When producers continuously outpace consumers, accumulation must be bounded and rejection propagated upstream. Vivid offers optional bounded Actor mailboxes and bounded consumption through [Topics](/docs/cluster/pubsub), [reliable channels](/docs/basics/reliable-delivery), and [Streams](/docs/basics/streams).
 
-## 有界 Actor 邮箱
+## Bounded Actor mailboxes
 
 ```go
 worker, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
-    // 业务处理。
+    // Business logic.
 }), vivid.WithActorMailboxCapacity(128))
 ```
 
-容量为 1–32768 条，包含排队和正在执行的普通消息；零保持默认无界邮箱。暂停期间仍计算积压。系统消息和终止消息不占普通额度，避免满队列阻止停止、监督或其他生命周期操作。该容量不限制 Stash、用户异步任务、系统消息或单条消息的字节大小。
+Capacity is 1–32768 ordinary messages, counting both queued and currently executing messages; zero retains the default unbounded mailbox. Paused messages still count. System and termination messages do not consume ordinary capacity, so a full queue cannot prevent stopping, supervision, or lifecycle operations. This limit does not bound Stash, user async tasks, system messages, or individual message size in bytes.
 
-队列满时：
+When full:
 
-| 入口 | 行为 |
+| Entry point | Behavior |
 | --- | --- |
-| 本地 `TryTell(ref, message)` | 返回 `ErrorMailboxOverloaded`，本次未入队 |
-| `Ask` | Future 返回 `ErrorMailboxOverloaded`；远程拒绝通过现有 Remoting 返回 |
-| `Tell` / `TellSelf` | 不等待容量，拒绝事件进入死信 |
-| Topic / 可靠消费者的 Actor 转发 | 保留当前有界事件等待邮箱容量，不丢弃后继续取下一条 |
+| Local `TryTell(ref, message)` | Returns `ErrorMailboxOverloaded`; this message was not enqueued |
+| `Ask` | Its Future returns `ErrorMailboxOverloaded`; remote rejection uses existing Remoting replies |
+| `Tell` / `TellSelf` | Does not wait for capacity; rejection becomes a dead letter |
+| Actor forwarding by Topic / reliable consumers | Retains the current bounded event until mailbox capacity is available, without dropping it and taking the next event |
 
-成功入队只表示接纳，处理前终止或副作用失败仍需业务约定。[Ask 超时](/docs/basics/message-delivery) 和远程错误的结果边界保持原有语义，网络丢失拒绝回复时不能据此认定业务未执行。
+Enqueue success means admission only. Termination before handling and failed side effects still require application agreements. Existing [Ask timeout](/docs/basics/message-delivery) and remote error semantics apply: losing a rejection reply over the network does not establish that business logic never ran.
 
-## 本地检查准入
+## Local admission checks
 
 ```go
 if err := system.TryTell(worker, job); err != nil {
     if errors.Is(err, vivid.ErrorMailboxOverloaded) {
-        // 本次没有入队：停止读取上游、按预算退避，或向请求方返回忙。
+        // Not enqueued: stop reading upstream, back off within budget, or report busy.
     }
     return err
 }
 ```
 
-Actor 内同样可用 `ctx.TryTell`。它只支持本系统当前存活的本地物理 Actor；远程及虚拟逻辑引用返回参数错误。跨节点需要确认和重传时使用可靠通道；虚拟 Actor 的普通 Ask 继续通过现有路由并返回过载拒绝。
+Actors can also use `ctx.TryTell`. It supports only currently live local physical Actors in the same system. Remote and virtual logical references return an argument error. Use reliable channels for cross-node acknowledgment and retransmission. Ordinary Ask to virtual Actors continues through existing routing and reports overload rejection.
 
-虚拟 Actor 可通过 `NewFixedOptionActor` 返回 `WithActorMailboxCapacity` 设置自己的默认邮箱容量。拒绝不会增加其待处理计数或改变归属；跨节点路由使用 `ErrorVirtualRouteOverloaded`。虚拟宿主需要框架邮箱，不支持替换为自定义邮箱。
+A virtual Actor can return `WithActorMailboxCapacity` through `NewFixedOptionActor` to set its default mailbox capacity. Rejection does not increase pending counts or change ownership. Cross-node routing uses `ErrorVirtualRouteOverloaded`. Virtual hosts require a framework mailbox and do not support custom replacements.
 
-普通 Actor 的自定义邮箱可以实现 `vivid.AdmissionMailbox` 提供 TryEnqueue；未实现时 TryTell 返回 `ErrorMailboxAdmissionUnsupported`。自定义邮箱不能与 WithActorMailboxCapacity 同时配置，容量和生命周期调度由自定义实现负责。Topic 与可靠消费者向未实现准入接口的自定义邮箱继续使用其 Enqueue 语义；需要同步容量检查时，自定义实现应提供 AdmissionMailbox。
+Custom mailboxes for ordinary Actors can implement `vivid.AdmissionMailbox` and `TryEnqueue`; otherwise TryTell returns `ErrorMailboxAdmissionUnsupported`. Custom mailboxes cannot be combined with WithActorMailboxCapacity and own their capacity and lifecycle scheduling. Topic and reliable consumers retain Enqueue semantics for custom mailboxes without admission support; implement AdmissionMailbox when synchronous capacity checks are needed.
 
-## 可靠通道与流
+## Reliable channels and streams
 
-可靠通道在发送端限制已接纳的待发条数和编码字节，在接收端保留未确认额度；生产者取得额度后才投递。慢消费者不会让同一生产者继续向远端堆积新事件，超出的输入留在有界待发队列。接收者 Confirm、发送者获得确认后，上游才继续推进。
+Reliable channels limit admitted pending messages and encoded bytes on the sender and retain unconfirmed capacity on the receiver. A producer delivers only after obtaining capacity. A slow consumer prevents that producer from accumulating more remote events; excess input stays in a bounded pending queue. Upstream progresses after the receiver calls Confirm and the sender receives acknowledgment.
 
-`Stream.ToDelivery` 按业务确认消费；`Stream.ToActor` 按 Reply 消费；`Buffer` 和 `MapAsync` 只提供显式有限预取。为异步回调增加并发时，仍需考虑单条对象大小与外部服务容量。
+`Stream.ToDelivery` consumes according to business confirmation; `Stream.ToActor` consumes according to Reply. `Buffer` and `MapAsync` provide explicit, finite prefetch. Increasing async callback concurrency still requires accounting for object sizes and external service capacity.
 
-不要在 Actor 消息线程里等待自身消费或等待对方队列腾空，这会阻止释放容量。也不要在收到过载时无限启动 goroutine 重试；让已有任务停止读取上游，保持同一请求预算及消息身份。
+Do not wait in an Actor's message thread for its own consumption or for another queue to free space: that blocks capacity release. Do not create unbounded retry goroutines on overload. Stop upstream reads in existing tasks and preserve the same request budget and message identity.
 
-Actor 内发起的异步请求、任务和延迟回复可通过[异步业务入口](/docs/basics/async-business)设置共享在途额度。该额度与普通邮箱容量分开，已接纳操作的结果不会因普通邮箱满而失去续接机会。
+Async requests, tasks, and deferred replies started inside Actors can share an in-flight limit through the [async entry point](/docs/basics/async-business). This quota is separate from ordinary mailbox capacity; admitted results retain their continuation opportunity even when the ordinary mailbox fills.

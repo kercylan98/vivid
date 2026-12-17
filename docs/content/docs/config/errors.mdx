@@ -1,45 +1,43 @@
 ---
-title: 错误处理
-description: vivid 错误体系、错误码与错误链、errors.Is/As 判定与预定义错误码一览
+title: Error Handling
+description: Vivid error codes, error chains, errors.Is/As, and predefined errors
 ---
 
-Vivid 使用 **`*vivid.Error`** 表示框架内可序列化、带错误码与错误链的异常。可与 Go 标准库 **errors.Is**、**errors.As** 配合做精确判定或统一兜底。本文说明错误类型的设计、判定方式、错误链与 cause 的含义，以及预定义错误码分类。监督与故障上报见 [监督策略](/docs/config/supervision)、[主动上报故障（Failed）](/docs/config/supervision#主动上报故障failed)。
+Vivid uses **`*vivid.Error`** for serializable framework errors with codes and error chains. Use standard-library **errors.Is** and **errors.As** for precise matching or common fallback handling. For supervision and fault reporting, see [Supervision](/docs/config/supervision) and [Failed](/docs/config/supervision#reporting-faults-with-failed).
 
-## 概述
+## Overview
 
-| 特性 | 说明 |
-|------|------|
-| **错误码（code）** | 每个错误对应唯一 `int32`，用于日志、监控与跨进程/节点一致识别；可序列化传播。 |
-| **可读描述（message）** | 人类可读说明，出现在 `Error()` 字符串中；序列化时一并传输。 |
-| **错误链** | 支持通过 **With(err)** 包装底层错误，实现 **Unwrap**，便于 **errors.Is** / **errors.As** 递归匹配。 |
-| **与标准库一致** | 实现 `error` 接口及 **Is** / **As** / **Unwrap**，与 `errors` 包行为一致。 |
+| Feature | Description |
+|---|---|
+| **code** | A unique `int32` for consistent identification in logs, monitoring, and across processes or nodes; serializable. |
+| **message** | A human-readable description included in `Error()` and serialization. |
+| **Error chain** | **With(err)** wraps a cause and **Unwrap** exposes it for recursive **errors.Is** / **errors.As** matching. |
+| **Standard library support** | Implements `error`, **Is**, **As**, and **Unwrap**. |
 
-因此你可以：按**错误码**做细粒度处理或监控；用 **errors.Is(err, vivid.ErrorXxx)** 做语义判定；用 **errors.Is(err, vivid.ErrorNotFound)** 等做统一兜底。
+Handle individual codes with **errors.Is(err, vivid.ErrorXxx)**, or use common categories such as **errors.Is(err, vivid.ErrorNotFound)**.
 
-## 核心类型：*vivid.Error
+## The *vivid.Error type
 
-**`*vivid.Error`** 是框架内错误的统一表示，可在分布式环境中序列化传播（仅 **code** 与 **msg** 参与序列化；包装的底层错误不参与，反序列化时通过 **QueryError(code)** 还原为注册的 `*Error` 实例）。
+Only **code** and **msg** are serialized. Wrapped underlying errors are not transmitted. Decoding uses **QueryError(code)** to restore the registered `*Error` instance.
 
-### 常用方法与行为
+| Method | Behavior |
+|---|---|
+| **GetCode() int32** | Returns the error code. |
+| **GetMessage() string** | Returns the message without the `[vivid: code]` prefix. |
+| **Error() string** | Returns `[vivid: <code>] <msg>`. |
+| **With(err error) \*Error** | Creates a new error wrapping **err**; **Unwrap()** returns **err** for recursive matching. |
+| **WithMessage(msg string) \*Error** | Appends a description without changing the code; **Unwrap()** returns the receiver. |
 
-| 方法 / 行为 | 说明 |
-|-------------|------|
-| **GetCode() int32** | 返回错误码，用于日志、监控或跨节点一致判定。 |
-| **GetMessage() string** | 返回可读描述（不含 `[vivid: code]` 前缀）。 |
-| **Error() string** | 实现 `error` 接口，格式为 `[vivid: <code>] <msg>`。 |
-| **With(err error) \*Error** | 包装底层错误 **err**，生成新 `*Error`；**Unwrap()** 返回 **err**，**errors.Is** / **errors.As** 会沿链递归。 |
-| **WithMessage(msg string) \*Error** | 在原有描述后追加说明，不改变错误码；**Unwrap()** 返回接收者自身。 |
+### Matching with errors.Is and errors.As
 
-### 判定方式：errors.Is 与 errors.As
-
-使用标准库 **errors.Is** 判断“是否等同于某预定义错误”；使用 **errors.As** 将错误断言为 **\*vivid.Error** 后读取 **code** 或 **message**：
+Use **errors.Is** to match a predefined error and **errors.As** to read a **\*vivid.Error**:
 
 ```go
 if errors.Is(err, vivid.ErrorActorAlreadyExists) {
-    // 同父下名称重复
+    // Duplicate name under the same parent.
 }
 if errors.Is(err, vivid.ErrorFutureTimeout) {
-    // Ask 超时
+    // Ask timed out.
 }
 var vividErr *vivid.Error
 if errors.As(err, &vividErr) {
@@ -48,176 +46,156 @@ if errors.As(err, &vividErr) {
 }
 ```
 
-## 错误链与 cause（统一兜底）
+## Error chains and common causes
 
-部分预定义错误在**注册时**就挂载了底层 **cause**，形成一条短链。这样做的目的是：**保持该错误的 code 与 message 不变**，同时让 **errors.Is** 能同时命中**具体错误**和**父类错误**，便于统一兜底。
+Some predefined errors receive a **cause at registration**. Their code and message remain unchanged, while **errors.Is** matches both the specific error and its broader category.
 
-例如：**ErrorRefNilAgent**（AgentRef 为 nil）在语义上属于“资源不存在”，因此注册时挂载 **ErrorNotFound** 为 cause。返回给调用方的仍是 **code=130005**、**message=agent ref is nil**，但 **errors.Is(err, vivid.ErrorRefNilAgent)** 与 **errors.Is(err, vivid.ErrorNotFound)** **均为 true**。
-
-概念关系如下：
+For example, **ErrorRefNilAgent** has **ErrorNotFound** as its cause. The returned error still has **code=130005** and **message=agent ref is nil**, but both **errors.Is(err, vivid.ErrorRefNilAgent)** and **errors.Is(err, vivid.ErrorNotFound)** return true.
 
 <Mermaid diagram={`flowchart LR
-  subgraph 调用方拿到的 err
+  subgraph Returned error
     E["*Error<br/>code=130005<br/>msg=agent ref is nil"]
   end
   E -->|Unwrap| N["ErrorNotFound<br/>code=100000"]
   E --> M1["errors.Is(err, ErrorRefNilAgent) ✓"]
   E --> M2["errors.Is(err, ErrorNotFound) ✓"]
-`} title="ErrorRefNilAgent 的错误链：同一 err 可同时命中具体错误与父类" />
+`} title="An error can match both its specific code and its category" />
 
-### 两类父类错误
+| Category | Meaning | Examples |
+|---|---|---|
+| **ErrorNotFound** | Missing resource | **ErrorRefEmpty**, **ErrorRefNilAgent** |
+| **ErrorIllegalArgument** | Invalid argument or format | **ErrorRefFormat**, **ErrorRefInvalidAddress**, **ErrorRefInvalidPath**, **ErrorFutureInvalid**, **ErrorInvalidMessageLength**, **ErrorCronParse** |
 
-| 父类 | 含义 | 会同时命中该父类的具体错误（示例） |
-|------|------|----------------------------------------|
-| **ErrorNotFound** | 资源不存在 | **ErrorRefEmpty**、**ErrorRefNilAgent** |
-| **ErrorIllegalArgument** | 参数无效或格式不合法 | **ErrorRefFormat**、**ErrorRefInvalidAddress**、**ErrorRefInvalidPath**、**ErrorFutureInvalid**、**ErrorInvalidMessageLength**、**ErrorCronParse** |
+This supports either specific handling or common fallbacks, such as HTTP 404 for **ErrorNotFound** and 400 for **ErrorIllegalArgument**.
 
-因此可以按需编写：**细粒度**逻辑（如针对 **ErrorRefNilAgent** 单独提示）或**粗粒度**兜底（如对所有 **ErrorNotFound** 统一返回 404、对所有 **ErrorIllegalArgument** 统一返回 400）。
-
-### 判定流程示意
-
-**errors.Is(err, target)** 会沿 **Unwrap** 链递归：先看当前节点是否与 **target** 匹配（对 **\*Error** 比较 **code**），若不匹配且存在 **Unwrap()**，则对底层错误继续 **Is**。因此“带 cause 的预定义错误”会同时匹配自身与 cause。
+**errors.Is(err, target)** walks the **Unwrap** chain. It checks the current error first (**\*Error** compares codes), then continues to the cause if needed.
 
 <Mermaid diagram={`flowchart TB
-  A["errors.Is(err, target)"] --> B{"当前错误与 target 匹配?"}
-  B -->|*Error: code 相同| Y["返回 true"]
-  B -->|否| C{"存在 Unwrap?"}
-  C -->|是| R["对 Unwrap 结果递归 Is"]
+  A["errors.Is(err, target)"] --> B{"Current error matches target?"}
+  B -->|*Error: same code| Y["Return true"]
+  B -->|No| C{"Has Unwrap?"}
+  C -->|Yes| R["Match the unwrapped error"]
   R --> B
-  C -->|否| N["返回 false"]
-`} title="errors.Is 沿错误链递归匹配" />
+  C -->|No| N["Return false"]
+`} title="errors.Is follows the error chain" />
 
-## 预定义错误码一览
+## Predefined error codes
 
-预定义错误按**功能领域**分组，错误码按区间划分，与代码中 **RegisterError** 一致，便于查找与扩展。完整列表与错误码见 [pkg.go.dev - vivid](https://pkg.go.dev/github.com/kercylan98/vivid#pkg-variables)。
+Codes are grouped by domain and match **RegisterError** in the source. See the complete [pkg.go.dev list](https://pkg.go.dev/github.com/kercylan98/vivid#pkg-variables).
 
-### 系统与运行时
+### System and runtime
 
-ActorSystem 生命周期、重复启停及通用“资源不存在”。
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| -1 | **ErrorException** | Unclassified internal exception | — |
+| 100000 | **ErrorNotFound** | Missing resource, such as an unknown scheduler reference | — |
+| 100001 | **ErrorActorSystemAlreadyStarted** | Repeated Start | — |
+| 100002 | **ErrorActorSystemAlreadyStopped** | Stop after completion, or an attempt to restart | — |
+| 100003 | **ErrorActorSystemStartFailed** | Startup failed | — |
+| 100004 | **ErrorActorSystemStopFailed** | This shutdown wait timed out; shutdown continues | — |
+| 100005 | **ErrorActorSystemNotStarted** | Stop before startup | — |
+| 100006 | **ErrorActorSystemStopped** | System has stopped | — |
 
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| -1 | **ErrorException** | 未分类内部异常 | — |
-| 100000 | **ErrorNotFound** | 资源不存在（如调度器 Cancel 时指定 reference 不存在） | — |
-| 100001 | **ErrorActorSystemAlreadyStarted** | 重复调用 Start | — |
-| 100002 | **ErrorActorSystemAlreadyStopped** | 停止完成后重复调用 Stop，或尝试重新 Start | — |
-| 100003 | **ErrorActorSystemStartFailed** | 系统启动失败 | — |
-| 100004 | **ErrorActorSystemStopFailed** | 本次停止等待超时，后台继续关闭 | — |
-| 100005 | **ErrorActorSystemNotStarted** | 未启动时调用 Stop | — |
-| 100006 | **ErrorActorSystemStopped** | 系统已停止 | — |
+### Actors and lifecycle
 
-### Actor 与生命周期
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| 100100 | **ErrorActorDeaded** | Actor has died, such as creation under a dead parent | — |
+| 100101 | **ErrorActorAlreadyExists** | Duplicate name under a parent | — |
+| 100102 | **ErrorActorSpawnFailed** | Actor creation failed | — |
+| 100103 | **ErrorActorPrelaunchFailed** | Prelaunch failed | — |
 
-Actor 创建、预启动及存活状态。
+### Futures and messages
 
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| 100100 | **ErrorActorDeaded** | Actor 已死亡（如在已死亡父级上创建） | — |
-| 100101 | **ErrorActorAlreadyExists** | 同父下名称重复 | — |
-| 100102 | **ErrorActorSpawnFailed** | Actor 创建失败 | — |
-| 100103 | **ErrorActorPrelaunchFailed** | 预启动（Prelaunch）失败 | — |
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| 110000 | **ErrorFutureTimeout** | Result/Wait timed out without a reply | — |
+| 110001 | **ErrorFutureMessageTypeMismatch** | Reply type differs from the generic declaration | — |
+| 110002 | **ErrorFutureUnexpected** | Unexpected error received | — |
+| 110003 | **ErrorFutureInvalid** | Invalid Future arguments, such as a missing managed task | ErrorIllegalArgument |
+| 110004 | **ErrorInvalidMessageLength** | Invalid message length, such as at the Remoting protocol layer | ErrorIllegalArgument |
+| 110005 | **ErrorReadMessageBuffer** | Message buffer read failed | — |
 
-### Future 与消息
+### Arguments and scheduling
 
-Ask/Result、Future 生命周期及消息长度与缓冲读取。
-
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| 110000 | **ErrorFutureTimeout** | Result/Wait 超时未收到应答 | — |
-| 110001 | **ErrorFutureMessageTypeMismatch** | 应答类型与泛型声明不一致 | — |
-| 110002 | **ErrorFutureUnexpected** | 收到非预期错误 | — |
-| 110003 | **ErrorFutureInvalid** | Future 操作参数无效，如未提供托管任务 | ErrorIllegalArgument |
-| 110004 | **ErrorInvalidMessageLength** | 消息长度非法（如 Remoting 协议层） | ErrorIllegalArgument |
-| 110005 | **ErrorReadMessageBuffer** | 读消息缓冲失败 | — |
-
-### 参数与调度
-
-调用参数不合法及调度器（如 Cron）解析失败。
-
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| 120000 | **ErrorIllegalArgument** | 参数无效或缺失 | — |
-| 120001 | **ErrorCronParse** | Cron 表达式解析失败 | ErrorIllegalArgument |
-| 120002 | **ErrorScheduledTaskExpired** | 调度表达式没有未来触发时间 | — |
-| 120005 | **ErrorScheduledTaskAlreadyExists** | 当前调度器已保留同名任务 | — |
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| 120000 | **ErrorIllegalArgument** | Invalid or missing argument | — |
+| 120001 | **ErrorCronParse** | Cron expression parsing failed | ErrorIllegalArgument |
+| 120002 | **ErrorScheduledTaskExpired** | Schedule has no future firing time | — |
+| 120005 | **ErrorScheduledTaskAlreadyExists** | This scheduler already holds the task name | — |
 
 ### ActorRef
 
-ActorRef 解析、格式及 Agent 引用。
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| 130001 | **ErrorRefEmpty** | Empty ActorRef | ErrorNotFound |
+| 130002 | **ErrorRefFormat** | Invalid ActorRef format; address and path are required | ErrorIllegalArgument |
+| 130003 | **ErrorRefInvalidAddress** | Invalid address | ErrorIllegalArgument |
+| 130004 | **ErrorRefInvalidPath** | Invalid path | ErrorIllegalArgument |
+| 130005 | **ErrorRefNilAgent** | Nil AgentRef | ErrorNotFound |
 
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| 130001 | **ErrorRefEmpty** | ActorRef 为空 | ErrorNotFound |
-| 130002 | **ErrorRefFormat** | ActorRef 格式错误（须包含 address 与 path） | ErrorIllegalArgument |
-| 130003 | **ErrorRefInvalidAddress** | 地址非法 | ErrorIllegalArgument |
-| 130004 | **ErrorRefInvalidPath** | 路径非法 | ErrorIllegalArgument |
-| 130005 | **ErrorRefNilAgent** | AgentRef 为 nil | ErrorNotFound |
+### Remoting
 
-### 远程通信
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| 140000 | **ErrorRemotingStopped** | Remoting stopped | — |
+| 140001 | **ErrorRemotingListen** | Listen failed | ErrorException |
+| 140002 | **ErrorRemotingAccept** | Accept failed | ErrorException |
+| 140003 | **ErrorRemotingEndpointUnableToCreate** | Endpoint creation failed | ErrorActorSpawnFailed |
+| 140004 | **ErrorRemotingEndpointSendData** | Sending to remote endpoint failed | — |
+| 140005 | **ErrorRemotingHandshake** | Remote handshake negotiation failed | — |
+| 140006 | **ErrorRemotingDialQueueFull** | Outbound dial queue is full | — |
+| 140007 | **ErrorRemotingPendingEnvelopsFull** | Pending remote envelopes for one address are full | — |
+| 140008 | **ErrorRemotingTotalPendingEnvelopsFull** | System-wide pending remote envelopes are full | — |
 
-跨节点消息发送、编解码、握手与处理。
+### Cluster
 
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| 140000 | **ErrorRemotingStopped** | 远程通信已停止 | — |
-| 140001 | **ErrorRemotingListen** | 监听失败 | ErrorException |
-| 140002 | **ErrorRemotingAccept** | 接受连接失败 | ErrorException |
-| 140003 | **ErrorRemotingEndpointUnableToCreate** | 无法创建端点 | ErrorActorSpawnFailed |
-| 140004 | **ErrorRemotingEndpointSendData** | 发送数据到远程端点失败 | — |
-| 140005 | **ErrorRemotingHandshake** | 与远程端点握手协商失败 | — |
-| 140006 | **ErrorRemotingDialQueueFull** | 出站拨号等待队列已满 | — |
-| 140007 | **ErrorRemotingPendingEnvelopsFull** | 单地址待发送远程信封已满 | — |
-| 140008 | **ErrorRemotingTotalPendingEnvelopsFull** | 系统待发送远程信封总量已满 | — |
+See [Cluster Errors](/docs/cluster/errors).
 
-### 集群
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| 170000 | **ErrorGossipScheduleFailed** | Gossip scheduling failed | — |
+| 170001 | **ErrorGossipRequires** | Required component such as Remoting is missing | ErrorNotFound |
+| 170002 | **ErrorClusterNotEnabled** | Member query or readiness wait without an enabled cluster | — |
+| 170003 | **ErrorClusterJoinFailed** | No available seed completed a valid join | — |
 
-集群启动、初始加入及未启用时的调用。详细说明见 [集群错误](/docs/cluster/errors)。
+### Virtual Actor routing
 
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| 170000 | **ErrorGossipScheduleFailed** | Gossip 调度失败 | — |
-| 170001 | **ErrorGossipRequires** | 缺少 Remoting 等必要组件 | ErrorNotFound |
-| 170002 | **ErrorClusterNotEnabled** | 未启用集群时查询成员或等待就绪 | — |
-| 170003 | **ErrorClusterJoinFailed** | 所有可用种子均未完成有效加入 | — |
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| 160003 | **ErrorVirtualRouteUnavailable** | Cannot resolve or confirm the virtual target for this operation | — |
+| 160004 | **ErrorVirtualRouteOverloaded** | Sender's in-flight logical delivery limit reached | — |
+| 160005 | **ErrorVirtualOutcomeUnknown** | Activation, delivery, or ownership write outcome is unknown; do not retry automatically | — |
+| 160006 | **ErrorVirtualOwnershipConflict** | Ownership comparison failed | — |
+| 160007 | **ErrorVirtualActorsDraining** | Node no longer accepts virtual activations or business messages | — |
 
-### 虚拟 Actor 路由
+### Coordination nodes
 
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| 160003 | **ErrorVirtualRouteUnavailable** | 本次无法解析或确认虚拟目标 | — |
-| 160004 | **ErrorVirtualRouteOverloaded** | 发送端在途逻辑投递达到上限 | — |
-| 160005 | **ErrorVirtualOutcomeUnknown** | 激活、投递或归属写入结果未知，不可据此自动重试 | — |
-| 160006 | **ErrorVirtualOwnershipConflict** | 归属比较失败 | — |
-| 160007 | **ErrorVirtualActorsDraining** | 本节点不再接纳虚拟激活或业务 | — |
+See [Coordination](/docs/cluster/coordination) for configuration and usage boundaries.
 
-### 协调节点
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| 180000 | **ErrorCoordinationNotEnabled** | Managed coordination is disabled | — |
+| 180001 | **ErrorCoordinationUnavailable** | Node is uninitialized or failed; preserves the underlying cause | — |
+| 180002 | **ErrorCoordinationNotLeader** | Current Leader did not accept the management request | — |
+| 180003 | **ErrorCoordinationConflict** | Expected configuration version or registered target identity conflicts | — |
+| 180004 | **ErrorCoordinationChangeInProgress** | A management request of this kind or configuration change is unfinished | — |
+| 180005 | **ErrorCoordinationLearnerNotReady** | Current Leader has not confirmed that the Learner caught up | — |
+| 180006 | **ErrorCoordinationMemberNotRegistered** | Target is not eligible for configuration changes | — |
+| 180007 | **ErrorCoordinationOutcomeUnknown** | Started management operation may have taken effect; query first | — |
+| 180008 | **ErrorCoordinationTimeout** | Management request wait timed out | — |
+| 180009 | **ErrorCoordinationOverloaded** | Management operation or storage capacity exhausted | — |
 
-托管配置与使用边界见[协调节点](/docs/cluster/coordination)。
+### Asynchronous business logic
 
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| 180000 | **ErrorCoordinationNotEnabled** | 未启用托管协调节点 | — |
-| 180001 | **ErrorCoordinationUnavailable** | 协调节点尚未初始化或已失败；保留底层原因 | — |
-| 180002 | **ErrorCoordinationNotLeader** | 管理请求未由当前 Leader 接纳 | — |
-| 180003 | **ErrorCoordinationConflict** | 预期配置版本或已登记目标身份冲突 | — |
-| 180004 | **ErrorCoordinationChangeInProgress** | 尚有同类管理请求或配置变更未完成 | — |
-| 180005 | **ErrorCoordinationLearnerNotReady** | 待晋升 Learner 尚未由本任 Leader 确认追平 | — |
-| 180006 | **ErrorCoordinationMemberNotRegistered** | 目标尚未取得配置变更资格 | — |
-| 180007 | **ErrorCoordinationOutcomeUnknown** | 已开始的管理操作可能生效，须先查询 | — |
-| 180008 | **ErrorCoordinationTimeout** | 管理请求等待超时 | — |
-| 180009 | **ErrorCoordinationOverloaded** | 管理操作或存储容量不足 | — |
+See [Asynchronous Business Logic](/docs/basics/async-business).
 
-### 异步业务编程
+| Code | Variable | Meaning | Cause |
+|---|---|---|---|
+| 220000 | **ErrorAsyncOverloaded** | Actor or shared node asynchronous quota is full; operation did not start | — |
+| 220001 | **ErrorAsyncClosed** | Owning Actor's lifecycle ended or is closing | — |
+| 220002 | **ErrorAsyncCompleted** | Deferred reply handle already completed | — |
+| 220003 | **ErrorAsyncMailboxUnsupported** | Mailbox does not support this continuation method | — |
 
-使用方式见[异步业务编程](/docs/basics/async-business)。
-
-| 代码 | 变量名 | 说明 | 父类 |
-|------|--------|------|------|
-| 220000 | **ErrorAsyncOverloaded** | Actor 或节点共享异步额度已满，操作未发起 | — |
-| 220001 | **ErrorAsyncClosed** | 所属 Actor 生命周期已结束或进入收尾 | — |
-| 220002 | **ErrorAsyncCompleted** | 延迟回复句柄已经完成 | — |
-| 220003 | **ErrorAsyncMailboxUnsupported** | 邮箱不支持该异步续接方式 | — |
-
----
-
-**RegisterError** 用于在包 init 或启动阶段注册自定义错误码，供跨节点一致识别；可选 **optionalCauses** 在注册时挂载父类错误，不改变 code 与 message，仅便于 **errors.Is** / **errors.As** 命中。
+**RegisterError** registers custom codes during package init or startup for consistent cross-node identification. Optional **optionalCauses** attach category errors at registration without changing code or message, enabling **errors.Is** / **errors.As** matches.

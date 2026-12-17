@@ -1,0 +1,91 @@
+---
+title: 消息投递
+description: 发后即忘（Tell）与请求-响应（Ask/Future）两种投递方式及用法。
+---
+
+本文介绍两种基础投递方式：**Tell**（发后即忘，含 TellSelf）与 **Ask**（请求-响应，配合 Reply 与 Future）。进阶能力见文末相关专题。
+
+<Mermaid diagram={`flowchart LR
+  A[发送方] -->|ctx.Tell| B[目标邮箱]
+  B --> C[目标 OnReceive]
+`} title="Tell（发后即忘）" />
+
+<Mermaid diagram={`flowchart LR
+  A[发送方] -->|ctx.Ask| B[目标邮箱]
+  B --> C[目标 OnReceive]
+  C -->|ctx.Reply| D[Future.Result]
+  D --> A
+`} title="Ask（请求-响应）" />
+
+## Tell / TellSelf
+
+**Tell** 异步发往目标，不等待、不保证对方一定处理；目标不存在或已终止时进入[死信](/zh/docs/basics/death-letter)。
+
+```go
+ctx.Tell(recipientRef, myMessage)
+```
+
+**TellSelf** 向自身投递，等价于 `Tell(ctx.Ref(), message)`，由框架优化直接入队，用于本处理完成后触发下一阶段或拆成多步消息。
+
+```go
+ctx.TellSelf(nextPhaseMessage)
+```
+
+### 性能与内存
+
+本地 Actor 使用默认邮箱时，框架自动优化消息入队与批量处理，无需额外配置；自定义邮箱和远程投递按各自路径处理。`BenchmarkContext_Tell` 测量异步投递开销，不代表消息处理完成的端到端延迟，实际结果取决于机器、消息负载和运行环境。
+
+默认邮箱的普通消息信封按 16 条一组分配，已投递的信封不会被覆盖复用。长期暂存或保留一条信封，可能延长同组其余消息引用的存活时间；基准显示的 `0 allocs/op` 是平均后取整的结果，仍然存在按组分配。
+
+默认邮箱为无界队列。持续发送快于消费时，积压会增加内存占用，可以通过 `WithActorMailboxCapacity` 启用[有界邮箱与准入检查](/zh/docs/basics/backpressure)，并根据业务控制发送速度和暂存数量。需要跨节点确认、重传及待发恢复时使用[可靠通道](/zh/docs/basics/reliable-delivery)。
+
+## Ask 与 Reply
+
+<Callout type="tip" title="与 Tell 的区别">
+**Ask** 需要回复时使用：发请求并返回 `Future`，用 `Result()` 等待回复或超时；**Tell** 则发后即忘、不阻塞。
+</Callout>
+
+**Ask** 发请求并返回 **`vivid.Future[Message]`**，用 **Result()** 取回复或超时/错误。接收方在 `OnReceive` 里调用 **Reply(response)** 回复；`ctx.Sender()` 为 nil 时 Reply 被忽略。超时可由 [Actor 配置](/zh/docs/config/actor-config) 或 [Actor System 配置](/zh/docs/config/actor-system-config) 修改，默认 `vivid.DefaultAskTimeout`。
+
+```go
+// Actor 之外可以同步等待；Actor 内使用 Async().Request 或 PipeTo。
+future := system.Ask(recipientRef, request, 5*time.Second)
+result, err := future.Result()
+// 接收方: ctx.Reply(responseMessage)
+```
+
+### Future
+
+Ask 返回的 **Future[Message]** 是异步请求-响应的结果占位，主要方法：
+
+| 方法 | 说明 |
+|------|------|
+| **Result() (T, error)** | 阻塞直到完成或超时/异常，返回结果与错误 |
+| **Wait() error** | 阻塞直到结束，只返回错误，不返回结果 |
+| **Close(err error)** | 主动关闭 Future，标记为完成或失败 |
+
+超时或主动关闭 Future 只结束本次等待，不撤销已经投递的请求；接收方可能继续处理。后续应答不会覆盖已完成的结果。
+
+Actor 收尾期间仍可发起 **Ask**，但不保证目标仍可处理；收尾中新建且未完成的等待，最迟在自身 **OnKilled** 回调结束后的清理中以 **ErrorActorDeaded** 失败。重启同样清理旧实例的等待，新实例可正常发起请求。
+
+所属系统停止完成后，新 **Ask** 直接返回 **ErrorActorSystemStopped**，不会新增等待请求。
+
+---
+
+## 相关专题
+
+- **[可靠投递](/zh/docs/basics/reliable-delivery)**：有界待发、确认重传与可选磁盘恢复。
+- **[背压与过载保护](/zh/docs/basics/backpressure)**：有界 Actor 邮箱、本地 TryTell 和消费额度。
+
+- **[结果转发（PipeTo）](/zh/docs/basics/pipe-to)**：将 Ask 结果转发给指定 Actor。
+- **[死信](/zh/docs/basics/death-letter)**：无法投递时的处理与 DeathLetterEvent 订阅。
+- **[托管异步任务（Entrust）](/zh/docs/basics/entrust)**：在 Actor 内托管异步任务并返回 Future。
+- **[消息暂存（Stash）](/zh/docs/basics/stash)**：消息暂存与恢复。
+- **[调度器](/zh/docs/basics/scheduler)**、**[事件流](/zh/docs/basics/event-stream)**：定时与事件订阅。
+- **[远程通讯](/zh/docs/config/remoting)**：跨节点消息投递。
+- **[可达性检测（Ping）](/zh/docs/config/ping)**：系统级 Ping/Pong 与 RTT。
+- Ask 超时等见 [Actor 配置](/zh/docs/config/actor-config)、[Actor System 配置](/zh/docs/config/actor-system-config)。
+
+## 在 Actor 内等待业务结果
+
+使用 [`ctx.Async().Request`](/zh/docs/basics/async-business) 将结果送回邮箱续接，可取得请求关联 ID、取消句柄和明确的在途容量拒绝。续接保留原发送者；需要交给其他协程回复时使用 `DeferReply`。在 `OnReceive` 内调用 Future 的 `Result()` 或 `Wait()` 会阻塞当前 Actor。

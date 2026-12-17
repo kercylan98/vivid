@@ -1,11 +1,11 @@
 ---
-title: 测试业务 Actor
-description: 使用真实 ActorSystem、有界探针和消息断言编写测试
+title: Testing Business Actors
+description: Test with a real ActorSystem, bounded probes, and message assertions
 ---
 
-`pkg/testkit` 提供测试专用工具，不需要导入 `internal` 或为测试扩张业务接口。`testkit.New(t)` 启动真实系统，并在测试清理时停止系统及其探针。
+`pkg/testkit` provides testing tools without importing `internal` or expanding business APIs. `testkit.New(t)` starts a real system and stops it and its probes during test cleanup.
 
-## 消息与回复
+## Messages and replies
 
 ```go
 func TestEcho(t *testing.T) {
@@ -31,26 +31,26 @@ func TestEcho(t *testing.T) {
 }
 ```
 
-示例导入标准库 `testing`、`github.com/kercylan98/vivid` 和 `github.com/kercylan98/vivid/pkg/testkit`。`Send` 使用探针作为发送者，目标的 `Reply` 回到探针；返回表示发送指令已经执行，不表示目标业务已经完成。
+Import standard-library `testing`, `github.com/kercylan98/vivid`, and `github.com/kercylan98/vivid/pkg/testkit`. `Send` uses the probe as sender so `Reply` returns to it. Returning from Send means the send instruction ran, not that target business processing completed.
 
-## 断言与等待
+## Assertions and waits
 
-| 方法 | 行为 |
-| --- | --- |
-| `Expect[T](timeout...)` | 消费下一条消息并校验类型 |
-| `ExpectMessage(value, timeout...)` | 按 `reflect.DeepEqual` 比较，返回包含 Message 与 Sender 的捕获结果 |
-| `Watch(ref)`、`ExpectTerminated(ref, timeout...)` | 先观察，再消费下一条终止通知，不跳过其他消息 |
-| `ExpectNoMessage(duration)` | 指定观察窗口内没有捕获消息；不代表不存在在途请求 |
-| `Receive(ctx)` | 返回捕获结果或错误，不直接结束测试；取消不关闭探针 |
+| Method | Behavior |
+|---|---|
+| `Expect[T](timeout...)` | Consumes the next message and checks its type. |
+| `ExpectMessage(value, timeout...)` | Compares with `reflect.DeepEqual` and returns a capture containing Message and Sender. |
+| `Watch(ref)`, `ExpectTerminated(ref, timeout...)` | Watch first, then consume the next termination notification without skipping other messages. |
+| `ExpectNoMessage(duration)` | No captured message during the observation window; in-flight requests may still exist. |
+| `Receive(ctx)` | Returns a capture or error without directly failing the test; cancellation does not close the probe. |
 
-消息与终止断言默认等待三秒，可显式传入正超时。断言在测试 goroutine 中执行，失败会结束当前测试。不要在 Actor 回调中调用这些等待方法。
+Message and termination assertions default to a three-second wait; pass an explicit positive timeout to override it. Run assertions in the test goroutine. Failure ends the current test. Do not call these waiting methods from Actor callbacks.
 
-探针默认保留 64 条捕获消息，`NewProbe(128)` 可调整为 1–32768 条；另有有界邮箱和正在执行的消息。捕获队列或邮箱溢出都会报告 `ErrProbeOverflow`，不会把丢失事件当作无消息。探针不深拷贝业务负载，仍需遵循普通消息的不可变约定。
+Probes retain 64 captured messages by default. `NewProbe(128)` adjusts this within 1–32768; there is also a bounded mailbox and the currently executing message. Capture queue or mailbox overflow reports `ErrProbeOverflow` instead of treating lost events as no message. Probes do not deep-copy business payloads; follow normal message immutability rules.
 
-## 多节点与配置
+## Multiple nodes and configuration
 
-`testkit.New(t, options...)` 接受普通系统配置。创建多个 Kit，配置不同 Remoting 地址及相同业务 Codec，即可测试真实 TCP；集群同样使用现有[集群配置](/docs/cluster/quick-start)。每个 Kit 只清理自己创建的系统，不修改全局时钟或网络。
+`testkit.New(t, options...)` accepts ordinary system options. Create multiple Kits with different Remoting addresses and matching business codecs to test real TCP. Clusters use the existing [cluster configuration](/docs/cluster/quick-start). Each Kit cleans only its own system and does not modify the global clock or network.
 
-`kit.System()` 返回正常业务接口，可继续测试 `Ask`、虚拟 Actor、KV、Topic 与可靠投递。启动只保证本地初始化完成；业务和集群请求沿用实际就绪、超时及未知结果语义，不用固定睡眠代替业务应答。
+`kit.System()` returns the normal business interface for testing `Ask`, virtual Actors, KV, Topic, and reliable delivery. Startup guarantees local initialization only. Business and cluster requests retain their real readiness, timeout, and unknown-outcome semantics. Use business replies instead of fixed sleeps.
 
-默认静默日志和三秒系统停止预算均可通过普通选项覆盖。阻塞且不响应退出的业务仍可能让清理超时，这会作为测试失败报告。
+Normal options can override the default quiet logging and three-second system stop budget. Business code that blocks without responding to shutdown can still cause cleanup to time out, reported as a test failure.
