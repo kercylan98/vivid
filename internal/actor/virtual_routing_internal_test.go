@@ -286,9 +286,11 @@ func TestVirtualRoute_TCPMinorityFailsClosedAndRecovers(t *testing.T) {
 	n := newRaftRuntimeNetwork(t, false, nil)
 	leader := n.leader(t, 1, 2, 3)
 	seen := make(chan routedObservation, 4)
-	owner, _ := newRoutedOwner(t, n, 4, seen)
+	owner, ownerClient := newRoutedOwner(t, n, 4, seen)
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
+	// 本用例验证多数派复核，首次会话准备不占用后续业务激活的预算。
+	require.NoError(t, ownerClient.session.ensure(context.Background()))
 	physical, err := owner.Ask(owner.Cluster().VirtualRef("worker", "one"), 1, 3*time.Second).Result()
 	require.NoError(t, err)
 	first, exists, err := client.lookup(context.Background(), virtualKey{"worker", "one"})

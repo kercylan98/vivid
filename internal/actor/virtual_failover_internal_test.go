@@ -292,31 +292,44 @@ func TestVirtualFailover_TCPUnknownRenewalReadsBeforeContinuing(t *testing.T) {
 	n.leader(t, 1, 2, 3)
 	var enabled, dropped atomic.Bool
 	var reads atomic.Int32
-	lost, continued := make(chan uint64, 1), make(chan uint64, 8)
+	type renewalObservation struct {
+		index uint64
+		reads int32
+	}
+	lost, continued := make(chan probeRequest, 1), make(chan renewalObservation, 8)
 	s := newRemoteControlSystem(t, n, func(p probeRequest) bool {
 		if response, ok := p.message.(*clusterstore.RaftControlResponse); ok && enabled.Load() {
-			if response.Operation == clusterstore.RaftControlGet {
+			if response.Operation == clusterstore.RaftControlGet && dropped.Load() && response.Err() == nil {
 				reads.Add(1)
 			}
-			if response.Operation == clusterstore.RaftControlExecute {
+			if response.Operation == clusterstore.RaftControlExecute && response.Err() == nil && response.Applied {
 				if dropped.CompareAndSwap(false, true) {
-					lost <- response.Index
+					lost <- p
 					return true
 				}
-				continued <- response.Index
+				continued <- renewalObservation{response.Index, reads.Load()}
 			}
 		}
 		return false
 	})
 	c := remoteOwnershipClient(t, s, n)
-	c.session.interval, c.session.timeout = 30*time.Millisecond, 60*time.Millisecond
+	c.session.interval, c.session.timeout = 30*time.Millisecond, 2*time.Second
 	require.NoError(t, c.session.ensure(context.Background()))
 	enabled.Store(true)
-	index := receiveRetryResult(t, lost)
+	late := receiveRetryResult(t, lost)
+	index := late.message.(*clusterstore.RaftControlResponse).Index
+	// 实际续约已提交且回执被保留后，只结束这一次等待，不用短墙钟预算覆盖正常 WAL。
+	receiver, err := ParseRef(late.receiver)
+	require.NoError(t, err)
+	pending, exists := s.actorContexts.Load(receiver.GetPath())
+	require.True(t, exists, "被保留的续约回执仍有独立等待者")
+	waiter, ok := pending.(interface{ Close(error) })
+	require.True(t, ok)
+	waiter.Close(context.DeadlineExceeded)
 	next := receiveRetryResult(t, continued)
 	enabled.Store(false)
-	require.Greater(t, next, index)
-	require.Positive(t, reads.Load(), "续约回执未知后先读取当前会话，不盲目重发旧版本")
+	require.Greater(t, next.index, index)
+	require.Positive(t, next.reads, "新的成功续约之前必须已收到当前会话的读取回执，不盲目重发旧版本")
 	session, exists, err := c.readSession(context.Background(), c.currentOwner())
 	require.NoError(t, err)
 	require.True(t, exists)
