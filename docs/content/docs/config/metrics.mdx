@@ -3,7 +3,7 @@ title: 指标
 description: 启用指标、自定义 Metrics 与指标更新通知
 ---
 
-Actor 系统可选的**指标**能力用于采集与监控运行状态（如 Actor 数量、失败数、重启数、死信数等）。本文说明如何启用、如何注入自定义 **Metrics** 实现，以及如何将指标变更推送到**事件流**。入口配置见 [Actor System 配置](/docs/config/actor-system-config)。
+Actor 系统可选的指标能力用于观察 Actor 数量、失败、重启、死信与远程通信。可查询内存快照、接入 Prometheus，或注入自定义 Metrics。入口配置见 [Actor System 配置](/docs/config/actor-system-config)。
 
 ## 启用指标
 
@@ -12,15 +12,62 @@ Actor 系统可选的**指标**能力用于采集与监控运行状态（如 Act
 
 启用后，系统会创建并维护内部 Metrics Actor，在 Actor 创建/终止、失败、重启、死信等事件发生时更新指标。**ctx.Metrics()** 返回的即为当前系统配置的 Metrics 实例，可供业务打点（如自定义 Counter、Gauge）。
 
+生命周期指标异步更新，业务应答完成不表示对应指标已处理。默认 Histogram 的 Count、Sum、Min、Max 在同一次观察边界采集；不同指标之间不构成事务快照。Values 仅保留最初最多 1000 个样本，不能据此计算完整分布或当前窗口的分位数。
+
+## Prometheus 抓取
+
+`pkg/metrics/prometheus` 提供标准 text 0.0.4 格式的 `http.Handler`，只在抓取时读取快照。它不自动监听端口、不启动轮询任务，也不登记到全局 Registry。
+
+```go
+m := metrics.NewDefaultMetrics()
+system := bootstrap.NewActorSystem(
+    vivid.WithActorSystemEnableMetrics(true),
+    vivid.WithActorSystemMetrics(m),
+)
+handler, err := prometheus.NewHandler(m)
+if err != nil {
+    return err
+}
+mux := http.NewServeMux()
+mux.Handle("/metrics", handler)
+```
+
+以上导入标准库 `net/http`、根包 `vivid`、`pkg/bootstrap`、`pkg/metrics` 和 `pkg/metrics/prometheus`。把 Handler 挂到应用已有的 HTTP 服务，系统仍按普通流程 Start/Stop；抓取端口、访问控制及 HTTP 服务关闭由应用管理。
+
+默认加 `vivid_` 前缀，例如 `vivid_messages_processed_total`。`WithNamespace("service")` 可替换前缀，空字符串不加前缀。进程和实例通常由 Prometheus 的抓取目标区分，不要用用户 ID、Actor 路径或业务键创建无界指标名。
+
+Counter 与 Gauge 按原类型导出。现有 Histogram 没有完整桶数据，因此导出为不含 quantile 的 summary，只有累计 `_count` 与 `_sum`；超过样本保留上限后仍包含全部观察。可以计算平均耗时，不能使用这些数据计算 P95/P99 或 `histogram_quantile`。
+
+非法指标名、不同类型重名、summary 派生名称冲突或 Snapshot panic 会返回 HTTP 500，不输出部分指标。自定义 Metrics 须支持并发更新和抓取，并返回可独立读取的快照。
+
+运行完整示例：
+
+```sh
+go run ./examples/metrics -listen 127.0.0.1:2112
+```
+
+Prometheus 对应配置：
+
+```yaml
+scrape_configs:
+  - job_name: vivid
+    static_configs:
+      - targets: ["127.0.0.1:2112"]
+```
+
+平均协调持久化耗时可用 `rate(vivid_coordination_storage_duration_seconds_sum[5m]) / rate(vivid_coordination_storage_duration_seconds_count[5m])` 观察；没有新调用时结果可能为空或 NaN，不代表零延迟。
+
 ## 指标更新通知（EventStream）
 
-**WithActorSystemEnableMetricsUpdatedNotify(duration)** 控制是否将指标**快照**推送到**事件流**，以及推送频率：
+`WithActorSystemEnableMetricsUpdatedNotify(duration)` 控制内部 Metrics Actor 处理事件后，是否将指标快照推送到事件流：
 
 | 取值 | 行为 |
 |------|------|
 | **&lt; 0** | 不推送（默认） |
-| **= 0** | 每次指标变更后**立即**推送一次快照 |
-| **&gt; 0** | 按该 **duration** **间隔**定期推送快照，减少推送频率 |
+| **= 0** | 每次处理指标事件后推送一次快照 |
+| **&gt; 0** | 处理事件时，距上次推送达到 duration 才推送；空闲时不定时推送 |
+
+直接调用自定义 Counter、Gauge 或 Histogram 不触发这类通知；Prometheus 抓取和显式 Snapshot 查询仍能读取其当前值。
 
 订阅方通过 **ctx.EventStream().Subscribe(ctx, metrics.MetricsSnapshot{})** 接收快照（类型来自 **github.com/kercylan98/vivid/pkg/metrics**），用于监控大盘、告警或日志。快照包含 Counters、Gauges、Histograms 等字段，详见 [pkg.go.dev - metrics](https://pkg.go.dev/github.com/kercylan98/vivid/pkg/metrics)。
 

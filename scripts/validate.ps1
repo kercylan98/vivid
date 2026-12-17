@@ -123,12 +123,12 @@ try {
         switch ($Mode) {
             'Checkptr' {
                 $goArguments += '-gcflags=all=-d=checkptr=2'
-                $packages = @('.', './internal/clusterstore', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox')
+                $packages = @('.', './internal/clusterstore', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './pkg/testkit', './pkg/metrics/...')
             }
             'Race' { $goArguments += '-race' }
             'Acceptance' {
-                $packages = @('.', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin')
-                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestTopic_.*|TestStream_.*|TestDelivery.*|TestConsumer_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $packages = @('.', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin', './pkg/testkit', './pkg/metrics/...')
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestTopic_.*|TestStream_.*|TestDelivery.*|TestConsumer_.*|TestKit_.*|TestProbe_.*|TestHistogram_.*|TestPrometheus_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -237,6 +237,12 @@ try {
                 '^TestSystem_ClusterFacade$',
                 '^TestTopic_LocalAtomicAdmissionAndOwnership$',
                 '^TestConsumer_ForwardDuringRestart$',
+                '^TestKit_RemoteProbeUsesRealCodecAndSender$',
+                '^TestKit_CleanupStopsOwnedSystemAndProbe$',
+                '^TestProbe_OverflowIsSticky$',
+                '^TestHistogram_ConcurrentSnapshotIsCoherent$',
+                '^TestPrometheus_FullStatisticsAndStableFormat$',
+                '^TestPrometheus_ActorMetricsThroughHTTP$',
                 '^TestTopic_ActorRestartReleasesUnacknowledged$',
                 '^TestDelivery_ActorRestartRedeliversUnconfirmed$',
                 '^TestDelivery_ConsumerRegisteredDuringRestart$',
