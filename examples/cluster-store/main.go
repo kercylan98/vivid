@@ -67,7 +67,7 @@ func run() (err error) {
 		return err
 	}
 	if record.Exists {
-		fmt.Printf("恢复已保存的数据：%s，版本：%d\n", record.Value, record.Revision)
+		fmt.Printf("恢复已保存的数据：%s，版本：%s\n", record.Value, record.Revision)
 		return nil
 	}
 	revision, err := store.Create(ctx, "1001", []byte("waiting"))
@@ -80,7 +80,7 @@ func run() (err error) {
 	}
 	record, err = store.Get(ctx, "1001")
 	if err == nil {
-		fmt.Printf("跨节点读取：%s，版本：%d\n", record.Value, record.Revision)
+		fmt.Printf("跨节点读取：%s，版本：%s\n", record.Value, record.Revision)
 	}
 	return err
 }

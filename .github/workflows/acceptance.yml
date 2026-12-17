@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'Short acceptance, repeated faults, continuous load, three-region drill or mixed storage'
+        description: 'Short acceptance, repeated faults, continuous load, regions, mixed storage or sharding'
         type: choice
-        options: [short, soak, load, multiregion, storagemix]
+        options: [short, soak, load, multiregion, storagemix, sharding]
         default: short
       repetitions:
         description: 'Repeat each test (1-100); soak uses at least 20'
@@ -120,6 +120,8 @@ jobs:
               $mix = @{ StorageMixRecords = 600; StorageMixValueBytes = 32768; StorageMixCapacityBytes = 33554432 }
             }
             ./scripts/validate.ps1 -Mode StorageMix @mix -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -TimeoutMinutes 15 -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
+          } elseif ($parameters.profile -eq 'sharding') {
+            ./scripts/validate.ps1 -Mode Sharding -Count $count -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -TimeoutMinutes 15 -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
           } else {
             ./scripts/validate.ps1 -Mode Acceptance -Count $count -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -StorageRounds $rounds -TimeoutMinutes $timeout -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
           }

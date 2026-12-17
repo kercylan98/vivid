@@ -458,7 +458,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 		if record.KVAcked {
 			require.Equal(t, "updated:"+record.Name, string(kv.Value))
 		}
-		verifiedIndex = max(verifiedIndex, kv.Revision)
+		verifiedIndex = max(verifiedIndex, kv.Revision.Index)
 		if kv.Exists {
 			require.True(t, string(kv.Value) == "created:"+record.Name || record.KVCreated && string(kv.Value) == "updated:"+record.Name)
 			report.KVRecords++

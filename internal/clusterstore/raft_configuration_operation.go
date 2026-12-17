@@ -187,6 +187,9 @@ func (a *RaftActor) prepareConfigurationOperation(operation *raftOperation) bool
 		if err == nil && a.node.role != RaftLeader {
 			err = ErrRaftNotLeader
 		}
+		if err == nil && !admitting && !a.validPlacement(message.Voters) {
+			err = ErrInvalidRaftConfigurationRequest
+		}
 		if err == nil && a.configurationWait != nil {
 			err = ErrRaftConfigurationInProgress
 		}

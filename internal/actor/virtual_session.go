@@ -169,7 +169,10 @@ func (s *virtualSessionKeeper) wait(ctx context.Context) bool {
 
 // rotateOwner 先等待旧实例完整收尾和释放，才以新会话重新开放托管；原会话永不恢复。
 func (s *virtualSessionKeeper) rotateOwner() bool {
-	v := s.client.control.system.virtualCoordinator
+	v := s.client.coordinator
+	if v == nil {
+		return false
+	}
 	v.mu.Lock()
 	eligible := v.gate != nil && v.gate.backend == s.client && !v.closed && v.drain == nil && s.fenced.Load() && v.running == 0
 	if eligible {
@@ -236,7 +239,10 @@ func (c *virtualOwnershipClient) writeSession(ctx context.Context, session clust
 }
 
 func (c *virtualOwnershipClient) fenceLocalSession() {
-	v := c.control.system.virtualCoordinator
+	v := c.coordinator
+	if v == nil {
+		return
+	}
 	var refs []vivid.ActorRef
 	v.mu.Lock()
 	if v.gate == nil || v.gate.backend != c {

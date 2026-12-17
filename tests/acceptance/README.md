@@ -59,3 +59,5 @@ pwsh -NoProfile -File ./scripts/validate.ps1 -Mode StorageMix -StorageMixRecords
 GitHub Actions 的 storagemix 配置提供 standard 与 xpanded 两档，分别使用 128 × 4 KiB 默认容量及 600 × 32 KiB / 32 MiB 容量；两平台独立保留原始报告和交互图表，不在普通推送时自动增加该负载。
 
 混合报告仅把写入结果未知协议错误及无法判断结果的 Ask 超时计入 unknown；明确拒绝、已收到的业务失败和只读归属复核失败计入 failed。每类样本数等于 confirmed + unknown + failed；所有写入错误后仍只读核对，原业务请求不重发。
+
+分片验收使用 `./scripts/validate.ps1 -Mode Sharding -OutputDirectory ./validation/sharding`，覆盖声明与持久化身份、独立 TCP/WAL 恢复、共享存储分片与完整版本、逐片会话隔离、地域约束和全分片备份恢复；缺失关键场景时脚本失败。它是有限正确性验收，不是横向吞吐或地域延迟基准。

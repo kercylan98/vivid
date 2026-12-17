@@ -12,6 +12,7 @@ const (
 	raftRegisteredConfigRecord = 6
 	raftBootstrapConfigRecord  = 7
 	raftStoragePolicyOffset    = 3 // 8–10 为带不可变容量策略的三种配置记录
+	raftManifestOffset         = 6 // 11–16 为绑定分片目录的普通及容量策略记录
 	raftUpdateRecord           = 2
 	raftConfigHeaderBytes      = 31
 	raftUpdateHeaderBytes      = 37
@@ -50,11 +51,27 @@ func encodeRaftConfig(config RaftConfig) []byte {
 		data[8] += raftStoragePolicyOffset
 		data = append(data, encodeStoragePolicy(config.Storage)...)
 	}
+	if config.Manifest != [32]byte{} {
+		data[8] += raftManifestOffset
+		data = append(data, config.Manifest[:]...)
+	}
 	return data
 }
 
 func validRaftConfigRecord(data []byte) bool {
 	original := data
+	var manifest [32]byte
+	if len(data) > 8 && data[8] >= raftConfigRecord+raftManifestOffset && data[8] <= raftBootstrapConfigRecord+raftStoragePolicyOffset+raftManifestOffset {
+		if len(data) < raftConfigHeaderBytes+32 {
+			return false
+		}
+		copy(manifest[:], data[len(data)-32:])
+		if manifest == [32]byte{} {
+			return false
+		}
+		data = bytes.Clone(data[:len(data)-32])
+		data[8] -= raftManifestOffset
+	}
 	var policy = (RaftConfig{}).Storage
 	if len(data) > 8 && data[8] >= raftConfigRecord+raftStoragePolicyOffset && data[8] <= raftBootstrapConfigRecord+raftStoragePolicyOffset {
 		if len(data) < raftConfigHeaderBytes+storagePolicyBytes {
@@ -80,6 +97,7 @@ func validRaftConfigRecord(data []byte) bool {
 	}
 	config := RaftConfig{GroupID: string(data[raftConfigHeaderBytes : raftConfigHeaderBytes+groupBytes]), NodeID: binary.LittleEndian.Uint64(data[11:]), Version: binary.LittleEndian.Uint64(data[19:]), Voters: make([]uint64, count), Learners: make([]uint64, learners)}
 	config.Storage = policy
+	config.Manifest = manifest
 	for i := range config.Voters {
 		config.Voters[i] = binary.LittleEndian.Uint64(data[raftConfigHeaderBytes+groupBytes+i*8:])
 	}

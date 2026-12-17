@@ -34,12 +34,12 @@ To keep the mailbox responsive, call storage through [`ctx.Async().Task`](/docs/
 
 | Operation | Behavior |
 | --- | --- |
-| `Get` | Strongly consistent read; a missing key returns `Exists=false` and revision 0, while an empty value may still have `Exists=true` |
-| `Create` | Create only if absent; return a new nonzero revision |
-| `CompareAndSwap` | Update only when the nonzero expected revision matches; return a new revision |
-| `Delete` | Delete only when the nonzero expected revision matches |
+| `Get` | Strongly consistent read; a missing key returns `Exists=false` and an empty revision, while an empty value may still have `Exists=true` |
+| `Create` | Create only if absent; return a new revision |
+| `CompareAndSwap` | Update only when the complete nonempty expected revision matches; return a new revision |
+| `Delete` | Delete only when the complete nonempty expected revision matches |
 
-An existing key or revision mismatch returns `ErrorClusterStoreConflict`. Comparison and modification are one atomic operation: only one competing update using the same revision can succeed across nodes. Recreating a deleted key yields a new revision. Revisions compare only within one storage history that has not rolled back; they are not timestamps.
+An existing key or revision mismatch returns `ErrorClusterStoreConflict`. Comparison and modification are one atomic operation: only one competing update using the same revision can succeed across nodes. Recreating a deleted key yields a new revision. `ClusterStoreRevision` carries the group identity and log position; pass the complete value returned by `Create`, `CompareAndSwap`, or `Get`. It is not a timestamp or a global sequence. Do not move revisions between keys, shards, or disaster-recovery histories.
 
 Calling `Ready` first is unnecessary. Operations may be unavailable before leader election or when a majority cannot be confirmed. Joining does not establish store availability. Three voters require at least two communicating replicas with working persistence. A side without a majority does not fall back to local reads or writes.
 
@@ -54,8 +54,8 @@ Missing coordination membership returns `ErrorClusterStoreNotEnabled`; failure t
 ## Capacity and persistence
 
 - Namespaces are 1–128 bytes and keys 1–768 bytes of valid UTF-8. Identically named keys in different namespaces are independent.
-- By default, values are at most 1 MiB and all namespaces share a 16 MiB state budget and 32768 records. Accounting includes internal namespace prefixes and does not bound actual heap memory.
-- Shared storage and internal coordination state are accounted separately. Full business capacity does not consume coordination state quota. They still share the Raft group, log, disk, and request queues. Each calling system can wait for at most 64 store operations concurrently; excess calls are rejected immediately.
+- By default, values are at most 1 MiB and all namespaces in one data group share a 16 MiB state budget and 32768 records. Accounting includes internal namespace prefixes and does not bound actual heap memory.
+- Without sharding, shared storage and internal coordination state use the same Raft group, with separate capacity accounting. With [data sharding](/docs/cluster/sharding), business groups have independent logs and request budgets; shared physical resources may still contend. Each calling system can wait for at most 64 store operations per group concurrently; excess calls are rejected immediately.
 - Successful writes are committed and applied. Node recovery uses the original WAL and associated snapshot directory. Separate administration tools back up shared storage and virtual Actor state together; see [Business backup and disaster recovery](/docs/cluster/backup).
 
 Configure protection limits when creating the cluster. Every coordination replica, business node, and joining replica must declare the same policy:
@@ -80,7 +80,7 @@ vivid.WithActorSystemClusterOptions(
 
 Zero fields use defaults. Limits neither preallocate that amount of memory nor guarantee performance at that size. The policy is bound to the persisted history: do not change it and reopen the original WAL. Replicas with mismatched policies cannot join the same group. For an offline policy change, export a backup and [restore into a new cluster](/docs/cluster/backup) whose limits can hold all restored data.
 
-Namespaces do not authenticate access. Use Remoting TLS/mTLS for connection security. The store currently provides single-key operations, without multi-key transactions, scans, subscriptions, TTL, or automatic sharding. More coordination replicas improve fault tolerance without increasing total business capacity.
+Namespaces do not authenticate access. Use Remoting TLS/mTLS for connection security. The store provides single-key operations, without multi-key transactions, scans, subscriptions, or TTL. [Fixed logical data shards](/docs/cluster/sharding) distribute capacity across independent groups; adding replicas to an existing group improves fault tolerance without increasing that group's capacity.
 
 The complete example accesses the same record through two systems over local TCP. Run it twice to verify recovery:
 

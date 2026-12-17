@@ -14,6 +14,7 @@ description: ActorSystemClusterOptions 的可用配置、默认值与调用方�
 | **WithActorSystemClusterCoordination** | `ClusterCoordinationOptions` | 不托管 | 本节点托管协调副本；新接收副本另传入可信取得的 Bootstrap |
 | **WithActorSystemClusterVirtualActors** | `VirtualActorRoutingOptions` | 仅本地激活 | 启用虚拟 Actor 的跨节点逻辑路由 |
 | **WithActorSystemClusterStorage** | `ClusterStorageOptions` | 默认额度 | 共享存储与单份 Actor 状态的保护额度，副本及调用节点使用相同策略 |
+| **WithActorSystemClusterSharding** | `ClusterShardingOptions` | 共用单个协调组 | 独立业务 Raft 组与副本地域约束，见[数据分片](/zh/docs/cluster/sharding) |
 | **WithActorSystemClusterName** | `string` | 无，必填 | 逻辑集群名称，只有名称完全相同才交换成员视图 |
 | **WithActorSystemClusterDataCenter** | `string` | 空 | 本实例声明的机房标识；声明后按机房轮换新观察与其余 Gossip 发送 |
 | **WithActorSystemClusterSeeds** | `seeds ...string` | 空 | 追加种子广告地址，格式为 `host:port` |

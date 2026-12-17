@@ -1,0 +1,78 @@
+---
+title: Data sharding and replica placement
+description: Distribute shared data and virtual Actor state among independent Raft groups in one cluster
+---
+
+Configure `WithActorSystemClusterSharding` to divide business data among a fixed set of logical shards. Each shard has its own Raft majority, WAL, snapshots, and request budgets. Business code continues to use `Cluster().Store(namespace)` and `Cluster().VirtualRef(kind, name)`; it does not select Raft nodes for individual calls.
+
+## Declare shards
+
+```go
+vivid.WithActorSystemClusterOptions(
+    vivid.WithActorSystemClusterName("orders"),
+    vivid.WithActorSystemClusterCoordinationMembers(map[uint64]string{
+        1: "east-1:9101", 2: "east-2:9101",
+        3: "west-1:9101", 4: "west-2:9101",
+    }),
+    vivid.WithActorSystemClusterSharding(vivid.ClusterShardingOptions{
+        Shards: []vivid.ClusterShardOptions{
+            {Voters: []uint64{1, 2, 3}, PrimaryDataCenter: "east", MinDataCenters: 2},
+            {Voters: []uint64{1, 3, 4}, PrimaryDataCenter: "west", MinDataCenters: 2},
+        },
+        DataCenters: map[uint64]string{
+            1: "east", 2: "east", 3: "west", 4: "west",
+        },
+        NodeID: 1, Path: "node-1", Create: true,
+    }),
+)
+```
+
+Use the same cluster name, original member table, shard declaration, data-center map, and [storage policy](/docs/cluster/store#capacity-and-persistence) on replicas and callers. Only local `NodeID`, `Path`, `Create`, and first-start `Bootstraps` differ. A caller that hosts no replicas leaves NodeID and Path empty. Hosting shards does not also require a local coordination replica.
+
+Shard IDs are zero-based positions in `Shards`; there can be 1–256. Each voter or Learner must use a distinct stable ID from the unified member table. A node hosts the shards in whose initial membership it appears, plus shards for which it has explicit Learner bootstrap credentials. Their files are `Path/shard-<id>.wal`; retain the complete directory, including snapshots. Use `Create: false` when reopening existing data.
+
+The complete initial manifest participates in durable identity and communication checks. Do not reorder, insert, remove, or change initial shard declarations when restarting existing storage. Business identities have a stable mapping to logical shards; adding replica processes does not change that mapping. Online shard splitting, merging, or moving a logical identity into a different Raft history is not provided.
+
+## Choose the consistency region
+
+`DataCenters` is a stable deployment declaration by member ID. It is not derived from Gossip, and does not deploy nodes or verify their physical location.
+
+| Setting | Meaning |
+| --- | --- |
+| `PrimaryDataCenter` | When nonempty, a voting majority must be in this declared region |
+| `MinDataCenters` | Minimum number of declared regions covered by voters; zero adds no requirement |
+| `Voters` | Replicas whose acknowledgments establish the majority |
+| `Learners` | Non-voting copies; they neither campaign nor replace a missing majority |
+
+The declaration above gives shard 0 an east majority and shard 1 a west majority. Both hold a voting copy in the other region. Losing the entire east region still prevents shard 0 from forming a majority; one surviving remote copy cannot automatically become a majority. To survive a complete region failure without losing committed data, place voters so that the surviving regions can form the required majority and accept the associated cross-region communication cost.
+
+Replica placement sets data majorities. Virtual Actor execution prefers its shard's `PrimaryDataCenter` by default; an identity placement callback takes precedence, followed by the kind's preferred region. For one Actor, ownership, hosting-session fencing, execution revalidation, and saved state belong to the same shard. Calls do not obtain per-message execution authorization from a global group. A shard without its majority rejects consistency operations while other shards may continue; shared CPU, network, and physical disk can still cause resource contention.
+
+## Operate one shard
+
+```go
+admin, err := clusteradmin.New(system)
+if err != nil {
+    return err
+}
+shard, err := admin.Shard(0)
+if err != nil {
+    return err
+}
+configuration, err := shard.Configuration(time.Second).Result()
+```
+
+Select a local hosted replica with `Shard(id)`, then use the existing administration flow: `PrepareNode`, target startup with that shard's `Bootstraps[id]`, `AddNode`, and `ChangeMembers`. Membership changes preserve the logical shard and its history. Use the selected shard's `ReplaceMember` for replacement. Region constraints apply to target voters. Predeclare future member regions in the initial manifest; changing that manifest on an existing WAL is rejected. Read observations and unknown outcomes have the same limits as [coordination administration](/docs/cluster/coordination).
+
+Shared-storage revisions include the group identity and log position. Preserve the complete returned revision for CAS or conditional deletion; values from another shard or restored cluster do not authorize writes. There are no cross-shard transactions or global revision ordering. Multi-shard backup records independent commit positions and does not establish a transactional instant across groups; see [backup and recovery](/docs/cluster/backup).
+
+## Run the example and validation
+
+The example starts four local ActorSystems within one process, each with a separate address and WAL directory. It declares two different regional voting majorities without claiming to simulate geographic distance:
+
+```sh
+go run ./examples/cluster-sharding -create -path sharding-data
+go run ./examples/cluster-sharding -path sharding-data
+```
+
+Use [cluster validation](/docs/cluster/validation) for actual TCP partitions, recovery, membership transitions, and persisted-state checks. Local simulation does not establish real regional latency or physical power-loss durability.

@@ -9,6 +9,7 @@
     "pubsub",
     "---Deployment and operations---",
     "deployment",
+    "sharding",
     "topology",
     "coordination",
     "auth",

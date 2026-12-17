@@ -43,3 +43,20 @@ system := bootstrap.NewActorSystem(
 备份保存源组的容量策略。恢复目标可以声明不同的 `ClusterStorageOptions`，但全部值、Actor 状态及累计数据必须满足目标额度；验证失败时不发布目标 WAL。需要扩容时可先备份，再以更高额度恢复到新组，不能直接修改原组 WAL 的策略。
 
 虚拟状态和共享存储分别遵守各自容量限制；共享存储满额不阻止恢复时登记新组成员。备份和恢复都校验格式、校验和、条数与容量。备份不覆盖已有文件；恢复先刷盘完整快照和候选 WAL，最后无覆盖发布最终 WAL 名称作为恢复入口。发布前中断可能留下未引用文件，发布后即能恢复完整初始状态；返回 I/O 错误时最终入口可能已经发布，应保留目录并检查，不能据此清空重建。校验和用于发现损坏，不提供认证；备份应通过可信通道保存和传递。这些边界不代替文件系统和存储设备的持久化承诺。
+
+## 分片集群
+
+启用[数据分片](/zh/docs/cluster/sharding)后使用 `ExportShardedBackup`。单组导出、恢复函数会拒绝分片配置，防止遗漏业务分片。
+
+```go
+err := clusteradmin.ExportShardedBackup("business.shards", map[uint32]*vivid.ActorSystemClusterOptions{
+    0: stoppedShard0Replica,
+    1: stoppedShard1Replica,
+})
+// 各目标副本分别使用本机 NodeID 和新的空目录恢复。
+err = clusteradmin.RestoreShardedBackup("business.shards", targetCluster)
+```
+
+每个分片提供一台已停止副本的完整原配置，包含本机 `Sharding.NodeID` 与 `Sharding.Path`；各片可以来自不同进程。每片备份对应独立提交位置，备份包不构成跨片事务快照；应用若需要协调业务检查点，应先暂停相关业务写入再导出。
+
+目标使用不同集群名称、相同分片数与顺序、新的空目录，不携带 Learner 引导凭据。所有目标副本使用相同新声明和备份包恢复；副本地域与容量可以调整，但每片数据须满足目标策略。恢复先校验完整备份包，再发布本机初始片的 WAL。多个 WAL 发布不具备原子性；中断或 I/O 错误后保留部分目录，换用另一个空目录重试。恢复后以 `Create: false` 启动；不能沿用旧组版本及激活隔离身份。

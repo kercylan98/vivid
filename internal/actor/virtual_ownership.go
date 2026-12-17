@@ -23,6 +23,7 @@ type virtualOwnershipReclaimer interface {
 
 // virtualOwnershipClient 通过已登记成员联络共识入口，不将 Leader 线索当作归属授权。
 type virtualOwnershipClient struct {
+	coordinator  *virtualCoordinator // 会话封禁与轮换只影响所属分片。
 	control      *raftControlClient
 	session      *virtualSessionKeeper
 	observations virtualSessionObservations
@@ -182,6 +183,7 @@ func (v *virtualCoordinator) configureOwnership(backend virtualOwnershipBackend,
 		timeout = 5 * time.Second
 	}
 	if client, ok := backend.(*virtualOwnershipClient); ok {
+		client.coordinator = v
 		client.session.timeout = timeout
 	}
 	ctx, cancel := context.WithCancel(context.Background())

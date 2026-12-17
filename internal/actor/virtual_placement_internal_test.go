@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,6 +99,49 @@ func TestVirtualPlacement_IdentityDataCenter(t *testing.T) {
 	for _, name := range []string{"invalid", "panic"} {
 		_, err := c.preferredDataCenter(virtualKey{"worker", name})
 		require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
+	}
+}
+
+func TestVirtualPlacement_ShardPrimaryDataCenter(t *testing.T) {
+	sharding := &vivid.ClusterShardingOptions{Shards: []vivid.ClusterShardOptions{{PrimaryDataCenter: "east"}, {PrimaryDataCenter: "west"}}}
+	keys := make(map[uint32]virtualKey)
+	for i := 0; i < 100 && len(keys) != 2; i++ {
+		key := virtualKey{"worker", strconv.Itoa(i)}
+		keys[logicalShard(2, "actor", key.kind, key.name)] = key
+	}
+	require.Len(t, keys, 2)
+	for index, key := range keys {
+		t.Run(sharding.Shards[index].PrimaryDataCenter, func(t *testing.T) {
+			o := &vivid.ActorSystemClusterOptions{Sharding: sharding}
+			s := &System{options: &vivid.ActorSystemOptions{ClusterOptions: o}}
+			c := &virtualOwnershipClient{control: &raftControlClient{system: s}}
+			check := func(want string) {
+				t.Helper()
+				dc, err := c.preferredDataCenter(key)
+				require.NoError(t, err)
+				require.Equal(t, want, dc)
+			}
+			check(sharding.Shards[index].PrimaryDataCenter)
+			o.VirtualActors = &vivid.VirtualActorRoutingOptions{PreferredDataCenters: map[string]string{"worker": "kind"}}
+			check("kind")
+			o.VirtualActors.PreferredDataCenter = func(string, string) string { return "business" }
+			check("business")
+			o.VirtualActors.PreferredDataCenter = func(string, string) string { return "" }
+			check("kind")
+			delete(o.VirtualActors.PreferredDataCenters, "worker")
+			check(sharding.Shards[index].PrimaryDataCenter)
+			o.VirtualActors.PreferredDataCenter = func(string, string) string { return "bad dc" }
+			_, err := c.preferredDataCenter(key)
+			require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
+			o.VirtualActors.PreferredDataCenter = func(string, string) string { panic("policy failure") }
+			_, err = c.preferredDataCenter(key)
+			require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
+			o.VirtualActors = nil
+			o.Sharding = &vivid.ClusterShardingOptions{Shards: []vivid.ClusterShardOptions{{}, {}}}
+			check("")
+			o.Sharding = nil
+			check("")
+		})
 	}
 }
 

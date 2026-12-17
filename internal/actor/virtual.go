@@ -92,7 +92,11 @@ func (s *System) dispatchVirtual(system bool, sender, recipient vivid.ActorRef, 
 		return vivid.ErrorVirtualActorProviderNotFound
 	}
 	if s.options.ClusterOptions != nil && s.options.ClusterOptions.VirtualActors != nil {
-		return s.virtualCoordinator.dispatchCluster(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request})
+		identity, ok := recipient.(*virtual.Identity)
+		if !ok || identity == nil {
+			return vivid.ErrorIllegalArgument
+		}
+		return s.virtualCoordinatorFor(identity.Kind(), identity.Name()).dispatchCluster(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request})
 	}
 	return s.virtualCoordinator.dispatch(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request})
 }
@@ -418,6 +422,7 @@ func (c *Context) VirtualActivation() (vivid.VirtualActorActivation, bool) {
 	activation := vivid.VirtualActorActivation{Kind: m.entry.key.kind, Name: m.entry.key.name, Generation: m.generation}
 	if m.generation != 0 && c.system.options.ClusterOptions != nil {
 		activation.ClusterName = c.system.options.ClusterOptions.Name
+		activation.Group = m.coordinator.gate.group
 	}
 	return activation, true
 }

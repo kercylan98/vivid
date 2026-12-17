@@ -1,0 +1,78 @@
+---
+title: 数据分片与副本地域放置
+description: 在同一集群内通过独立 Raft 组分布共享数据与虚拟 Actor 状态
+---
+
+通过 `WithActorSystemClusterSharding` 将业务数据分布到固定数量的逻辑分片。每片拥有独立的 Raft 多数派、WAL、快照与请求额度。业务仍使用 `Cluster().Store(namespace)` 和 `Cluster().VirtualRef(kind, name)`，无需为每次调用选择 Raft 节点。
+
+## 声明分片
+
+```go
+vivid.WithActorSystemClusterOptions(
+    vivid.WithActorSystemClusterName("orders"),
+    vivid.WithActorSystemClusterCoordinationMembers(map[uint64]string{
+        1: "east-1:9101", 2: "east-2:9101",
+        3: "west-1:9101", 4: "west-2:9101",
+    }),
+    vivid.WithActorSystemClusterSharding(vivid.ClusterShardingOptions{
+        Shards: []vivid.ClusterShardOptions{
+            {Voters: []uint64{1, 2, 3}, PrimaryDataCenter: "east", MinDataCenters: 2},
+            {Voters: []uint64{1, 3, 4}, PrimaryDataCenter: "west", MinDataCenters: 2},
+        },
+        DataCenters: map[uint64]string{
+            1: "east", 2: "east", 3: "west", 4: "west",
+        },
+        NodeID: 1, Path: "node-1", Create: true,
+    }),
+)
+```
+
+副本与调用节点使用相同的集群名称、初始成员表、分片声明、地域表及[容量策略](/zh/docs/cluster/store#容量与持久化)，只有本地 `NodeID`、`Path`、`Create` 和首次启动的 `Bootstraps` 不同。纯调用节点不设置 NodeID 和 Path；托管分片不要求同时托管本地协调副本。
+
+分片编号为 `Shards` 中从零开始的位置，数量为 1–256。每片的投票与非投票副本使用统一成员表中的不同稳定编号。节点托管包含自己初始编号的分片，以及具有明确 Learner 引导凭据的分片。文件位于 `Path/shard-<id>.wal`，须连同快照保留完整目录。恢复原数据时使用 `Create: false`。
+
+完整初始声明参与持久化身份及通信校验。恢复已有数据时，不能重新排序、插入、删除或修改初始分片声明。业务身份映射到固定逻辑分片，增加副本进程不改变映射；当前不提供在线拆分、合并或把同一逻辑身份搬到另一个 Raft 历史。
+
+## 选择一致性地域
+
+`DataCenters` 按稳定成员编号声明部署地域，不从 Gossip 推导，不负责部署节点或验证物理位置。
+
+| 配置 | 含义 |
+| --- | --- |
+| `PrimaryDataCenter` | 非空时，该地域必须拥有投票多数 |
+| `MinDataCenters` | 投票副本至少覆盖的声明地域数；零不增加要求 |
+| `Voters` | 由其确认形成多数派的投票副本 |
+| `Learners` | 非投票副本；不竞选，也不能替代丢失的多数派 |
+
+上例使分片 0 的多数派位于 east，分片 1 的多数派位于 west，两片都在另一地域保留投票副本。east 整体失效后，分片 0 仍无法形成多数派；存活的一个异地副本不能自动升成多数派。若要求地域整体失效后继续访问已提交状态，应让其余地域能够形成所需多数派，并接受相应的跨地域确认成本。
+
+副本放置决定数据多数派。Actor 默认优先在所属片的 `PrimaryDataCenter` 执行；业务身份选址回调优先，其次是 kind 的优先地域。同一 Actor 的归属、托管会话封禁、执行复核及持久化状态都属于同一分片，不逐消息向全局组索取执行授权。某片失去多数派时拒绝一致性操作，其他片可以继续推进；共享 CPU、网络和物理磁盘仍可能形成资源竞争。
+
+## 管理单个分片
+
+```go
+admin, err := clusteradmin.New(system)
+if err != nil {
+    return err
+}
+shard, err := admin.Shard(0)
+if err != nil {
+    return err
+}
+configuration, err := shard.Configuration(time.Second).Result()
+```
+
+使用 `Shard(id)` 选择本地托管副本，再沿用原有流程：`PrepareNode`、目标通过该片 `Bootstraps[id]` 启动、`AddNode`、`ChangeMembers`。成员变更保持逻辑分片与历史不变，替换使用所选片的 `ReplaceMember`。目标投票副本仍须满足地域约束；未来编号的地域须在初始目录内预声明，不能直接修改已有 WAL 的声明。查询观察及未知结果的边界与[协调运维](/zh/docs/cluster/coordination)相同。
+
+共享存储版本同时包含组身份与日志位置。CAS 和条件删除使用完整返回值，其他片或灾备恢复后集群的版本不能授权本片写入。当前不提供跨片事务或全局版本顺序。多片备份记录各自提交位置，不构成跨组同一事务时刻，见[备份与恢复](/zh/docs/cluster/backup)。
+
+## 示例与验收
+
+示例在一个程序内创建四个本地 ActorSystem，各有独立地址与 WAL 目录，并声明两片不同的地域投票多数；它不模拟地理距离：
+
+```sh
+go run ./examples/cluster-sharding -create -path sharding-data
+go run ./examples/cluster-sharding -path sharding-data
+```
+
+真实 TCP 分区、恢复、成员迁移及状态检查见[集群验证](/zh/docs/cluster/validation)。本地模拟不代表真实地域延迟或物理断电持久化验收。

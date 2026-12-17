@@ -30,27 +30,55 @@ func (c *cluster) initializeStore() error {
 	if err := o.Validate(); err != nil {
 		return err
 	}
-	c.storeSlots = make(chan struct{}, 64)
-	if v := c.system.virtualCoordinator.cluster; v != nil {
-		c.storeControl = v.client.control
-		return nil
+	count := 1
+	if o.Sharding != nil {
+		count = len(o.Sharding.Shards)
 	}
-	config := coordinationInitialConfig(o, 0)
-	config.NodeID = config.Voters[0]
-	routes := make(map[uint64]vivid.ActorRef, len(o.CoordinationMembers))
-	for id, address := range o.CoordinationMembers {
-		ref, err := NewRef(address, "/"+coordinationActorName)
+	c.stores = make([]*raftControlClient, count)
+	c.storeLimits = make([]chan struct{}, count)
+	for shard := range count {
+		config := coordinationInitialConfig(o, 0)
+		path := "/" + coordinationActorName
+		if o.Sharding != nil {
+			config = coordinationShardConfig(o, uint32(shard), 0)
+			path = coordinationShardPath(uint32(shard))
+		}
+		config.NodeID = config.Voters[0]
+		routes := make(map[uint64]vivid.ActorRef, len(config.Voters)+len(config.Learners))
+		for _, id := range append(append([]uint64(nil), config.Voters...), config.Learners...) {
+			ref, err := NewRef(o.CoordinationMembers[id], path)
+			if err != nil {
+				return err
+			}
+			routes[id] = ref
+		}
+		client, err := newRaftControlClient(c.system, config, routes)
 		if err != nil {
 			return err
 		}
-		routes[id] = ref
+		for _, coordinator := range c.system.virtualCoordinators() {
+			if coordinator != nil && coordinator.cluster != nil && coordinator.cluster.client.control.group == client.group {
+				client = coordinator.cluster.client.control
+				break
+			}
+		}
+		c.stores[shard] = client
+		c.storeLimits[shard] = make(chan struct{}, 64)
 	}
-	var err error
-	c.storeControl, err = newRaftControlClient(c.system, config, routes)
-	return err
+	c.storeControl, c.storeSlots = c.stores[0], c.storeLimits[0]
+	return nil
 }
 
-func (s *clusterStore) begin(ctx context.Context) (context.Context, func(), error) {
+func (s *clusterStore) control(key string) (*raftControlClient, chan struct{}) {
+	c := s.cluster
+	if len(c.stores) == 0 {
+		return c.storeControl, c.storeSlots
+	}
+	index := logicalShard(len(c.stores), "store", s.namespace, key)
+	return c.stores[index], c.storeLimits[index]
+}
+
+func (s *clusterStore) begin(ctx context.Context, slots chan struct{}) (context.Context, func(), error) {
 	if ctx == nil {
 		return nil, nil, vivid.ErrorIllegalArgument
 	}
@@ -67,11 +95,11 @@ func (s *clusterStore) begin(ctx context.Context) (context.Context, func(), erro
 	case stopping, stop:
 		return nil, nil, vivid.ErrorActorSystemStopped
 	}
-	if c.storeControl == nil {
+	if slots == nil {
 		return nil, nil, vivid.ErrorClusterStoreNotEnabled
 	}
 	select {
-	case c.storeSlots <- struct{}{}:
+	case slots <- struct{}{}:
 	default:
 		return nil, nil, vivid.ErrorClusterStoreOverloaded
 	}
@@ -82,7 +110,7 @@ func (s *clusterStore) begin(ctx context.Context) (context.Context, func(), erro
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 	}
 	stop := context.AfterFunc(c.system.options.Context, cancel)
-	return ctx, func() { stop(); cancel(); <-c.storeSlots }, nil
+	return ctx, func() { stop(); cancel(); <-slots }, nil
 }
 
 func (s *clusterStore) Get(ctx context.Context, key string) (vivid.ClusterStoreRecord, error) {
@@ -90,12 +118,13 @@ func (s *clusterStore) Get(ctx context.Context, key string) (vivid.ClusterStoreR
 	if err != nil {
 		return vivid.ClusterStoreRecord{}, vivid.ErrorIllegalArgument.With(err)
 	}
-	ctx, done, err := s.begin(ctx)
+	control, slots := s.control(key)
+	ctx, done, err := s.begin(ctx, slots)
 	if err != nil {
 		return vivid.ClusterStoreRecord{}, err
 	}
 	defer done()
-	response, err := s.cluster.storeControl.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, encoded)
+	response, err := control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, encoded)
 	if err != nil {
 		return vivid.ClusterStoreRecord{}, publicClusterStoreError(err)
 	}
@@ -103,59 +132,67 @@ func (s *clusterStore) Get(ctx context.Context, key string) (vivid.ClusterStoreR
 	if record.Err != nil {
 		return vivid.ClusterStoreRecord{}, publicClusterStoreError(record.Err)
 	}
-	return vivid.ClusterStoreRecord{Value: record.Value, Revision: record.Revision, Exists: record.Exists}, nil
+	revision := vivid.ClusterStoreRevision{}
+	if record.Exists {
+		revision = vivid.ClusterStoreRevision{Group: control.group, Index: record.Revision}
+	}
+	return vivid.ClusterStoreRecord{Value: record.Value, Revision: revision, Exists: record.Exists}, nil
 }
 
-func (s *clusterStore) Create(ctx context.Context, key string, value []byte) (uint64, error) {
-	return s.write(ctx, key, 0, value, false)
+func (s *clusterStore) Create(ctx context.Context, key string, value []byte) (vivid.ClusterStoreRevision, error) {
+	return s.write(ctx, key, vivid.ClusterStoreRevision{}, value, false)
 }
 
-func (s *clusterStore) CompareAndSwap(ctx context.Context, key string, revision uint64, value []byte) (uint64, error) {
-	if revision == 0 {
-		return 0, vivid.ErrorIllegalArgument
+func (s *clusterStore) CompareAndSwap(ctx context.Context, key string, revision vivid.ClusterStoreRevision, value []byte) (vivid.ClusterStoreRevision, error) {
+	if revision.Index == 0 || revision.Group == [32]byte{} {
+		return vivid.ClusterStoreRevision{}, vivid.ErrorIllegalArgument
 	}
 	return s.write(ctx, key, revision, value, false)
 }
 
-func (s *clusterStore) Delete(ctx context.Context, key string, revision uint64) error {
-	if revision == 0 {
+func (s *clusterStore) Delete(ctx context.Context, key string, revision vivid.ClusterStoreRevision) error {
+	if revision.Index == 0 || revision.Group == [32]byte{} {
 		return vivid.ErrorIllegalArgument
 	}
 	_, err := s.write(ctx, key, revision, nil, true)
 	return err
 }
 
-func (s *clusterStore) write(ctx context.Context, key string, revision uint64, value []byte, remove bool) (uint64, error) {
+func (s *clusterStore) write(ctx context.Context, key string, revision vivid.ClusterStoreRevision, value []byte, remove bool) (vivid.ClusterStoreRevision, error) {
 	encoded, err := clusterstore.BusinessKey(s.namespace, key)
 	if err != nil || len(value) > 1<<20 {
-		return 0, vivid.ErrorIllegalArgument.With(err)
+		return vivid.ClusterStoreRevision{}, vivid.ErrorIllegalArgument.With(err)
 	}
-	ctx, done, err := s.begin(ctx)
+	control, slots := s.control(key)
+	ctx, done, err := s.begin(ctx, slots)
 	if err != nil {
-		return 0, err
+		return vivid.ClusterStoreRevision{}, err
 	}
 	defer done()
+	if revision.Index != 0 && revision.Group != control.group {
+		return vivid.ClusterStoreRevision{}, vivid.ErrorClusterStoreConflict
+	}
 	operation := clusterstore.BusinessPut
-	if len(value) > s.cluster.storeControl.initial.Storage.Effective().ValueBytes {
-		return 0, vivid.ErrorClusterStoreCapacity
+	if len(value) > control.initial.Storage.Effective().ValueBytes {
+		return vivid.ClusterStoreRevision{}, vivid.ErrorClusterStoreCapacity
 	}
 	if remove {
 		operation = clusterstore.BusinessDelete
 	}
 	// 本地 Ask 和编码可能晚于调用方返回，超时后仍不得引用用户可修改的输入。
-	command := clusterstore.Command{Operation: operation, Key: encoded, ExpectedRevision: revision, Value: bytes.Clone(value)}
-	response, err := s.cluster.storeControl.call(ctx, clusterstore.RaftControlExecute, command, "")
+	command := clusterstore.Command{Operation: operation, Key: encoded, ExpectedRevision: revision.Index, Value: bytes.Clone(value)}
+	response, err := control.call(ctx, clusterstore.RaftControlExecute, command, "")
 	if err != nil {
-		return 0, publicClusterStoreError(err)
+		return vivid.ClusterStoreRevision{}, publicClusterStoreError(err)
 	}
 	execution := response.Execution()
 	if err = errors.Join(execution.Err, execution.Result.Err); err != nil {
-		return 0, publicClusterStoreError(err)
+		return vivid.ClusterStoreRevision{}, publicClusterStoreError(err)
 	}
 	if !execution.Result.Applied {
-		return 0, vivid.ErrorClusterStoreConflict
+		return vivid.ClusterStoreRevision{}, vivid.ErrorClusterStoreConflict
 	}
-	return execution.Result.Revision, nil
+	return vivid.ClusterStoreRevision{Group: control.group, Index: execution.Result.Revision}, nil
 }
 
 func publicClusterStoreError(err error) error {

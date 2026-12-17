@@ -220,7 +220,7 @@ func TestClusterAcceptance_StorageMix(t *testing.T) {
 	store := caller.Cluster().Store("storage-mix")
 	type sharedModel struct {
 		value    []byte
-		revision uint64
+		revision vivid.ClusterStoreRevision
 	}
 	shared := make([]sharedModel, report.Records)
 	for i := range shared {

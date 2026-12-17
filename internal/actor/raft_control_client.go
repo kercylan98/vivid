@@ -21,6 +21,7 @@ type raftControlClient struct {
 	leader   atomic.Uint64
 	contact  time.Duration
 	initial  clusterstore.RaftConfig
+	path     string // 同组所有副本共用路径，新增成员发现不能退回全局控制组
 	contacts atomic.Pointer[raftControlContacts]
 }
 
@@ -45,6 +46,11 @@ func newRaftControlClient(system *System, config clusterstore.RaftConfig, routes
 			return nil, vivid.ErrorIllegalArgument
 		}
 		addresses[ref.GetAddress()] = true
+		if client.path == "" {
+			client.path = ref.GetPath()
+		} else if client.path != ref.GetPath() {
+			return nil, vivid.ErrorIllegalArgument
+		}
 		contacts.routes[id] = ref.Clone()
 	}
 	config.Voters, config.Learners = slices.Clone(config.Voters), slices.Clone(config.Learners)
@@ -208,7 +214,7 @@ func (c *raftControlClient) discoverContact(ctx context.Context, ref vivid.Actor
 }
 
 func (c *raftControlClient) publishContacts(source vivid.ActorRef, response *clusterstore.RaftControlResponse, members []clusterstore.RegisteredMember) error {
-	if source == nil || source.IsVirtual() || len(source.String()) > 4<<10 {
+	if source == nil || source.IsVirtual() || len(source.String()) > 4<<10 || source.GetPath() != c.path {
 		return clusterstore.ErrInvalidRaftControl
 	}
 	routes := make(map[uint64]vivid.ActorRef, len(members))
@@ -268,7 +274,7 @@ func (c *raftControlClient) discoverContacts(ctx context.Context, visited map[ui
 			break
 		}
 		seen[address] = true
-		ref, err := NewRef(address, "/"+coordinationActorName)
+		ref, err := NewRef(address, c.path)
 		if err != nil {
 			continue
 		}

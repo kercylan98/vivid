@@ -99,7 +99,8 @@ func TestClusterStore_PublicTCPAndRecovery(t *testing.T) {
 	require.NoError(t, b.Delete(ctx, "one", record.Revision))
 	next, err := b.Create(ctx, "one", []byte("new"))
 	require.NoError(t, err)
-	require.Greater(t, next, record.Revision)
+	require.Equal(t, next.Group, record.Revision.Group)
+	require.Greater(t, next.Index, record.Revision.Index)
 	require.ErrorIs(t, b.Delete(ctx, "one", record.Revision), vivid.ErrorClusterStoreConflict)
 }
 
@@ -166,9 +167,9 @@ func TestClusterStore_ArgumentsLifecycleAndAdmission(t *testing.T) {
 		_, err = system.Cluster().Store(pair[0]).Get(context.Background(), pair[1])
 		require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
 	}
-	_, err = store.CompareAndSwap(context.Background(), "key", 0, nil)
+	_, err = store.CompareAndSwap(context.Background(), "key", vivid.ClusterStoreRevision{}, nil)
 	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
-	require.ErrorIs(t, store.Delete(context.Background(), "key", 0), vivid.ErrorIllegalArgument)
+	require.ErrorIs(t, store.Delete(context.Background(), "key", vivid.ClusterStoreRevision{}), vivid.ErrorIllegalArgument)
 	_, err = store.Create(context.Background(), "key", make([]byte, (1<<20)+1))
 	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -263,12 +264,12 @@ func TestClusterStore_TCPPartitionAndLeaderRecovery(t *testing.T) {
 	response, err := n.systems[old].Ask(n.refs[old], clusterstore.RaftRuntimeGet{Key: key, Timeout: 100 * time.Millisecond}, time.Second).Result()
 	require.NoError(t, err)
 	require.Error(t, response.(clusterstore.RaftRuntimeRecord).Err)
-	response, err = n.systems[old].Ask(n.refs[old], clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.BusinessPut, Key: key, Value: []byte("forbidden"), ExpectedRevision: revision}, Timeout: 100 * time.Millisecond}, time.Second).Result()
+	response, err = n.systems[old].Ask(n.refs[old], clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.BusinessPut, Key: key, Value: []byte("forbidden"), ExpectedRevision: revision.Index}, Timeout: 100 * time.Millisecond}, time.Second).Result()
 	require.NoError(t, err)
 	require.Error(t, response.(clusterstore.RaftRuntimeExecution).Err)
 	n.partition()
 	current, err := store.Get(context.Background(), "one")
 	require.NoError(t, err)
 	require.Equal(t, "after", string(current.Value))
-	n.committed(t, current.Revision, 1, 2, 3)
+	n.committed(t, current.Revision.Index, 1, 2, 3)
 }

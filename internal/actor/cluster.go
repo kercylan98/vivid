@@ -8,6 +8,8 @@ type cluster struct {
 	storeControl *raftControlClient
 	storeError   error
 	storeSlots   chan struct{}
+	stores       []*raftControlClient // 按固定逻辑片索引，片间不共享等待额度
+	storeLimits  []chan struct{}
 }
 
 var _ vivid.Cluster = (*cluster)(nil)

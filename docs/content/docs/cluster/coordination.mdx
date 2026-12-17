@@ -5,6 +5,8 @@ description: Host coordination replicas in one cluster, declare initial roles, a
 
 The cluster stores framework metadata and [shared storage](/docs/cluster/store) through explicitly registered coordination members. Discovery, coordination storage, and virtual Actors share the cluster name and configuration entry point. Discovery does not automatically grant voting rights.
 
+For independent business Raft groups and regional replica placement, configure [data sharding](/docs/cluster/sharding) alongside this control group. Shard administration uses `admin.Shard(id)`; business calls select their shard automatically.
+
 ## Configuration
 
 ```go

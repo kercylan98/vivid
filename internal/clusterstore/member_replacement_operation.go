@@ -50,6 +50,9 @@ func (a *RaftActor) replacementCommand(request vivid.CoordinationMemberReplaceme
 		if _, err = decodeMemberReplacement(r.encode()); err != nil {
 			return Command{}, ErrRaftConfigurationConflict
 		}
+		if !a.validPlacement(r.target().Voters) {
+			return Command{}, ErrInvalidRaftConfigurationRequest
+		}
 	}
 	return Command{Operation: SetMemberReplacement, Key: memberReplacementKey, ExpectedRevision: revision, Value: r.encode()}, nil
 }
@@ -91,6 +94,9 @@ func (a *RaftActor) replacementAdvanceReady() bool {
 	}
 	r, _, _ := a.store.replacement()
 	target := r.target()
+	if !a.validPlacement(target.Voters) {
+		return false
+	}
 	_, err = a.node.configurationData(target.Voters, target.Learners)
 	return err == nil
 }

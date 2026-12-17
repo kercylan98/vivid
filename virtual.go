@@ -3,12 +3,13 @@ package vivid
 import "time"
 
 // VirtualActorActivation 是当前虚拟激活的值副本，可独立保存，不表示仍持有归属。
-// Generation 仅在同一未回退的集群共识历史内比较，不能跨删除重建的协调存储使用。
+// Generation 仅在相同 Group 的未回退分片历史内比较，不能跨删除重建的协调存储使用。
 type VirtualActorActivation struct {
-	Kind        string // 逻辑种类
-	Name        string // 逻辑名称，不是物理 Actor 名称
-	ClusterName string // 未启用集群路由时为空
-	Generation  uint64 // 取得归属的已提交代次；本地模式为 0，不能用于跨节点写入隔离
+	Kind        string   // 逻辑种类
+	Name        string   // 逻辑名称，不是物理 Actor 名称
+	ClusterName string   // 未启用集群路由时为空
+	Group       [32]byte // 绑定分片及存储历史；Generation 仅在同一 Group 内比较。
+	Generation  uint64   // 取得归属的已提交代次；本地模式为 0，不能用于跨节点写入隔离
 }
 
 // VirtualActorOwnership 是一次一致性查询得到的归属快照，不代表所有者仍存活或允许接管。
@@ -33,7 +34,7 @@ type StatefulVirtualActor interface {
 	OnRestoreVirtualState(data []byte, save VirtualStateSaver) error
 }
 
-// VirtualStateSaver 同步提交当前逻辑身份的完整快照，单份最多 64 KiB。
+// VirtualStateSaver 同步提交当前逻辑身份的完整快照，默认最多 64 KiB，可由集群存储策略调整。
 // 返回 ErrorVirtualOutcomeUnknown 时写入可能已经生效，应重新激活并核对业务结果。
 type VirtualStateSaver func(data []byte) error
 
