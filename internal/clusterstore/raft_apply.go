@@ -8,8 +8,9 @@ import "errors"
 func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Result)) (*Store, error) {
 	if store.index == 0 && len(store.records) == 0 {
 		store.limits = node.config.Storage
+		store.manifest = SnapshotIdentity(node.config)
 	}
-	if store.storagePolicy() != node.config.Storage.Effective() {
+	if store.storagePolicy() != node.config.Storage.Effective() || store.manifest != SnapshotIdentity(node.config) {
 		return store, ErrRaftIdentity
 	}
 	for {

@@ -15,10 +15,12 @@ description: 通过显式故障与混合负载演练选择部署参数
 | `Load` | 持续业务期间交错分区、恢复与原 WAL 重启 |
 | `MultiRegion` | 地域链路分组、延迟与抖动、分区、接管与回迁 |
 | `StorageMix` | 同一共识组内共享存储更新、Actor 状态保存与归属复核的竞争 |
+| `Sharding` | 独立组、地域约束、逐片恢复、会话隔离与完整备份 |
 | `Race` | 数据竞争检查；需要 CGO 和支持的 C 工具链，Linux CI 也提供该检查 |
 
 ```powershell
 ./scripts/validate.ps1 -Mode Acceptance -OutputDirectory ./validation/acceptance
+./scripts/validate.ps1 -Mode Sharding -OutputDirectory ./validation/sharding
 ./scripts/validate.ps1 -Mode Load -LoadSeconds 120 -OutputDirectory ./validation/load
 ./scripts/validate.ps1 -Mode MultiRegion -RegionDelayMilliseconds 50 -OutputDirectory ./validation/multiregion
 ```

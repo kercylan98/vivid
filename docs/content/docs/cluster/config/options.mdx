@@ -14,6 +14,7 @@ Configure and enable clustering with **WithActorSystemClusterOptions(opts...)**,
 | **WithActorSystemClusterCoordination** | `ClusterCoordinationOptions` | No hosted replica | Host a coordination replica locally; a new receiving replica also needs Bootstrap credentials obtained through a trusted channel |
 | **WithActorSystemClusterVirtualActors** | `VirtualActorRoutingOptions` | Local activation only | Enable cross-node logical virtual Actor routing |
 | **WithActorSystemClusterStorage** | `ClusterStorageOptions` | Default limits | Shared storage and per-Actor state protection limits; declare the same policy on all replicas and callers |
+| **WithActorSystemClusterSharding** | `ClusterShardingOptions` | One shared coordination group | Independent business Raft groups and regional replica constraints; see [data sharding](/docs/cluster/sharding) |
 | **WithActorSystemClusterName** | `string` | None; required | Logical cluster name; membership views are exchanged only for exact matches |
 | **WithActorSystemClusterDataCenter** | `string` | Empty | This instance's declared data center; enables data center rotation for new observations and remaining Gossip sends |
 | **WithActorSystemClusterSeeds** | `seeds ...string` | Empty | Append seed advertised addresses in `host:port` form |

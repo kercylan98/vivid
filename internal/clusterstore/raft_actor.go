@@ -17,6 +17,7 @@ var ErrRaftRuntimeClosed = errors.New("raft runtime is closed")
 // RaftActorOptions 的 Routes 绑定全部初始登记成员的 NodeID 与通信引用，各成员使用独立 ActorSystem。
 // Create 只用于首次显式创建；同一实例重启时恢复已有 WAL，不自动重建缺失文件。
 type RaftActorOptions struct {
+	Placement            *ShardPlacement // 分片运行期配置变更须保持初始地域约束
 	Path                 string
 	Config               RaftConfig
 	Create               bool

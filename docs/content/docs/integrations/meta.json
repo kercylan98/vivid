@@ -2,6 +2,7 @@
   "title": "Integrations",
   "pages": [
     "vivid-proto",
-    "nexus"
+    "nexus",
+    "console"
   ]
 }

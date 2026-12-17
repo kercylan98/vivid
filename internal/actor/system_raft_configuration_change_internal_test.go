@@ -2,12 +2,36 @@ package actor
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/kercylan98/vivid/internal/remoting"
 	"github.com/stretchr/testify/require"
 )
+
+// configurationAckHandler 在真实复制确认入队后记录位置，不把副本本地应用当作 Leader 已收到确认。
+type configurationAckHandler struct {
+	remoting.NetworkEnvelopHandler
+	mu      sync.Mutex
+	matches map[uint64]uint64
+}
+
+func (h *configurationAckHandler) HandleRemotingEnvelop(system bool, sender, receiver string, message any) error {
+	if err := h.NetworkEnvelopHandler.HandleRemotingEnvelop(system, sender, receiver, message); err != nil {
+		return err
+	}
+	if wire, ok := message.(*clusterstore.RaftWire); ok {
+		packet, err := clusterstore.DecodeRaftPacket(wire.Data)
+		if err == nil && packet.Type == clusterstore.RaftAppendResponse && !packet.Reject {
+			h.mu.Lock()
+			h.matches[packet.From] = max(h.matches[packet.From], packet.Index)
+			h.mu.Unlock()
+		}
+	}
+	return nil
+}
 
 func TestSystem_RaftConfigurationChangeStableResult(t *testing.T) {
 	initial := clusterstore.RaftConfig{GroupID: "configuration-change", Voters: []uint64{1, 2}, Learners: []uint64{3}}
@@ -45,10 +69,23 @@ func TestSystem_RaftConfigurationChangeStableResult(t *testing.T) {
 
 func TestSystem_RaftConfigurationChangeContinuesAfterLeaderStop(t *testing.T) {
 	initial := clusterstore.RaftConfig{GroupID: "configuration-recovery", Voters: []uint64{1, 2, 3}, Learners: []uint64{4, 5}}
-	n := newRaftRuntimeConfiguration(t, false, nil, initial)
+	handlers := make(map[uint64]*configurationAckHandler)
+	n := newRaftRuntimeConfigurationWithSystem(t, false, nil, initial, false, nil, func(id uint64, system *System) {
+		handler := &configurationAckHandler{NetworkEnvelopHandler: system.remotingEnvelopHandler, matches: make(map[uint64]uint64)}
+		handlers[id] = handler
+		system.remotingEnvelopHandler = handler
+	})
 	leader := n.leader(t, 1, 2, 3)
+	acknowledgments := handlers[leader]
 	index := n.propose(t, leader, "before-joint")
 	n.committed(t, index, 1, 2, 3, 4, 5)
+	// 联合配置准备会核对本任 Match，隔离前须等两个 Learner 的真实确认已处理。
+	require.Eventually(t, func() bool {
+		acknowledgments.mu.Lock()
+		ready := acknowledgments.matches[4] >= index && acknowledgments.matches[5] >= index
+		acknowledgments.mu.Unlock()
+		return ready && !n.status(t, leader).Busy
+	}, 3*time.Second, 10*time.Millisecond)
 	n.partition(4, 5)
 	message := clusterstore.RaftRuntimeChangeConfiguration{ExpectedVersion: 1, Voters: []uint64{4, 5}, Learners: []uint64{1, 2, 3}, Timeout: time.Minute}
 	pending := n.systems[leader].Ask(n.refs[leader], message, 10*time.Second)

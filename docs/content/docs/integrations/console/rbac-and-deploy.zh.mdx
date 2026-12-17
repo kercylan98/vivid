@@ -1,0 +1,28 @@
+---
+title: 控制台权限与部署
+description: 服务端角色、只读访问与本地容器演练
+---
+
+网关 `Tokens` 将部署提供的 Bearer Token 映射到角色与 `ClusterScopes`；使用明确集群名称或 `"*"`，空作用域列表也允许全部集群。网关权限与 Remoting 的 [TLS/mTLS](/zh/docs/cluster/auth/join-auth) 分别配置。
+
+| 角色 | 参考网关权限 |
+| --- | --- |
+| `super_admin` | 读取、排空、撤销归属、控制组晋升及共享存储写入 |
+| `operator` | 在授权集群范围内执行上述运维操作 |
+| `viewer` | 读取集群与共享存储 |
+
+配置 `AccessMode: gateway.AccessModeReadOnly` 后，服务端不论角色均拒绝写入；仅隐藏前端按钮不能限制 API。参考网关接受预配置令牌，接口不提供身份目录或令牌签发服务，相关管理由部署或身份系统完成。
+
+## 本地 Docker 演练
+
+Console 仓库的 `deploy/docker-compose.yml` 在两个独立集群中启动八个真实 Go 系统：`vivid-primary` 在三个声明地域中运行五个节点，`vivid-edge` 在两个地域中运行三个节点。每个集群均有三个持久化协调投票副本。两个网关分别绑定宿主机回环端口 19443、19444，默认只读。
+
+```sh
+git clone https://github.com/kercylan98/vivid-console.git
+cd vivid-console
+docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml stop worker-east-01
+docker compose -f deploy/docker-compose.yml start worker-east-01
+```
+
+停止 worker 演示进程关闭与恢复。Docker 子网和地域标签本身不模拟地域距离、物理断电或跨地域网络分区；故障注入与数据核对使用 Vivid 显式[集群验证](/zh/docs/cluster/validation)入口。

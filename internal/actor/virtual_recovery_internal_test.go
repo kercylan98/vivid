@@ -56,7 +56,7 @@ func TestVirtualRecovery_PublicCrashAndSameAddressRestart(t *testing.T) {
 	absent, err := api.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
 	require.False(t, absent.Exists)
-	require.Equal(t, vivid.VirtualActorActivation{ClusterName: o.GroupID, Kind: "worker", Name: "one"}, absent.VirtualActorActivation)
+	require.Equal(t, vivid.VirtualActorActivation{ClusterName: o.GroupID, Kind: "worker", Name: "one", Group: caller.virtualCoordinator.cluster.client.control.group}, absent.VirtualActorActivation)
 	require.Zero(t, absent.OwnerInstanceID)
 	command := exec.Command(os.Args[0], "-test.run=^TestVirtualRecovery_CrashProcess$", "-test.timeout=45s")
 	command.Env = append(os.Environ(), "VIVID_RECOVERY_CHILD=1", "VIVID_RECOVERY_ADDRESS="+address, "VIVID_RECOVERY_CONTROL="+control)

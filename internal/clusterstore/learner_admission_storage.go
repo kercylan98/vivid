@@ -13,7 +13,7 @@ func (s *RaftStorage) checkAdmissionEntries(change *raftChange, snapshot []byte)
 	if !needed {
 		return nil
 	}
-	store := &Store{limits: s.config.Storage}
+	store := &Store{limits: s.config.Storage, manifest: SnapshotIdentity(s.config)}
 	if s.state.baseIndex != 0 {
 		var err error
 		data := snapshot

@@ -20,6 +20,16 @@ func New(system vivid.ActorSystem) (*Client, error) {
 	return &Client{management: management}, nil
 }
 
+// Shard 选择本地业务分片的运维入口，复用状态、成员接纳及变更操作。
+// 原 Client 仍管理控制组；返回句柄不创建副本，也不授予写入资格。
+func (c *Client) Shard(id uint32) (*Client, error) {
+	management, err := c.management.Shard(id)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{management: management}, nil
+}
+
 // Ready 等待本次启动的初始加入结果。它属于启动编排和诊断，不是业务请求前置条件。
 // 省略或非正超时持续等待；超时或关闭 Future 仅结束本次等待，不取消节点加入。
 func (c *Client) Ready(timeout ...time.Duration) vivid.Future[vivid.ClusterJoinResult] {

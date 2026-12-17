@@ -63,6 +63,7 @@ type Result struct {
 // Store 由共识应用流程串行使用，不得将本地 Get 当成线性一致读取。
 // 零值可用，使用后不可复制；不访问时间、随机数、网络或用户回调，副本按相同日志得到相同结果。
 type Store struct {
+	manifest        [32]byte
 	limits          vivid.ClusterStorageOptions
 	records         map[string]Record
 	index           uint64

@@ -2,6 +2,7 @@
   "title": "生态集成",
   "pages": [
     "vivid-proto",
-    "nexus"
+    "nexus",
+    "console"
   ]
 }

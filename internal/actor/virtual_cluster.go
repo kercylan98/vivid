@@ -28,10 +28,29 @@ func (s *System) initializeVirtualCluster() error {
 	if cluster == nil || cluster.VirtualActors == nil {
 		return nil
 	}
-	o := cluster.VirtualActors
 	if err := cluster.Validate(); err != nil {
 		return err
 	}
+	if cluster.Sharding != nil {
+		s.virtualShards = make([]*virtualCoordinator, len(cluster.Sharding.Shards))
+		for i := range s.virtualShards {
+			v := s.virtualCoordinator
+			if i != 0 {
+				v = newVirtualCoordinator(s)
+			}
+			s.virtualShards[i] = v
+			config := coordinationShardConfig(cluster, uint32(i), 0)
+			if err := s.initializeVirtualCoordinator(v, config, coordinationShardPath(uint32(i))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return s.initializeVirtualCoordinator(s.virtualCoordinator, coordinationInitialConfig(cluster, 0), "/"+coordinationActorName)
+}
+
+func (s *System) initializeVirtualCoordinator(v *virtualCoordinator, config clusterstore.RaftConfig, actorPath string) error {
+	cluster, o := s.options.ClusterOptions, s.options.ClusterOptions.VirtualActors
 	address, ok := utils.NormalizeRemoteAddress(s.options.RemotingAdvertiseAddress)
 	if !ok || s.options.RemotingBindAddress == "" {
 		return vivid.ErrorIllegalArgument.WithMessage("cluster virtual actors require Remoting")
@@ -40,15 +59,14 @@ func (s *System) initializeVirtualCluster() error {
 	if err != nil {
 		return vivid.ErrorIllegalArgument.With(err)
 	}
-	routes := make(map[uint64]vivid.ActorRef, len(cluster.CoordinationMembers))
-	for id, member := range cluster.CoordinationMembers {
-		ref, err := NewRef(member, "/"+coordinationActorName)
+	routes := make(map[uint64]vivid.ActorRef, len(config.Voters)+len(config.Learners))
+	for _, id := range append(append([]uint64(nil), config.Voters...), config.Learners...) {
+		ref, err := NewRef(cluster.CoordinationMembers[id], actorPath)
 		if err != nil {
 			return vivid.ErrorIllegalArgument.With(err)
 		}
 		routes[id] = ref
 	}
-	config := coordinationInitialConfig(cluster, 0)
 	config.NodeID = config.Voters[0]
 	client, err := newVirtualOwnershipClient(s, config, routes, owner)
 	if err != nil {
@@ -60,11 +78,11 @@ func (s *System) initializeVirtualCluster() error {
 	if err != nil {
 		return vivid.ErrorIllegalArgument.With(err)
 	}
-	if err = s.virtualCoordinator.configureOwnership(client, o.Timeout); err != nil {
+	if err = v.configureOwnership(client, o.Timeout); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(s.options.Context)
-	s.virtualCoordinator.cluster = &virtualCluster{router: router, client: client, ctx: ctx, cancel: cancel}
+	v.cluster = &virtualCluster{router: router, client: client, ctx: ctx, cancel: cancel}
 	return nil
 }
 

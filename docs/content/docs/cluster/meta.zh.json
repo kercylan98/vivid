@@ -9,6 +9,7 @@
     "pubsub",
     "---部署与运维---",
     "deployment",
+    "sharding",
     "topology",
     "coordination",
     "auth",

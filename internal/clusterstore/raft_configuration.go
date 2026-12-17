@@ -34,7 +34,7 @@ func raftGroupToken(config RaftConfig) [sha256.Size]byte {
 	var data [sha256.Size * 2]byte
 	copy(data[:sha256.Size], group[:])
 	copy(data[sha256.Size:], configuration[:])
-	if len(config.Registration) == 0 && !customStoragePolicy(config.Storage) {
+	if len(config.Registration) == 0 && !customStoragePolicy(config.Storage) && config.Manifest == [32]byte{} {
 		return sha256.Sum256(data[:])
 	}
 	command, _ := RegisterMembersCommand(0, config.Registration)
@@ -45,6 +45,9 @@ func raftGroupToken(config RaftConfig) [sha256.Size]byte {
 	}
 	if customStoragePolicy(config.Storage) {
 		hash.Write(encodeStoragePolicy(config.Storage))
+	}
+	if config.Manifest != [32]byte{} {
+		hash.Write(config.Manifest[:])
 	}
 	var token [sha256.Size]byte
 	hash.Sum(token[:0])

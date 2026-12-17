@@ -1,0 +1,28 @@
+---
+title: 控制台网关协议
+description: REST 操作、完整共享存储版本与可选观测帧
+---
+
+控制台通过独立网关的 HTTP 与 WebSocket JSON 协议 `v1` 通信；完整字段见 [vivid-console](https://github.com/kercylan98/vivid-console) 的 `PROTOCOL.md`。HTTP 使用 Bearer Token，浏览器 WebSocket 可通过 `?token=...` 传入。
+
+以下路径以 `/api/v1` 为前缀：
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET /health` | 协议、集群名称与网关访问模式 |
+| `GET /auth/me` | 校验提供的网关身份 |
+| `GET /snapshot` | 成员与可取得观测的基线 |
+| `GET /store/{namespace}/{key}` | 对单条共享记录进行多数派一致性读取 |
+| `PUT /store/{namespace}/{key}` | 创建或 CAS 更新文本值 |
+| `DELETE /store/{namespace}/{key}?revision=TOKEN` | 使用 URL 编码的完整版本条件删除 |
+| `POST /nodes/{id}/drain` | 本机排空，或经配置的 `RemoteDrain` 转发 |
+| `POST /virtual-actors/{kind}/{name}/revoke` | 条件撤销归属的运维恢复操作 |
+| `POST /coordination/promote` | 晋升选中控制组中的 Learner |
+
+PUT 接受 `{"value":"text","expectedRevision":""}`；省略或空版本表示仅创建不存在的键，修改已有记录须传入 GET 或上次修改返回的完整字符串。存储版本包含共识组身份与位置，不可转成数字，也不可跨键、分片或灾备历史沿用；观测版本仍是数字。
+
+存储错误区分冲突（409）、容量（507）、准入额度（429）与不可用（503）。结果未知的写入返回 503 和 `outcome:"unknown"`，须先读取核对，不自动重发。文本编辑接口不能无损表示任意二进制值。
+
+配置 `StreamUpgrade` 后，`/stream` 可提供成员增量与事件。协议也定义 `edge_flow`、`va_flight`、`metrics` 帧；对应真实测量由适配器提供，不表示 Vivid 自动跟踪所有业务消息。
+
+快照是局部观察，已知 Leader 不能证明多数派可用。列表只含已跟踪的身份与键，不是全群扫描。撤销归属前须停止或可靠隔离旧所有者，见[运维工具](/zh/docs/cluster/coordination)。

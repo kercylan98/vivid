@@ -81,6 +81,10 @@ func (*virtualIngressMailbox) Resume()        {}
 func (*virtualIngressMailbox) IsPaused() bool { return false }
 
 func (m *virtualIngressMailbox) Enqueue(envelope vivid.Envelop) {
+	if target := m.target(envelope.Message()); target != m {
+		target.Enqueue(envelope)
+		return
+	}
 	if request, ok := envelope.Message().(*virtual.DiscoveryRequest); ok {
 		m.discover(envelope, request)
 		return
@@ -109,7 +113,7 @@ func (m *virtualIngressMailbox) Enqueue(envelope vivid.Envelop) {
 	switch {
 	case v.closed:
 		status = virtual.DeliveryStopped
-	case v.gate == nil || v.gate.group != request.Group:
+	case v.gate == nil || v.gate.group != request.Group || v.system.virtualCoordinatorFor(key.kind, key.name) != v:
 		status = virtual.DeliveryInvalid
 	case entry == nil || entry.creating || entry.mailbox == nil || entry.mailbox.closing:
 		status = virtual.DeliveryUnavailable

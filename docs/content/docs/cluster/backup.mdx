@@ -43,3 +43,20 @@ Restore rejects the source cluster name, first-bootstrap credentials for a Learn
 Backups retain the source group's capacity policy. The target may declare different `ClusterStorageOptions`, provided every value, Actor snapshot, and cumulative data total fit the target limits. Validation failure does not publish a target WAL. To increase capacity offline, back up and restore into a new group with higher limits; do not change the policy on the original group's WAL.
 
 Virtual state and shared storage retain separate capacity limits. Full shared storage does not prevent registration of the restored group's members. Both backup and restore validate format, checksums, record counts, and capacity. Backup never overwrites an existing file. Restore first syncs a complete snapshot and candidate WAL, then publishes the final WAL name without replacement as the recovery entry point. Interruption before publication may leave unreferenced files; after publication, the complete initial state is recoverable. An I/O error may be returned after the final entry point has been published. Preserve and inspect the directory instead of clearing it and recreating it. Checksums detect corruption and do not authenticate data; store and transfer backups through trusted channels. These boundaries do not replace filesystem or storage-device durability commitments.
+
+## Sharded clusters
+
+Use `ExportShardedBackup` when [data sharding](/docs/cluster/sharding) is configured. The single-group export and restore functions reject sharded configuration to prevent an incomplete backup.
+
+```go
+err := clusteradmin.ExportShardedBackup("business.shards", map[uint32]*vivid.ActorSystemClusterOptions{
+    0: stoppedShard0Replica,
+    1: stoppedShard1Replica,
+})
+// Repeat for each target replica, with its own NodeID and empty Path.
+err = clusteradmin.RestoreShardedBackup("business.shards", targetCluster)
+```
+
+Supply one stopped replica's complete original configuration for every shard, including its local `Sharding.NodeID` and `Sharding.Path`. Replicas may come from different processes. Each shard contributes its own committed position; the bundle is not a cross-shard transaction snapshot. Quiesce related business writes before exporting if the application requires a coordinated business checkpoint.
+
+The target uses a different cluster name, the same shard count and ordering, a new empty directory, and no Learner bootstrap credentials. All target replicas declare the same new manifest and restore from the same bundle. Replica placement and capacity may change, provided each shard's data fits its target policy. Restore validates the complete bundle before publishing this node's initial shard WALs. Multi-WAL publication is not atomic: after interruption or an I/O error, preserve the partial directory and retry in another empty directory. Start restored nodes with `Create: false`. Old group revisions and activation fencing identities cannot be reused.

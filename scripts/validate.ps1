@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load', 'MultiRegion', 'StorageMix')]
+    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load', 'MultiRegion', 'StorageMix', 'Sharding')]
     [string] $Mode = 'Acceptance',
     [ValidateRange(1, 100)] [int] $Count = 1,
     [ValidatePattern('^(off|0|[1-9][0-9]{0,17})$')] [string] $Seed = '1',
@@ -149,7 +149,7 @@ try {
             'Race' { $goArguments += '-race' }
             'Acceptance' {
                 $packages = @('.', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/future', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin', './pkg/testkit', './pkg/metrics/...')
-                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestTopic_.*|TestStream_.*|TestAsync_.*|TestAsyncMailbox_.*|TestFuture_ObserveConcurrentCompletion|TestDelivery.*|TestConsumer_.*|TestKit_.*|TestProbe_.*|TestHistogram_.*|TestPrometheus_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestStoragePolicy_.*|TestClusterStorage_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestTopic_.*|TestStream_.*|TestAsync_.*|TestAsyncMailbox_.*|TestFuture_ObserveConcurrentCompletion|TestDelivery.*|TestConsumer_.*|TestKit_.*|TestProbe_.*|TestHistogram_.*|TestPrometheus_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestStoragePolicy_.*|TestClusterStorage_.*|TestSharding_.*|TestShardedBackup_.*|TestClusterSharding_.*|TestVirtualSharding_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -162,6 +162,10 @@ try {
             'StorageMix' {
                 $packages = @('./internal/actor')
                 $goArguments += '-run=^TestClusterAcceptance_StorageMix$'
+            }
+            'Sharding' {
+                $packages = @('.', './internal/actor', './internal/clusterstore', './pkg/clusteradmin')
+                $goArguments += '-run=^(TestSharding_.*|TestClusterSharding_.*|TestVirtualSharding_.*|TestShard.*|TestShardedBackup_.*|TestClusterBackup_Shards.*)$'
             }
         }
         $goArguments += $packages
@@ -316,6 +320,22 @@ document.getElementById('resources').innerHTML=report.resources.map(p=>`<tr><td>
             $summary.storageMixChart = 'storage-mix-chart.html'
             $chart.Replace('__PAYLOAD__', $payload) | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.storageMixChart)
         }
+        if ($Mode -eq 'Sharding') {
+            $required = @(
+                '^TestSharding_ConfigurationAndClone$',
+                '^TestSharding_ManifestWALAndSnapshotIdentity$',
+                '^TestClusterSharding_TCPRegionalAdmissionMigrationAndRestart$',
+                '^TestShardedBackup_PublicBundleRecoveryAndValidation$',
+                '^TestClusterSharding_StoreIsolationAndRevisionScope$',
+                '^TestVirtualSharding_TCPStatePartitionAndSessionIsolation$'
+            )
+            foreach ($pattern in $required) {
+                if (-not (@($passedTests) -match $pattern)) { $summary.missingScenarios += $pattern }
+            }
+            if ($summary.missingScenarios.Count -gt 0) {
+                throw "分片验收场景未成功执行：$($summary.missingScenarios -join ', ')"
+            }
+        }
         if ($Mode -eq 'Acceptance') {
             # go test 在表达式未命中测试时也成功；逐项检查，避免验收场景被静默删除。
             $required = @(
@@ -407,6 +427,12 @@ document.getElementById('resources').innerHTML=report.resources.map(p=>`<tr><td>
                 '^TestRaftCheckpoint_ReleasesCapacity$',
                 '^TestRaftConfigurationRetirement_',
                 '^TestClusterBackup_',
+                '^TestSharding_ConfigurationAndClone$',
+                '^TestSharding_ManifestWALAndSnapshotIdentity$',
+                '^TestClusterSharding_TCPRegionalAdmissionMigrationAndRestart$',
+                '^TestShardedBackup_PublicBundleRecoveryAndValidation$',
+                '^TestClusterSharding_StoreIsolationAndRevisionScope$',
+                '^TestVirtualSharding_TCPStatePartitionAndSessionIsolation$',
                 '^TestVirtualSession_.*Reclaim',
                 '^TestClusterBackup_PublicStartRestoresBusiness$',
                 '^TestClusterBackup_KVOnlyPublicRecovery$',

@@ -39,6 +39,7 @@ func cloneClusterOptions(options *ActorSystemClusterOptions) *ActorSystemCluster
 	copy.CoordinationMembers = maps.Clone(options.CoordinationMembers)
 	copy.CoordinationLearners = slices.Clone(options.CoordinationLearners)
 	copy.Coordination = cloneCoordinationOptions(options.Coordination)
+	copy.Sharding = cloneShardingOptions(options.Sharding)
 	copy.VirtualActors = cloneVirtualRoutingOptions(options.VirtualActors)
 	return &copy
 }
@@ -62,6 +63,7 @@ type ActorSystemClusterOptions struct {
 	CoordinationLearners    []uint64                    // 初始不投票成员的编号，其余登记成员初始为 voter
 	Coordination            *ClusterCoordinationOptions // 本节点托管协调副本；nil 不托管
 	Storage                 ClusterStorageOptions       // 集群共享存储与虚拟 Actor 状态保护额度，所有成员使用同一声明
+	Sharding                *ClusterShardingOptions     // 固定业务分片目录及副本地域放置；nil 沿用单组
 	VirtualActors           *VirtualActorRoutingOptions // 启用虚拟 Actor 逻辑路由；nil 仅本地激活
 }
 
@@ -90,7 +92,7 @@ func (o *ActorSystemClusterOptions) Validate() error {
 			return ErrorIllegalArgument.WithMessage("invalid cluster seed address: " + seed)
 		}
 	}
-	if len(o.CoordinationMembers) > 0 || len(o.CoordinationLearners) > 0 || o.Coordination != nil || o.VirtualActors != nil {
+	if len(o.CoordinationMembers) > 0 || len(o.CoordinationLearners) > 0 || o.Coordination != nil || o.VirtualActors != nil || o.Sharding != nil {
 		if err := validateCoordinationMembers(o.CoordinationMembers); err != nil {
 			return err
 		}
@@ -124,6 +126,9 @@ func (o *ActorSystemClusterOptions) Validate() error {
 				}
 			}
 		}
+	}
+	if err := o.Sharding.validate(o); err != nil {
+		return err
 	}
 	if o.VirtualActors != nil {
 		return o.VirtualActors.Validate()

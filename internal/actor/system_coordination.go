@@ -1,7 +1,11 @@
 package actor
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kercylan98/vivid"
@@ -33,7 +37,13 @@ func (s *System) validateCoordination() error {
 
 func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 	return chain.ChainFN(func() error {
-		if s.options.ClusterOptions == nil || s.options.ClusterOptions.Coordination == nil {
+		if s.options.ClusterOptions == nil {
+			return nil
+		}
+		if err := s.initializeShardReplicas(); err != nil {
+			return err
+		}
+		if s.options.ClusterOptions.Coordination == nil {
 			return nil
 		}
 		o := s.options.ClusterOptions.Coordination
@@ -147,7 +157,7 @@ func (s *System) coordinationLearner(id uint64, timeout ...time.Duration) vivid.
 
 // coordinationInitialConfig 为托管与虚拟客户端构造相同启动身份，不从发现视图推导投票权。
 func coordinationInitialConfig(options *vivid.ActorSystemClusterOptions, id uint64) clusterstore.RaftConfig {
-	config := clusterstore.RaftConfig{GroupID: options.Name, NodeID: id, Storage: options.Storage, Voters: make([]uint64, 0, len(options.CoordinationMembers)), Learners: slices.Clone(options.CoordinationLearners)}
+	config := clusterstore.RaftConfig{GroupID: options.Name, NodeID: id, Manifest: clusterstore.ShardingManifest(options), Storage: options.Storage, Voters: make([]uint64, 0, len(options.CoordinationMembers)), Learners: slices.Clone(options.CoordinationLearners)}
 	slices.Sort(config.Learners)
 	for member := range options.CoordinationMembers {
 		address, _ := utils.NormalizeRemoteAddress(options.CoordinationMembers[member])
@@ -158,6 +168,78 @@ func coordinationInitialConfig(options *vivid.ActorSystemClusterOptions, id uint
 	}
 	slices.Sort(config.Voters)
 	return config
+}
+
+func coordinationShardConfig(options *vivid.ActorSystemClusterOptions, shard uint32, nodeID uint64) clusterstore.RaftConfig {
+	return clusterstore.ShardConfig(options, shard, nodeID)
+}
+
+func coordinationShardPath(shard uint32) string { return clusterstore.ShardPath(shard) }
+
+func (s *System) initializeShardReplicas() error {
+	o := s.options.ClusterOptions
+	if o.Sharding == nil || o.Sharding.NodeID == 0 {
+		return nil
+	}
+	if err := o.Validate(); err != nil {
+		return err
+	}
+	local := o.CoordinationMembers[o.Sharding.NodeID]
+	for _, bootstrap := range o.Sharding.Bootstraps {
+		if bootstrap != nil {
+			if local != "" && local != bootstrap.Address {
+				return vivid.ErrorIllegalArgument.WithMessage("shard bootstraps disagree on the local address")
+			}
+			local = bootstrap.Address
+		}
+	}
+	address, ok := utils.NormalizeRemoteAddress(local)
+	if !ok || address != s.options.RemotingAdvertiseAddress {
+		return vivid.ErrorIllegalArgument.WithMessage("shard member must match Remoting advertise address")
+	}
+	if o.Sharding.Create {
+		if err := os.MkdirAll(o.Sharding.Path, 0700); err != nil {
+			return err
+		}
+	}
+	for id, shard := range o.Sharding.Shards {
+		index := uint32(id)
+		if !slices.Contains(shard.Voters, o.Sharding.NodeID) && !slices.Contains(shard.Learners, o.Sharding.NodeID) && o.Sharding.Bootstraps[index] == nil {
+			continue
+		}
+		config := coordinationShardConfig(o, index, o.Sharding.NodeID)
+		if bootstrap := o.Sharding.Bootstraps[index]; bootstrap != nil && bootstrap.ClusterName != config.GroupID {
+			return vivid.ErrorIllegalArgument.WithMessage("shard bootstrap belongs to a different directory or shard")
+		}
+		routes := make(map[uint64]vivid.ActorRef)
+		for _, member := range config.Registration {
+			ref, err := NewRef(member.Address, coordinationShardPath(index))
+			if err != nil {
+				return err
+			}
+			routes[member.ID] = ref
+		}
+		if config.Bootstrap != nil {
+			ref, err := NewRef(config.Bootstrap.Address, coordinationShardPath(index))
+			if err != nil {
+				return err
+			}
+			routes[config.NodeID] = ref
+		}
+		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Path: filepath.Join(o.Sharding.Path, "shard-"+strconv.Itoa(id)+".wal"), Config: config, Create: o.Sharding.Create, Routes: routes, Placement: clusterstore.NewShardPlacement(o, index)})
+		if err != nil {
+			return err
+		}
+		ref, err := s.ActorOf(driver, vivid.WithActorName(strings.TrimPrefix(coordinationShardPath(index), "/")))
+		if err != nil {
+			return err
+		}
+		s.tell(true, s.Ref(), &guard.RegisterStopPriority{ActorRef: ref, Priority: coordinationStopPriority})
+		if err := s.Ask(ref, clusterstore.CoordinationStatusRequest{}, 0).Wait(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *System) replaceCoordinationMember(request vivid.CoordinationMemberReplacement) vivid.Future[vivid.CoordinationMemberReplacementStatus] {

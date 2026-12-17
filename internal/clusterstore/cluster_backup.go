@@ -31,7 +31,7 @@ func ExportClusterBackup(path, source string, config RaftConfig) (err error) {
 	if err != nil {
 		return err
 	}
-	business := &Store{index: 1, records: make(map[string]Record), limits: store.limits}
+	business := &Store{index: 1, records: make(map[string]Record), limits: store.limits, manifest: store.manifest}
 	for key, record := range store.records {
 		var value []byte
 		switch {
@@ -76,34 +76,9 @@ func restoreClusterBackup(path, target string, config RaftConfig, stage func(str
 	if err != nil || config.Bootstrap != nil || config.Version != 1 {
 		return errors.Join(ErrInvalidRaftConfig, err)
 	}
-	data, err := readClusterBackup(path)
+	store, err := prepareClusterBackup(path, config)
 	if err != nil {
 		return err
-	}
-	group, store, err := decodeClusterBackup(data)
-	if err != nil {
-		return err
-	}
-	if group == config.GroupID {
-		return ErrRaftIdentity
-	}
-	// 新组可以调整保护额度，但必须在创建任何目标文件前重新核对全部业务数据。
-	store.limits = config.Storage
-	for key, record := range store.records {
-		if !store.hasCapacity(key, len(record.Value)) || strings.HasPrefix(key, virtualStatePrefix) && len(record.Value)-virtualStateHeader > store.storagePolicy().ActorStateBytes {
-			return ErrCapacity
-		}
-	}
-	if len(config.Registration) != 0 {
-		command, _ := RegisterMembersCommand(0, config.Registration)
-		if !store.hasCapacity(command.Key, len(command.Value)) {
-			return ErrCapacity
-		}
-		if store.records == nil {
-			store.records = make(map[string]Record)
-		}
-		store.records[command.Key] = Record{Value: command.Value, Revision: 1}
-		store.bytes += len(command.Key) + len(command.Value)
 	}
 	// 先锁定最终路径；完整快照和完整 WAL 就绪后，最后一次无覆盖发布才建立恢复入口。
 	target, lock, err := lockRaftStorage(target)
@@ -164,6 +139,65 @@ func restoreClusterBackup(path, target string, config RaftConfig, stage func(str
 	}
 	return nil
 }
+
+func prepareClusterBackup(path string, config RaftConfig) (*Store, error) {
+	data, err := readClusterBackup(path)
+	if err != nil {
+		return nil, err
+	}
+	group, store, err := decodeClusterBackup(data)
+	if err != nil {
+		return nil, err
+	}
+	if group == config.GroupID {
+		return nil, ErrRaftIdentity
+	}
+	store.limits, store.manifest = config.Storage, SnapshotIdentity(config)
+	for key, record := range store.records {
+		if !store.hasCapacity(key, len(record.Value)) || strings.HasPrefix(key, virtualStatePrefix) && len(record.Value)-virtualStateHeader > store.storagePolicy().ActorStateBytes {
+			return nil, ErrCapacity
+		}
+	}
+	if len(config.Registration) != 0 {
+		command, _ := RegisterMembersCommand(0, config.Registration)
+		if !store.hasCapacity(command.Key, len(command.Value)) {
+			return nil, ErrCapacity
+		}
+		if store.records == nil {
+			store.records = make(map[string]Record)
+		}
+		store.records[command.Key] = Record{Value: command.Value, Revision: 1}
+		store.bytes += len(command.Key) + len(command.Value)
+	}
+	return store, nil
+}
+
+// ValidateClusterBackupTarget 只校验新组容量及身份，不创建目标文件。
+func ValidateClusterBackupTarget(path string, config RaftConfig) error {
+	config, err := normalizeRaftConfig(config)
+	if err != nil || config.Bootstrap != nil || config.Version != 1 {
+		return ErrInvalidRaftConfig
+	}
+	_, err = prepareClusterBackup(path, config)
+	return err
+}
+
+// ClusterBackupMetadata 验证业务备份后返回原组提交位置及分片目录身份。
+func ClusterBackupMetadata(path string) (string, uint64, [32]byte, error) {
+	data, err := readClusterBackup(path)
+	if err != nil {
+		return "", 0, [32]byte{}, err
+	}
+	group, store, err := decodeClusterBackup(data)
+	if err != nil {
+		return "", 0, [32]byte{}, err
+	}
+	offset := len(clusterBackupMagic) + sha256.Size + 2 + len(group)
+	return group, binary.LittleEndian.Uint64(data[offset:]), store.manifest, nil
+}
+
+// PublishBackupFile 发布已经刷盘的临时备份，不覆盖已存在的路径。
+func PublishBackupFile(temporary, target string) error { return publishJournal(temporary, target) }
 
 func decodeClusterBackup(data []byte) (string, *Store, error) {
 	header := len(clusterBackupMagic) + sha256.Size

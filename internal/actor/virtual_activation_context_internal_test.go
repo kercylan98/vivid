@@ -136,7 +136,8 @@ func TestVirtualActivationContext_TCPGenerationAndDelayedFencedWrite(t *testing.
 	first := receiveRetryResult(t, observed)
 	require.Equal(t, "launch", first.phase)
 	require.True(t, first.virtual)
-	require.Equal(t, vivid.VirtualActorActivation{ClusterName: o.GroupID, Kind: "worker", Name: "one", Generation: first.activation.Generation}, first.activation)
+	require.Equal(t, vivid.VirtualActorActivation{ClusterName: o.GroupID, Kind: "worker", Name: "one", Generation: first.activation.Generation, Group: caller.virtualCoordinator.cluster.client.control.group}, first.activation)
+	require.NotZero(t, first.activation.Group)
 	require.Positive(t, first.activation.Generation)
 	require.Equal(t, first.activation, receiveRetryResult(t, observed).activation)
 	// 对照真实协调存储，代次不能取自 Provider 次数、本地计数或 Leader 任期。

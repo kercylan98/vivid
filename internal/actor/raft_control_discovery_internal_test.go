@@ -49,6 +49,10 @@ func TestRaftControlDiscovery_ContactSnapshots(t *testing.T) {
 	wrong, err := NewRef(admissionSystemAddress(t), source.coordinationRef.GetPath())
 	require.NoError(t, err)
 	require.Error(t, client.publishContacts(wrong, &newer, members))
+	wrongPath, err := NewRef(source.coordinationRef.GetAddress(), "/@shard-0")
+	require.NoError(t, err)
+	require.Error(t, client.publishContacts(wrongPath, response, members))
+	require.Same(t, current, client.contacts.Load())
 	// 多个调用同时刷新，旧不可变快照仍保持可读；终结后无后台刷新任务。
 	var wg sync.WaitGroup
 	errors := make(chan error, 16)

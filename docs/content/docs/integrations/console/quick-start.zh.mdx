@@ -1,0 +1,35 @@
+---
+title: 控制台快速接入
+description: 在现有 Vivid 系统上挂载参考 HTTP 网关
+---
+
+使用 Go 1.27，在持有已启动 Vivid 系统的应用中引入 `github.com/kercylan98/vivid-console/gateway`。网关依赖留在该应用内，Vivid 核心不要求启动 HTTP 服务。
+
+```go
+admin, err := clusteradmin.New(system)
+if err != nil {
+    return err
+}
+observer := gateway.NewObserverActor()
+if _, err := system.ActorOf(observer, vivid.WithActorName("console-observer")); err != nil {
+    return err
+}
+handler := gateway.NewHandler(gateway.Config{
+    ClusterName: "example",
+    System: system,
+    Admin: admin,
+    Observer: observer,
+    AccessMode: gateway.AccessModeReadOnly,
+    Tokens: map[string]gateway.Principal{
+        token: {Role: gateway.RoleViewer, ClusterScopes: []string{"example"}},
+    },
+    StreamUpgrade: gateway.NewWebSocketHandler(observer, gateway.NewWSConnectionGuard(64, 4)),
+})
+return http.ListenAndServe("127.0.0.1:9443", handler)
+```
+
+代码片段使用 `net/http`、`github.com/kercylan98/vivid`、`github.com/kercylan98/vivid/pkg/clusteradmin` 与 Console 网关包。`system` 已以集群名称 `example` 启动，`token` 从部署配置取得。应用负责 HTTP 与系统的关闭。Observer 先订阅事件再取得基线，只在相同 LocalID 内比较观测版本。
+
+在控制台选择实时网关，填写相同集群名称、例如 `https://admin.example.com/api/v1` 的入口与 Bearer Token；测试连接后保存。远程开放入口时，在网关前配置 HTTPS 与访问控制。
+
+基础 Observer 提供成员及局部可达性。已跟踪记录和实际节点数据由 `SnapshotEnricher` 补充，其他节点的排空由 `RemoteDrain` 转发；没有适配器时，不会自动具备远程操作或缺失观测。仓库内的 `deploy/cmd/vivid-node` 提供完整聚合示例。

@@ -59,13 +59,13 @@ func main() {
 ```go
 activation, ok := ctx.VirtualActivation()
 if ok {
-    fmt.Println(activation.Kind, activation.Name, activation.ClusterName, activation.Generation)
+    fmt.Println(activation.Kind, activation.Name, activation.ClusterName, activation.Group, activation.Generation)
 }
 ```
 
 普通 Actor 及其普通子级返回 `false`。本地虚拟 Actor 的 `ClusterName` 为空、`Generation` 为 0，不能用于跨节点隔离；启用集群路由后，代次来自已提交归属。原地重启保留代次，释放归属后重新激活取得更大代次。值副本可以传给异步任务，无需保存或跨线程使用 `ActorContext`。
 
-需要阻止旧实例延迟写入时，业务存储须按集群、kind、name，在同一原子操作中比较代次并更新数据；新代次登记后拒绝较小代次。同代次仍需业务幂等与去重。仅在业务代码中先检查再写入无法隔离并发旧写；框架不代做存储校验，代次也不表示当前仍有归属或租约。代次只能在同一未回退的协调存储历史内比较，删除重建协调存储后不能直接沿用原有隔离记录。
+需要阻止旧实例延迟写入时，业务存储须按集群、kind、name，在同一原子操作中比较激活身份并更新数据。完整保留 `Group` 与 `Generation`：只在相同组内比较代次，拒绝较小代次及非预期组。灾备新组须在隔离旧集群后显式重置外部隔离记录。同代次仍需业务幂等与去重；先检查再写入无法隔离并发旧写，代次也不表示当前仍有归属或租约。
 
 ## 容量与超时
 
@@ -133,7 +133,7 @@ Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时�
 
 集群虚拟 Actor 可实现 `OnRestoreVirtualState(data []byte, save vivid.VirtualStateSaver) error`。激活和监督重启时，框架会传入该逻辑身份最后提交的快照。首次激活时 `data` 为 nil，恢复失败时实例不处理业务消息。
 
-在消息回调中调用 `save(data)` 同步提交完整快照，成功后再更新内存并回复。上面的计数器示例使用同一个 WAL 连续运行两次，分别返回 2 和 4。默认每份快照最多 64 KiB，可通过集群的 [`ActorStateBytes`](/zh/docs/cluster/store#容量与持久化) 调整；全部状态仍与归属、会话等记录共享协调存储的 32 MiB 和 65536 条记录额度。容量不足返回 `ErrorVirtualStateCapacity`。
+在消息回调中调用 `save(data)` 同步提交完整快照，成功后再更新内存并回复。上面的计数器示例使用同一个 WAL 连续运行两次，分别返回 2 和 4。默认每份快照最多 64 KiB，可通过集群的 [`ActorStateBytes`](/zh/docs/cluster/store#容量与持久化) 调整；每个数据组内的状态与归属、会话等记录共享 32 MiB 和 65536 条记录额度；启用[数据分片](/zh/docs/cluster/sharding)后各组独立计量。容量不足返回 `ErrorVirtualStateCapacity`。
 
 旧实例写入会被拒绝。收到 `ErrorVirtualOutcomeUnknown` 时，数据可能已提交，应先核对业务结果，避免重复执行。框架会停止无法继续安全保存状态的实例；若归属释放也未确认，后续新逻辑调用会先核对归属，再取得新代次恢复已提交快照，不重发失败的业务消息。
 
@@ -141,7 +141,7 @@ Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时�
 
 ### 自动故障接管
 
-托管节点首次激活时创建多数派提交的会话，默认每秒续约一次，全部 Actor 共用。调用方冷解析已有归属时观察会话版本；至少两次成功的一致性读取跨过 `FailureTimeout` 且版本未变，才能条件封禁该会话，再按原代次回收归属并选择托管节点。默认等待窗口为 10s，通过 `VirtualActorRoutingOptions.HeartbeatInterval` 和 `FailureTimeout` 调整，后者至少为前者的三倍。
+托管节点首次激活时创建多数派提交的会话，默认每秒续约一次，同一宿主、同一数据分片的 Actor 共用。调用方冷解析已有归属时观察会话版本；至少两次成功的一致性读取跨过 `FailureTimeout` 且版本未变，才能条件封禁该会话，再按原代次回收归属并选择托管节点。默认等待窗口为 10s，通过 `VirtualActorRoutingOptions.HeartbeatInterval` 和 `FailureTimeout` 调整，后者至少为前者的三倍。
 
 接管由后续逻辑调用按需推进，没有业务调用时不主动重新激活。观察记录最多保留 `CacheCapacity` 个，淘汰或发现续约后重新等待完整窗口；窗口不包含此前未被观察的停机时间，也不是故障恢复耗时上限。网络、选主和调用预算不足时仍可能失败；没有多数派不能续约、封禁或接管。Gossip 的 Up、不可达及同地址重启都不直接授权接管。
 

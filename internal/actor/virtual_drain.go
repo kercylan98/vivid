@@ -2,6 +2,7 @@ package actor
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/kercylan98/vivid"
@@ -17,7 +18,39 @@ type virtualDrain struct {
 }
 
 func (s *System) drainVirtualActors(timeout ...time.Duration) error {
-	v := s.virtualCoordinator
+	began := time.Now()
+	budget := s.options.StopTimeout
+	if len(timeout) > 0 {
+		budget = timeout[0]
+	}
+	var drains []*virtualDrain
+	for _, v := range s.virtualCoordinators() {
+		drain, err := v.beginDrain()
+		if err != nil {
+			return err
+		}
+		drains = append(drains, drain)
+	}
+	var expired <-chan time.Time
+	if budget > 0 {
+		timer := time.NewTimer(max(time.Nanosecond, time.Until(began.Add(budget))))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	var result error
+	for _, drain := range drains {
+		select {
+		case <-drain.done:
+			result = errors.Join(result, drain.err)
+		case <-expired:
+			return errors.Join(result, context.DeadlineExceeded)
+		}
+	}
+	return result
+}
+
+func (v *virtualCoordinator) beginDrain() (*virtualDrain, error) {
+	s := v.system
 	v.mu.Lock()
 	s.statusLock.Lock()
 	state := s.status
@@ -25,9 +58,9 @@ func (s *System) drainVirtualActors(timeout ...time.Duration) error {
 	if state != start || v.closed {
 		v.mu.Unlock()
 		if state == ready || state == starting {
-			return vivid.ErrorActorSystemNotStarted
+			return nil, vivid.ErrorActorSystemNotStarted
 		}
-		return vivid.ErrorActorSystemStopped
+		return nil, vivid.ErrorActorSystemStopped
 	}
 	var rejected []virtualRouteDelivery
 	if v.drain == nil {
@@ -66,27 +99,8 @@ func (s *System) drainVirtualActors(timeout ...time.Duration) error {
 		v.replyActivation(delivery, virtual.ActivationUnavailable, 0)
 	}
 	v.finishDrain()
-	budget := s.options.StopTimeout
-	if len(timeout) > 0 {
-		budget = timeout[0]
-	}
-	var expired <-chan time.Time
-	if budget > 0 {
-		timer := time.NewTimer(budget)
-		defer timer.Stop()
-		expired = timer.C
-	}
-	select {
-	case <-drain.done:
-		return drain.err
-	case <-expired:
-		select {
-		case <-drain.done:
-			return drain.err
-		default:
-			return context.DeadlineExceeded
-		}
-	}
+
+	return drain, nil
 }
 
 // drainLocked 与所有业务入队共用准入锁；终止消息排在已接纳的普通队列之后。

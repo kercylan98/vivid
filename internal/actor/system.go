@@ -106,9 +106,10 @@ type System struct {
 	startTime              time.Time                                         // 启动时间，Start() 时记录
 	gossipRef              vivid.ActorRef                                    // 集群 gossip 引用
 	clusterReadiness       *gossip.Readiness                                 // 本次启动的初始加入结果
-	virtualCoordinator     *virtualCoordinator                               // 虚拟协调器
-	coordinationRef        vivid.ActorRef                                    // 托管协调节点，状态锁内发布
-	closingActors          sync.Map                                          // 即将关闭的本地实例引用，不按可复用路径索引
+	virtualShards          []*virtualCoordinator
+	virtualCoordinator     *virtualCoordinator // 虚拟协调器
+	coordinationRef        vivid.ActorRef      // 托管协调节点，状态锁内发布
+	closingActors          sync.Map            // 即将关闭的本地实例引用，不按可复用路径索引
 }
 
 func (s *System) markActorAsClosing(ref vivid.ActorRef) {
@@ -432,10 +433,12 @@ func (s *System) finishStop() {
 	}
 	s.Logger().Debug("actor system stopping")
 
-	if s.virtualCoordinator != nil {
-		s.virtualCoordinator.close()
-		if s.virtualCoordinator.cluster != nil {
-			s.virtualCoordinator.cluster.workers.Wait()
+	for _, v := range s.virtualCoordinators() {
+		if v != nil {
+			v.close()
+			if v.cluster != nil {
+				v.cluster.workers.Wait()
+			}
 		}
 	}
 
@@ -449,8 +452,10 @@ func (s *System) finishStop() {
 	if s.Context != nil {
 		<-s.rootCleanupCompleted
 	}
-	if s.virtualCoordinator != nil && s.virtualCoordinator.gate != nil {
-		<-s.virtualCoordinator.gate.done
+	for _, v := range s.virtualCoordinators() {
+		if v != nil && v.gate != nil {
+			<-v.gate.done
+		}
 	}
 	s.topics.workers.Wait()
 	s.deliveries.workers.Wait()
@@ -459,9 +464,11 @@ func (s *System) finishStop() {
 		s.remotingAdmission.Stop()
 	}
 	s.cancel()
-	if s.virtualCoordinator != nil && s.virtualCoordinator.gate != nil {
-		if client, ok := s.virtualCoordinator.gate.backend.(*virtualOwnershipClient); ok && client.control.system == s && client.session.started.Load() {
-			<-client.session.done
+	for _, v := range s.virtualCoordinators() {
+		if v != nil && v.gate != nil {
+			if client, ok := v.gate.backend.(*virtualOwnershipClient); ok && client.control.system == s && client.session.started.Load() {
+				<-client.session.done
+			}
 		}
 	}
 	s.timers.Close()

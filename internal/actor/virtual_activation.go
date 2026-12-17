@@ -99,7 +99,7 @@ func (m *virtualIngressMailbox) activate(envelope vivid.Envelop, request *virtua
 	switch {
 	case v.closed:
 		status = virtual.ActivationStopped
-	case v.gate == nil || v.gate.group != request.Group:
+	case v.gate == nil || v.gate.group != request.Group || v.system.virtualCoordinatorFor(key.kind, key.name) != v:
 		status = virtual.ActivationInvalid
 	case v.gate.owner.InstanceID != request.Owner || v.gate.owner.Address != v.system.Ref().GetAddress():
 		status = virtual.ActivationConflict

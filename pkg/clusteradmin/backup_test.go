@@ -131,7 +131,7 @@ func TestClusterBackup_PublicStartRestoresBusiness(t *testing.T) {
 	record, err := restored.Cluster().Store("rooms").Get(context.Background(), "one")
 	require.NoError(t, err)
 	require.Equal(t, "saved-kv", string(record.Value))
-	require.EqualValues(t, 1, record.Revision, "新组重置业务版本，必须重新读取")
+	require.EqualValues(t, 1, record.Revision.Index, "新组重置业务版本，必须重新读取")
 	_, err = restored.Cluster().Store("rooms").CompareAndSwap(context.Background(), "one", before.Revision, []byte("stale"))
 	require.ErrorIs(t, err, vivid.ErrorClusterStoreConflict)
 	updated, err := restored.Cluster().Store("rooms").CompareAndSwap(context.Background(), "one", record.Revision, []byte("new-kv"))

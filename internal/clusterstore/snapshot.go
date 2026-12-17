@@ -39,10 +39,16 @@ func (s *Store) Snapshot() []byte {
 		data = append(data, key...)
 		data = append(data, record.Value...)
 	}
+	version := uint32(snapshotVersion)
 	if customStoragePolicy(s.limits) {
-		binary.LittleEndian.PutUint32(data[headerSize:], snapshotVersion+1)
+		version++
 		data = append(data, encodeStoragePolicy(s.limits)...)
 	}
+	if s.manifest != [32]byte{} {
+		version += 2
+		data = append(data, s.manifest[:]...)
+	}
+	binary.LittleEndian.PutUint32(data[headerSize:], version)
 	checksum := sha256.Sum256(data[headerSize:])
 	copy(data[len(snapshotHeader):headerSize], checksum[:])
 	return data
@@ -65,6 +71,17 @@ func Restore(data []byte) (*Store, error) {
 	count := binary.LittleEndian.Uint32(payload[12:])
 	payload = payload[16:]
 	store := &Store{index: index}
+	if version == snapshotVersion+2 || version == snapshotVersion+3 {
+		if len(payload) < 32 {
+			return nil, ErrInvalidSnapshot
+		}
+		copy(store.manifest[:], payload[len(payload)-32:])
+		if store.manifest == [32]byte{} {
+			return nil, ErrInvalidSnapshot
+		}
+		payload = payload[:len(payload)-32]
+		version -= 2
+	}
 	if version == snapshotVersion+1 {
 		if len(payload) < storagePolicyBytes {
 			return nil, ErrInvalidSnapshot
