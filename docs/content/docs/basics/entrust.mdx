@@ -3,6 +3,8 @@ title: 托管异步任务（Entrust）
 description: 在 Actor 内托管异步任务并返回 Future
 ---
 
+在 Actor 业务中，优先使用[异步业务入口](/docs/basics/async-business)获得可取消任务、共享容量和邮箱内续接。`Entrust` 适合需要直接取得 Future 的场景。
+
 **Entrust** 在当前上下文中托管一个 **EntrustTask**（`Run() (Message, error)`），在独立 goroutine 中执行，并返回 **`Future[Message]`**，用于在 Actor 内执行 I/O 或计算密集型逻辑，同时通过 Future 与消息模型集成。
 
 <Mermaid diagram={`flowchart LR
@@ -20,7 +22,7 @@ future := ctx.Entrust(3*time.Second, vivid.EntrustTaskFN(func() (vivid.Message, 
     // 耗时或阻塞操作
     return &MyResult{Data: "ok"}, nil
 }))
-result, err := future.Result()
+future.PipeTo(ctx.Ref().ToActorRefs())
 ```
 
 - **timeout**：任务最大等待时长。**为 0 表示不设超时**，Future 会一直等待任务结束。超时后 Future 失败，任务可能仍在后台运行，但结果不再被写入。
@@ -36,4 +38,6 @@ result, err := future.Result()
 
 ## 适用场景
 
-在 Actor 内执行数据库查询、HTTP 调用、重计算等阻塞或耗时操作时，用 Entrust 避免阻塞邮箱；需要结果时用 **Result()** 或 **future.PipeTo(forwarderRefs)** 将结果以 **`*vivid.PipeResult`** 转给其他 Actor（与 [PipeTo](/docs/basics/pipe-to) 一致，可跨网络序列化）。
+在 Actor 内执行数据库查询、HTTP 调用、重计算等阻塞或耗时操作时，用 Entrust 避免阻塞邮箱；在 Actor 内用 **future.PipeTo(forwarderRefs)** 将结果以 **`*vivid.PipeResult`** 转给其他 Actor（与 [PipeTo](/docs/basics/pipe-to) 一致，可跨网络序列化）。
+
+`Future.Result()` 和 `Wait()` 会阻塞调用方；直接在 `OnReceive` 中等待会阻塞整个邮箱。任务不能使用捕获的 ActorContext 或修改 Actor 状态；Future 超时也不会强制终止任务。

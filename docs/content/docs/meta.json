@@ -16,6 +16,7 @@
         "config/remoting",
         "basics/virtual-actor",
         "basics/watch-unwatch",
+        "basics/async-business",
         "basics/entrust",
         "basics/stash",
         "basics/pipe-to",

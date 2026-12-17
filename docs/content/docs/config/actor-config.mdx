@@ -11,8 +11,10 @@ description: ActorOptions 与 WithActorXxx 选项一览
 |------|------|
 | **WithActorName** | 在当前父级下唯一标识该 Actor；未指定时由系统自动生成。同父下重复会返回 [ErrorActorAlreadyExists](/docs/config/errors) |
 | **WithActorMailboxCapacity** | 普通消息容量，包含执行中消息；零保持无界，配置范围 1–32768，详见[背压](/docs/basics/backpressure) |
+| **WithActorAsyncCapacity** | 请求、任务、待续接结果和延迟回复共享的名额，默认 64 |
+| **WithActorAsyncReentrancy** | 默认允许等待期间处理普通消息；传入 false 暂停，续接仍串行运行 |
 | **WithActorMailbox** | 自定义邮箱实现（Enqueue、Pause、Resume、IsPaused）；未指定则使用系统默认无界队列 |
-| **WithActorDefaultAskTimeout** | 该 Actor 作为 Ask 接收方时的默认超时；仅 >0 时生效，优先级高于系统默认 |
+| **WithActorDefaultAskTimeout** | 该 Actor 发起 Ask 时的默认等待时长；仅 >0 时生效，优先级高于系统默认 |
 | **WithActorLogger** | 该 Actor 专用 Logger；未指定则继承系统 Logger。[日志异常与阻塞边界](/docs/config/actor-system-config#日志) |
 | **WithActorSupervisionStrategy** | 对该 Actor 的**子 Actor** 使用的监督策略；详见 [监督策略](/docs/config/supervision) |
 | **WithActorProvider** | 监督触发**重启**时用于提供新实例；未设置则重启不替换实例。与 [监督策略](/docs/config/supervision#与-actor-提供者provider配合) 配合使用 |
@@ -35,3 +37,7 @@ ref, err := ctx.ActorOf(&MyActor{},
     vivid.WithActorSupervisionStrategy(myStrategy),
 )
 ```
+
+## 异步业务配置
+
+`WithActorAsyncCapacity(n)` 设置请求、任务和延迟回复共享的在途名额，默认 64；`WithActorAsyncReentrancy(false)` 暂停异步等待期间的普通消息，默认允许继续处理。续接始终串行执行，详见[异步业务编程](/docs/basics/async-business)。

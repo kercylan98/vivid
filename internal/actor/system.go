@@ -73,6 +73,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 }
 
 type System struct {
+	asyncPending           atomic.Int64 // 节点总异步额度，包含未退出任务
 	deliveries             *deliveryBroker
 	topics                 *topicBroker                                      // 系统管理的有界业务主题
 	cluster                cluster                                           // 固定集群入口，供虚拟引用与业务存储使用
@@ -519,6 +520,9 @@ func (s *System) closeContextRequests(ctx *Context) {
 	}
 	ctx.requestEpoch.Add(1)
 	s.futureLock.Unlock()
+	if a := ctx.asyncState.Load(); a != nil {
+		a.close()
+	}
 	// 关闭登记后再清理，后续请求无法越过最终快照。
 	s.removeFuturesByAgentPath(ctx.ref.GetPath(), vivid.ErrorActorDeaded)
 }

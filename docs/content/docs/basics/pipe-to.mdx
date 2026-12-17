@@ -57,3 +57,7 @@ ctx.Entrust(3*time.Second, task).PipeTo(ctx.Ref().ToActorRefs())
 ## 典型场景
 
 将“问 A 拿结果并交给 B”的流程交给框架：不必在 Actor 内手动 Ask 再 Tell，避免阻塞与错误处理的重复代码，适合链式调用或结果汇聚。
+
+## 在原 Actor 内续接
+
+需要请求关联、取消、在途额度和生命周期隔离时，使用[异步业务入口](/docs/basics/async-business)的 `Request`。`PipeTo` 仍通过普通 Tell 发送结果，不提供该入口的额度或旧续接隔离；有界邮箱满时可能拒绝结果消息。

@@ -61,3 +61,26 @@ func TestFuture_ConcurrentCompletionAndPipeTo(t *testing.T) {
 		}
 	}
 }
+
+func TestFuture_ObserveConcurrentCompletion(t *testing.T) {
+	for range 1000 {
+		f := future.NewFuture[int](nil, 0, nil)
+		observed := make(chan int, 2)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			f.Observe(func(value int, err error) {
+				if err != nil {
+					observed <- -1
+				} else {
+					observed <- value
+				}
+			})
+		})
+		wg.Go(func() { f.EnqueueMessage(42) })
+		wg.Wait()
+		require.Equal(t, 42, <-observed)
+		require.Empty(t, observed)
+		f.Observe(func(value int, err error) { observed <- value })
+		require.Equal(t, 42, <-observed)
+	}
+}

@@ -305,3 +305,11 @@ var (
 	ErrorMailboxOverloaded           = RegisterError(210005, "actor mailbox capacity exceeded")
 	ErrorMailboxAdmissionUnsupported = RegisterError(210006, "mailbox does not support explicit admission")
 )
+
+// Actor 异步业务编程相关错误。
+var (
+	ErrorAsyncOverloaded         = RegisterError(220000, "actor async capacity exceeded")
+	ErrorAsyncClosed             = RegisterError(220001, "actor async lifetime ended")
+	ErrorAsyncCompleted          = RegisterError(220002, "async reply already completed")
+	ErrorAsyncMailboxUnsupported = RegisterError(220003, "mailbox does not support async continuations")
+)
