@@ -202,12 +202,15 @@ func TestRaftControl_RemoteVirtualFailsClosedAndRecovers(t *testing.T) {
 	require.Error(t, system.Ask(ref, 1, 3*time.Second).Wait())
 	require.Zero(t, providers.Load(), "无法联络协调组时不能调用业务 Provider")
 	n.partition()
-	// 只读探测确认客户端链路及多数派读取已经恢复，再发送唯一的新业务请求。
+	// 恢复代理可能使在途握手失效，先重新确认当前 Leader 与多数派，再检查客户端恢复。
+	n.leader(t, 1, 2, 3)
+	// 先确认客户端读取及托管会话均已恢复；先前激活启动的后台会话可能仍在完成失败的一轮。
+	// 会话续约沿用自身恢复协议，不重发原业务；恢复后只发送唯一的新业务请求。
 	require.Eventually(t, func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		response, err := client.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, "recovery-ready")
-		return err == nil && response.Record().Err == nil
+		return err == nil && response.Record().Err == nil && client.session.ensure(ctx) == nil
 	}, 5*time.Second, 20*time.Millisecond)
 	require.Zero(t, providers.Load(), "恢复网络不自动重试先前失败的激活")
 	require.NoError(t, system.Ask(ref, 2, 3*time.Second).Wait(), "显式新请求可重新联络并激活")
