@@ -60,6 +60,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 
 	system.cluster.system = system
 	system.topics = newTopicBroker(system)
+	system.deliveries = newDeliveryBroker(system)
 	system.options.Context, system.cancel = context.WithCancel(system.options.Context)
 
 	system.eventStream = newEventStream(system)
@@ -72,6 +73,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 }
 
 type System struct {
+	deliveries             *deliveryBroker
 	topics                 *topicBroker                                      // 系统管理的有界业务主题
 	cluster                cluster                                           // 固定集群入口，供虚拟引用与业务存储使用
 	*Context                                                                 // ActorSystem 本身就表示了根 Actor
@@ -419,6 +421,7 @@ func (s *System) stop(checkLog bool, timeout ...time.Duration) error {
 
 func (s *System) finishStop() {
 	s.topics.close()
+	s.deliveries.close()
 	<-s.startCompleted
 	s.statusLock.Lock()
 	readiness := s.clusterReadiness
@@ -449,6 +452,7 @@ func (s *System) finishStop() {
 		<-s.virtualCoordinator.gate.done
 	}
 	s.topics.workers.Wait()
+	s.deliveries.workers.Wait()
 	s.closeFutureRequests()
 	if s.remotingAdmission != nil {
 		s.remotingAdmission.Stop()
@@ -595,7 +599,7 @@ func (s *System) reserveActorContext(ctx *Context) error {
 	defer s.actorInitLock.Unlock()
 	path := ctx.Ref().GetPath()
 	_, exists := s.actorContexts.Load(path)
-	if path == "/" || path == virtualDeliveryPath || path == "/@topics" || exists || s.initializingActors[path] != nil {
+	if path == "/" || path == virtualDeliveryPath || path == "/@topics" || path == "/@delivery" || exists || s.initializingActors[path] != nil {
 		return vivid.ErrorActorAlreadyExists.WithMessage(path)
 	}
 	if s.initializingActors == nil {
@@ -680,6 +684,9 @@ func (s *System) findMailbox(ref *Ref) vivid.Mailbox {
 		return s.remotingMailbox
 	}
 
+	if ref.GetPath() == "/@delivery" {
+		return &s.deliveries.ingress
+	}
 	if ref.GetPath() == "/@topics" {
 		return &s.topics.ingress
 	}

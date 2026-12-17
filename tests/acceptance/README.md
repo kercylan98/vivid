@@ -33,3 +33,5 @@ pwsh -NoProfile -File ./scripts/validate.ps1 -Mode Load -LoadSeconds 120 -LoadAc
 GitHub Actions 的 `Test` 工作流分别运行 Linux/Windows 常规测试、指针检查和独立 Linux race；`Cluster acceptance` 在推送与 PR 时执行短验收，手动触发可选 `soak` 或 `load`。`soak` 默认至少重复 20 次、存储故障 64 轮，每包超时 90 分钟；`load` 使用独立时长、Actor 数和写入者参数，默认持续 120 秒。整个作业上限 120 分钟；未配置定时任务。结果与原始日志保留为 Actions artifacts 14 天。
 
 所有脚本使用 `GOTOOLCHAIN=local` 并验证实际版本为 Go 1.27。公开 `setup-go` 若无法获取该工具链，工作流明确失败并保存错误记录，不自动降低版本。Linux race 需要 CGO 和 C 编译器；本机缺少它们时不能将常规测试结果当作 race 结果。
+
+可靠投递与背压验收覆盖真实 TCP 的消费额度、丢失确认后的同序号去重、断链恢复、磁盘待发队列独占/损坏拒绝/进程非正常退出恢复，以及 Actor 创建回滚、成功/失败重启和系统重建。包含有界邮箱的执行中额度、多生产者竞争、暂停下系统优先级、远程 Ask 拒绝及虚拟路由过载；Stream.ToDelivery 以业务确认推进。主入口仍为 `scripts/validate.ps1 -Mode Acceptance`，脚本逐项核对核心测试实际成功。

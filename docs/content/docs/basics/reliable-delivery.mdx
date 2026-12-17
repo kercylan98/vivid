@@ -1,0 +1,119 @@
+---
+title: 可靠投递
+description: 点对点确认、顺序重传、有界待发队列与磁盘恢复
+---
+
+`system.Delivery()` 提供独立的点对点可靠通道。它不需要启用集群或协调节点；远程使用已有 Remoting，业务消息需要注册[编解码](/docs/config/remoting)，本地通道也经过同一 Codec。
+
+通道按接收地址和消费者名称定位。名称在接收系统内唯一，长度为 1–128 个 UTF-8 字节，不含空白或控制字符。名称与生产者身份用于路由和去重，连接认证沿用 TLS/mTLS。
+
+## 接收与确认
+
+```go
+consumer, err := system.Delivery().Consumer("orders",
+    vivid.WithDeliveryConsumerCapacity(64),
+    vivid.WithDeliveryConsumerMaxBytes(1 << 20),
+)
+if err != nil {
+    return err
+}
+defer consumer.Close()
+
+for {
+    event, err := consumer.Next(ctx)
+    if err != nil {
+        return err
+    }
+    // 业务使用 event.ProducerID() 和 event.Sequence() 标识同一投递。
+    if err := saveOnce(event.ProducerID(), event.Sequence(), event.Message()); err != nil {
+        return err
+    }
+    if err := event.Confirm(); err != nil {
+        return err
+    }
+}
+```
+
+成功接纳不等于业务完成。只有显式 `Confirm()` 才释放接收额度，并允许该生产者继续发送下一条。重复确认当前事件安全；事件所属消费者已关闭或会话已过期时返回 `ErrorDeliveryStale`。
+
+每个生产者同时最多向远端交付一条未确认事件，多个生产者可以并行。顺序在同一生产者内保持，不提供跨生产者全局顺序。一个消费者只允许一个 `Next` 调用者；错误解码或 Codec panic 会关闭消费者并返回错误，发送者仍保留未确认消息。
+
+## Actor 消费
+
+```go
+switch event := ctx.Message().(type) {
+case *vivid.OnLaunch:
+    _, err := ctx.System().Delivery().ConsumerActor("orders", ctx)
+    if err != nil {
+        ctx.Failed(vivid.ParseError(err))
+    }
+case vivid.DeliveryEvent:
+    if err := saveOnce(event.ProducerID(), event.Sequence(), event.Message()); err != nil {
+        ctx.Failed(vivid.ParseError(err))
+        return
+    }
+    if err := event.Confirm(); err != nil {
+        ctx.Failed(vivid.ParseError(err))
+    }
+}
+```
+
+每个 Actor 消费者最多向邮箱放入一条未确认事件。邮箱达到[有界容量](/docs/basics/backpressure)时，转发任务持有当前事件等待，不创建额外无界队列。
+
+消费者绑定本地 Actor 实例；解析引用、远程引用和虚拟逻辑引用不能用于注册。虚拟 Actor 可以在当前激活内部通过自己的上下文注册。创建回滚、最终收尾或重启失败会自动关闭消费者；成功重启保留注册，初始化应避免重复创建同名消费者。
+
+## 发送与等待
+
+```go
+producer, err := system.Delivery().Producer(remoteAddress, "orders",
+    vivid.WithDeliveryProducerCapacity(64),
+    vivid.WithDeliveryProducerMaxBytes(1 << 20),
+)
+if err != nil {
+    return err
+}
+defer producer.Close()
+
+receipt, err := producer.Enqueue(ctx, order)
+if err != nil {
+    return err
+}
+// Enqueue 成功仅表示本地接纳；Wait 等到业务 Confirm 被发送端确认。
+if err := receipt.Wait(ctx); err != nil {
+    return err
+}
+```
+
+地址为空时使用当前系统地址。`Send(ctx, message)` 是 Enqueue 后 Wait 的便捷入口。调用可能等待网络、磁盘或业务确认，应在 Actor 消息线程之外执行；Actor 内可在后台等待后通过 PipeTo 或普通消息回到邮箱处理结果。
+
+待发队列满、字节额度不足或并发编码入口忙时，Enqueue 返回 `ErrorDeliveryOverloaded`，本次没有接纳。框架不会为等待队列空间创建后台任务，调用方应停止读取上游或按业务预算退避。输入消息在 Enqueue 返回前应保持不变，随后重传使用独立编码负载。
+
+Wait 超时或取消返回 `ErrorDeliveryOutcomeUnknown`，保留底层 Context 原因；已经接纳的消息仍在原生产者中继续发送。**不要因为等待超时而重新 Enqueue 同一业务操作。**继续等待原 receipt 或使用业务身份核对结果。若磁盘提交结果不确定，Enqueue 也可能同时返回 receipt 和未知错误；该生产者停止，按原 outbox 路径恢复。
+
+生产者持续重试临时断链、接收方未启动和背压拒绝，默认重试间隔为 100 ms，可通过 `WithDeliveryRetryInterval` 设置为 10 ms–5 s。正常确认直接推进下一条，无需等待重试间隔。`Stats()` 提供待发条数、编码字节数、已确认序号和最近错误；终止原因通过 `Err()` 查询。
+
+`Close()` 停止重传并等待收尾；未取得确认的 receipt 返回未知结果。系统停止会关闭全部通道。关闭不能撤回已经进入业务的事件。
+
+## 可选磁盘待发队列
+
+```go
+producer, err := system.Delivery().Producer(remoteAddress, "orders",
+    vivid.WithDeliveryOutbox("./data/orders.outbox"),
+)
+```
+
+未设置 outbox 时，待发消息仅保存在内存中，发送进程退出后不能恢复。配置 outbox 后，Enqueue 在快照同步并原子发布后才报告接纳；确认水位持久化成功后，receipt 才报告完成。进程非正常退出或系统重建后，从原路径重新打开会恢复生产者身份、序号和未确认消息，并继续发送。恢复的旧消息由新生产者自动推进，可通过 Stats 观察，不会重建旧进程中的 receipt 对象。
+
+文件独占打开，恢复时目标地址及消费者名称必须一致；损坏或格式不支持时拒绝恢复，不截断修复。只支持具备本地文件锁的 Windows 与主流 Unix 平台。文件路径应位于本地可靠磁盘，不提供共享文件系统协调、节点间自动迁移或复制。
+
+当前持久化采用完整有界快照，每次入队和确认均有同步写入成本；适合需要恢复的小型待发队列，未针对大吞吐日志优化。磁盘最多保留当前与临时两个快照及锁文件；遗留临时文件在下次写入时处理。它保存发送负载，不保存消费端业务状态或消费去重记录。
+
+## 交付边界与容量
+
+- 活跃消费会话内，重传同一序号不会再次进入消费队列，已确认序号会返回原确认水位。
+- 消费者重建、接收系统重启或会话连续 1 分钟未收到联络后，去重状态可能丢失。生产者会重新建会话并重发未确认事件，可能重复交付；旧事件的确认不能推进新会话。
+- 业务副作用和投递确认没有原子事务。需要跨重启去重时，将稳定业务 ID，或生产者身份与序号，和业务更新写入同一持久事务，再 Confirm。磁盘 outbox 不构成恰好一次处理保证。
+- 默认发送与接收队列各为 64 条、1 MiB；单条编码消息最大 1 MiB。每节点发送端与接收端分别最多预留 32768 条容量和 16 MiB 编码负载额度，超出配置预留即拒绝。每节点最多 64 个生产者、128 个消费者和 1024 个接收会话。
+- 条数额度包含已交付但未确认事件。字节额度针对编码负载，Go 对象、Codec 临时分配、快照副本、用户持有的消息及共享 Remoting 队列另有成本。
+
+[Stream](/docs/basics/streams) 的 `ToDelivery(ctx, producer)` 可以逐条等待业务确认后再读取下一条。双节点示例位于 `examples/reliable-delivery`，运行 `go run ./examples/reliable-delivery`。

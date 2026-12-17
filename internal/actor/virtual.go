@@ -126,8 +126,7 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 	}
 	entry := v.entries[key]
 	if entry != nil && !entry.creating && entry.mailbox != nil && !entry.mailbox.closing {
-		entry.mailbox.deliverLocked(delivery)
-		return nil
+		return entry.mailbox.deliverLocked(delivery)
 	}
 	if v.pending >= v.options.PendingMessageLimit {
 		return vivid.ErrorVirtualPendingMessagesFull
@@ -216,8 +215,14 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 		return
 	}
 	_, err = parent.actorOf(actor, func(initializer *contextInitializer) {
-		if v.gate != nil {
-			initializer.beforeMailbox = func() error { return v.validateOwnership(entry) }
+		initializer.beforeMailbox = func() error {
+			if initializer.ctx.options.Mailbox != nil {
+				return vivid.ErrorIllegalArgument.WithMessage("virtual actors require the framework mailbox; use MailboxCapacity to bound it")
+			}
+			if v.gate != nil {
+				return v.validateOwnership(entry)
+			}
+			return nil
 		}
 		// 业务固定选项仍生效；物理名称与重启 Provider 由虚拟激活统一管理。
 		initializer.options = append(initializer.options,
@@ -229,7 +234,7 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 			if entry.ownership != nil {
 				m.generation = entry.ownership.value.Generation
 			}
-			m.Mailbox = mailbox.NewUnboundedMailbox(256, m)
+			m.Mailbox = ctx.defaultMailbox(m)
 			v.mu.Lock()
 			m.closing = v.drain != nil
 			entry.mailbox = m
@@ -241,6 +246,7 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 
 func (v *virtualCoordinator) complete(entry *virtualActivation, err error) {
 	var stopping *virtualMailbox
+	var overloaded []virtualDelivery
 	releasing := false
 	defer func() {
 		if !releasing {
@@ -269,7 +275,9 @@ func (v *virtualCoordinator) complete(entry *virtualActivation, err error) {
 		}
 		for _, delivery := range queued {
 			if delivery.request == nil || !delivery.request.IsCompleted() {
-				entry.mailbox.deliverLocked(delivery)
+				if err := entry.mailbox.deliverLocked(delivery); err != nil {
+					overloaded = append(overloaded, delivery)
+				}
 			}
 		}
 		if v.drain != nil {
@@ -307,6 +315,9 @@ func (v *virtualCoordinator) complete(entry *virtualActivation, err error) {
 	v.startLocked()
 	v.finishOwnershipLocked()
 	v.mu.Unlock()
+	for _, delivery := range overloaded {
+		v.fail(delivery, vivid.ErrorMailboxOverloaded)
+	}
 	if stopping != nil {
 		v.system.Kill(stopping.ctx.ref, false, "virtual activation did not complete")
 	}
@@ -411,32 +422,43 @@ func (c *Context) VirtualActivation() (vivid.VirtualActorActivation, bool) {
 	return activation, true
 }
 
-func (m *virtualMailbox) deliverLocked(delivery virtualDelivery) {
-	m.enqueueLocked(mailbox.NewEnvelop(delivery.system, delivery.sender, m.ctx.ref, delivery.message))
+func (m *virtualMailbox) deliverLocked(delivery virtualDelivery) error {
+	return m.enqueueLocked(mailbox.NewEnvelop(delivery.system, delivery.sender, m.ctx.ref, delivery.message))
 }
-
-func (m *virtualMailbox) enqueueLocked(envelope vivid.Envelop) {
-	if !envelope.System() {
+func (m *virtualMailbox) enqueueLocked(envelope vivid.Envelop) error {
+	counted := !envelope.System()
+	if counted {
 		m.pending++
 		m.lastActivity = time.Now()
 	}
-	m.Mailbox.Enqueue(envelope)
+	if admission, ok := m.Mailbox.(vivid.AdmissionMailbox); ok {
+		if err := admission.TryEnqueue(envelope); err != nil {
+			if counted {
+				m.pending--
+			}
+			return err
+		}
+	} else {
+		m.Mailbox.Enqueue(envelope)
+	}
+	return nil
 }
-
-func (m *virtualMailbox) Enqueue(envelope vivid.Envelop) {
-	// 自定义信封的方法在准入锁外读取，邮箱内只保留不可变快照。
+func (m *virtualMailbox) TryEnqueue(envelope vivid.Envelop) error {
 	if _, ok := envelope.(*mailbox.Envelop); !ok {
 		envelope = mailbox.NewEnvelop(envelope.System(), envelope.Sender(), envelope.Receiver(), envelope.Message())
 	}
 	v := m.coordinator
 	v.mu.Lock()
+	defer v.mu.Unlock()
 	if m.closing && !envelope.System() {
-		v.mu.Unlock()
-		v.system.TellSelf(ves.DeathLetterEvent{Envelope: envelope, Time: time.Now()})
-		return
+		return vivid.ErrorActorDeaded
 	}
-	m.enqueueLocked(envelope)
-	v.mu.Unlock()
+	return m.enqueueLocked(envelope)
+}
+func (m *virtualMailbox) Enqueue(envelope vivid.Envelop) {
+	if err := m.TryEnqueue(envelope); err != nil {
+		m.ctx.rejectMailboxWith(envelope, err)
+	}
 }
 
 func (m *virtualMailbox) HandleEnvelop(envelope vivid.Envelop) {

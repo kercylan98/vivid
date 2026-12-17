@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 
 	"github.com/kercylan98/vivid"
-	"github.com/kercylan98/vivid/internal/mailbox"
 	"github.com/kercylan98/vivid/pkg/log"
 )
 
@@ -29,6 +28,9 @@ type contextInitializer struct {
 func (i *contextInitializer) applyOptions() error {
 	for _, option := range i.options {
 		option(i.ctx.options)
+	}
+	if i.ctx.options.MailboxCapacity < 0 || i.ctx.options.MailboxCapacity > 32768 || i.ctx.options.MailboxCapacity > 0 && i.ctx.options.Mailbox != nil {
+		return vivid.ErrorIllegalArgument
 	}
 	i.ctx.options.Logger = log.Protect(i.ctx.options.Logger)
 	return nil
@@ -108,8 +110,10 @@ func (i *contextInitializer) initMailbox() error {
 	}
 	if i.mailboxFactory != nil {
 		i.ctx.mailbox = i.mailboxFactory(i.ctx)
+	} else if i.ctx.options.Mailbox != nil {
+		i.ctx.mailbox = i.ctx.options.Mailbox
 	} else {
-		i.ctx.mailbox = mailbox.NewUnboundedMailbox(256, i.ctx)
+		i.ctx.mailbox = i.ctx.defaultMailbox(i.ctx)
 	}
 	return nil
 }

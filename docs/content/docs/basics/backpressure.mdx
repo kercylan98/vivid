@@ -1,0 +1,52 @@
+---
+title: 背压与过载保护
+description: Actor 有界邮箱、本地准入检查与可靠通道的流量额度
+---
+
+持续发送快于处理时，需要限制积压并将拒绝传回上游。Vivid 提供可选有界 Actor 邮箱，以及 [Topic](/docs/cluster/pubsub)、[可靠通道](/docs/basics/reliable-delivery) 和 [Stream](/docs/basics/streams) 中的有界消费方式。
+
+## 有界 Actor 邮箱
+
+```go
+worker, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
+    // 业务处理。
+}), vivid.WithActorMailboxCapacity(128))
+```
+
+容量为 1–32768 条，包含排队和正在执行的普通消息；零保持默认无界邮箱。暂停期间仍计算积压。系统消息和终止消息不占普通额度，避免满队列阻止停止、监督或其他生命周期操作。该容量不限制 Stash、用户异步任务、系统消息或单条消息的字节大小。
+
+队列满时：
+
+| 入口 | 行为 |
+| --- | --- |
+| 本地 `TryTell(ref, message)` | 返回 `ErrorMailboxOverloaded`，本次未入队 |
+| `Ask` | Future 返回 `ErrorMailboxOverloaded`；远程拒绝通过现有 Remoting 返回 |
+| `Tell` / `TellSelf` | 不等待容量，拒绝事件进入死信 |
+| Topic / 可靠消费者的 Actor 转发 | 保留当前有界事件等待邮箱容量，不丢弃后继续取下一条 |
+
+成功入队只表示接纳，处理前终止或副作用失败仍需业务约定。[Ask 超时](/docs/basics/message-delivery) 和远程错误的结果边界保持原有语义，网络丢失拒绝回复时不能据此认定业务未执行。
+
+## 本地检查准入
+
+```go
+if err := system.TryTell(worker, job); err != nil {
+    if errors.Is(err, vivid.ErrorMailboxOverloaded) {
+        // 本次没有入队：停止读取上游、按预算退避，或向请求方返回忙。
+    }
+    return err
+}
+```
+
+Actor 内同样可用 `ctx.TryTell`。它只支持本系统当前存活的本地物理 Actor；远程及虚拟逻辑引用返回参数错误。跨节点需要确认和重传时使用可靠通道；虚拟 Actor 的普通 Ask 继续通过现有路由并返回过载拒绝。
+
+虚拟 Actor 可通过 `NewFixedOptionActor` 返回 `WithActorMailboxCapacity` 设置自己的默认邮箱容量。拒绝不会增加其待处理计数或改变归属；跨节点路由使用 `ErrorVirtualRouteOverloaded`。虚拟宿主需要框架邮箱，不支持替换为自定义邮箱。
+
+普通 Actor 的自定义邮箱可以实现 `vivid.AdmissionMailbox` 提供 TryEnqueue；未实现时 TryTell 返回 `ErrorMailboxAdmissionUnsupported`。自定义邮箱不能与 WithActorMailboxCapacity 同时配置，容量和生命周期调度由自定义实现负责。Topic 与可靠消费者向未实现准入接口的自定义邮箱继续使用其 Enqueue 语义；需要同步容量检查时，自定义实现应提供 AdmissionMailbox。
+
+## 可靠通道与流
+
+可靠通道在发送端限制已接纳的待发条数和编码字节，在接收端保留未确认额度；生产者取得额度后才投递。慢消费者不会让同一生产者继续向远端堆积新事件，超出的输入留在有界待发队列。接收者 Confirm、发送者获得确认后，上游才继续推进。
+
+`Stream.ToDelivery` 按业务确认消费；`Stream.ToActor` 按 Reply 消费；`Buffer` 和 `MapAsync` 只提供显式有限预取。为异步回调增加并发时，仍需考虑单条对象大小与外部服务容量。
+
+不要在 Actor 消息线程里等待自身消费或等待对方队列腾空，这会阻止释放容量。也不要在收到过载时无限启动 goroutine 重试；让已有任务停止读取上游，保持同一请求预算及消息身份。

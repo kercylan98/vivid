@@ -3,7 +3,7 @@ title: 类型化流处理
 description: 需求驱动的 Stream、有限预取、异步映射及 Topic 与 Actor 集成
 ---
 
-`Stream[T]` 将输入、转换和消费连接起来，默认只有下游请求下一条时才推进上游。使用 `ForEach`、`Collect`、`ToActor` 或 `ToTopic` 执行管线；这些方法同步等待，应在 Actor 消息线程之外运行。回调通过 Context 响应取消，不能直接读写 Actor 私有状态或复用 ActorContext。
+`Stream[T]` 将输入、转换和消费连接起来，默认只有下游请求下一条时才推进上游。使用 `ForEach`、`Collect`、`ToActor`、`ToTopic` 或 `ToDelivery` 执行管线；这些方法同步等待，应在 Actor 消息线程之外运行。回调通过 Context 响应取消，不能直接读写 Actor 私有状态或复用 ActorContext。
 
 ## 创建与转换
 
@@ -41,6 +41,8 @@ values, err := vivid.StreamFromSlice([]int{1, 2, 3, 4, 5}).
 - `Collect(ctx, limit)`：收集结果；超过显式上限返回错误，避免无限收集。
 - `ToActor(ctx, system, target)`：逐条 Ask，目标业务完成后 Reply 才继续；超时或取消不撤回已发送的消息，也不自动重发。
 - `ToTopic(ctx, topic)`：逐条发布到[集群 Topic](/docs/cluster/pubsub)，部分拒绝或结果未知时停止。需要逐节点结果时使用 `ForEach` 自行调用 `Publish`。
+
+`ToDelivery(ctx, producer)` 将当前消息交给[可靠生产者](/docs/basics/reliable-delivery)，等待消费者显式 Confirm 后才读取下一条。等待取消不会删除已接纳消息，调用方仍负责关闭生产者。
 
 Actor Sink 接收普通消息，不需要专用消息包装：
 

@@ -10,6 +10,8 @@
         "basics/implementing-actor",
         "basics/lifecycle",
         "basics/message-delivery",
+        "basics/reliable-delivery",
+        "basics/backpressure",
         "---进阶能力---",
         "config/remoting",
         "basics/virtual-actor",

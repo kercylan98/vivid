@@ -37,7 +37,7 @@ ctx.TellSelf(nextPhaseMessage)
 
 默认邮箱的普通消息信封按 16 条一组分配，已投递的信封不会被覆盖复用。长期暂存或保留一条信封，可能延长同组其余消息引用的存活时间；基准显示的 `0 allocs/op` 是平均后取整的结果，仍然存在按组分配。
 
-默认邮箱为无界队列。持续发送快于消费时，积压会增加内存占用，应根据业务控制发送速度和暂存数量；降低投递开销不能替代负载控制。
+默认邮箱为无界队列。持续发送快于消费时，积压会增加内存占用，可以通过 `WithActorMailboxCapacity` 启用[有界邮箱与准入检查](/docs/basics/backpressure)，并根据业务控制发送速度和暂存数量。需要跨节点确认、重传及待发恢复时使用[可靠通道](/docs/basics/reliable-delivery)。
 
 ## Ask 与 Reply
 
@@ -72,6 +72,9 @@ Actor 收尾期间仍可发起 **Ask**，但不保证目标仍可处理；收尾
 ---
 
 ## 相关专题
+
+- **[可靠投递](/docs/basics/reliable-delivery)**：有界待发、确认重传与可选磁盘恢复。
+- **[背压与过载保护](/docs/basics/backpressure)**：有界 Actor 邮箱、本地 TryTell 和消费额度。
 
 - **[结果转发（PipeTo）](/docs/basics/pipe-to)**：将 Ask 结果转发给指定 Actor。
 - **[死信](/docs/basics/death-letter)**：无法投递时的处理与 DeathLetterEvent 订阅。

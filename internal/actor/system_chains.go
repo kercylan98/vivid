@@ -4,6 +4,7 @@ import (
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/chain"
 	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/kercylan98/vivid/internal/delivery"
 	"github.com/kercylan98/vivid/internal/gossip"
 	"github.com/kercylan98/vivid/internal/gossip/endpoint"
 	"github.com/kercylan98/vivid/internal/gossip/gossipmessages"
@@ -58,6 +59,8 @@ func (c *systemChains) initializeCodec(system *System) chain.Chain {
 		// 注册系统消息
 		registry := newMessageRegistry(system.codec).SetClass("SYS")
 
+		registry.RegisterMessage("*delivery.Request", new(delivery.Request))
+		registry.RegisterMessage("*delivery.Response", new(delivery.Response))
 		registry.RegisterMessage("*topic.Publish", new(topic.Publish))
 		registry.RegisterMessage("*topic.Result", new(topic.Result))
 		registry.RegisterMessage("*vivid.Error", new(vivid.Error))

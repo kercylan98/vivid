@@ -40,6 +40,7 @@ type eventStreamLifetime struct {
 func (c *Context) closeEventStream() {
 	c.ref.(*Ref).events.closed.Store(true)
 	c.system.topics.closeOwner(c.ref.(*Ref).events)
+	c.system.deliveries.closeOwner(c.ref.(*Ref).events)
 	c.EventStream().UnsubscribeAll(c)
 }
 

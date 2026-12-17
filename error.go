@@ -291,3 +291,17 @@ var (
 	ErrorTopicStale          = RegisterError(200003, "topic target instance changed")
 	ErrorStreamConsumed      = RegisterError(200004, "stream already consumed")
 )
+
+// 显式可靠投递相关错误。
+var (
+	ErrorDeliveryOverloaded     = RegisterError(210000, "reliable delivery capacity exceeded")
+	ErrorDeliveryClosed         = RegisterError(210001, "reliable delivery closed")
+	ErrorDeliveryOutcomeUnknown = RegisterError(210002, "reliable delivery confirmation is unknown")
+	ErrorDeliveryStale          = RegisterError(210003, "reliable delivery session expired")
+	ErrorDeliveryStorage        = RegisterError(210004, "reliable delivery outbox storage failed")
+)
+
+var (
+	ErrorMailboxOverloaded           = RegisterError(210005, "actor mailbox capacity exceeded")
+	ErrorMailboxAdmissionUnsupported = RegisterError(210006, "mailbox does not support explicit admission")
+)

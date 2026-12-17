@@ -263,7 +263,10 @@ func (s *topicSubscription) forward(ref *Ref) {
 		default:
 		}
 		// 每个订阅最多一条进入 Actor 邮箱，显式 Ack 后再继续。
-		s.broker.system.Tell(ref, event)
+		if !s.broker.system.forwardConsumer(ref, event, s.done, event.(*topicEvent).acked) {
+			s.Close()
+			return
+		}
 		select {
 		case <-s.done:
 			return

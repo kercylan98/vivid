@@ -365,6 +365,10 @@ type actorRace interface {
 // actorBasic 抽象出 Actor 基础消息操作、父节点引用与通信能力，为 ActorContext 和 ActorSystem 内部复用。
 // 不建议业务方直接实现或调用，建议通过 ActorContext 间接获得各项能力。
 type actorBasic interface {
+	// TryTell 只向本地普通或已激活的物理 Actor 检查入队；成功不代表处理完成。
+	// 远程和虚拟逻辑引用应使用可靠通道或原 Ask，不通过本地入队结果推断远端接纳。
+	TryTell(recipient ActorRef, message Message) error
+
 	ActorLiaison
 
 	// Kill 请求指定 Actor 终止运行，支持优雅停机（poison=false）或立即销毁（poison=true）两种模式。

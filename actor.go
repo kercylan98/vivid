@@ -221,6 +221,7 @@ type ActorOption = func(options *ActorOptions)
 // ActorOptions Actor 启动配置，通过 ActorOption 设置。
 type ActorOptions struct {
 	Name                string              // 名称，同一父下应唯一
+	MailboxCapacity     int                 // 普通消息上限，包含执行中消息；零使用无界默认邮箱
 	Mailbox             Mailbox             // 邮箱实现
 	DefaultAskTimeout   time.Duration       // Ask 默认超时
 	Logger              log.Logger          // 专用 Logger
@@ -278,4 +279,10 @@ func WithActorProvider(provider ActorProvider) ActorOption {
 	return func(opts *ActorOptions) {
 		opts.Provider = provider
 	}
+}
+
+// WithActorMailboxCapacity 使用有界默认邮箱；容量包含执行中的消息，系统消息及终止消息不占普通额度。
+// Tell 满时进入死信，Ask 满时返回 ErrorMailboxOverloaded；本地发送可用 TryTell 检查准入。
+func WithActorMailboxCapacity(capacity int) ActorOption {
+	return func(o *ActorOptions) { o.MailboxCapacity = capacity }
 }

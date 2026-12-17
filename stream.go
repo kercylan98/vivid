@@ -217,3 +217,11 @@ func (s *Stream[T]) ToTopic(ctx context.Context, topic Topic) error {
 	}
 	return s.ForEach(ctx, func(ctx context.Context, value T) error { _, err := topic.Publish(ctx, value); return err })
 }
+
+// ToDelivery 逐条等待消费者显式确认后推进。取消不删除生产者已经接纳的消息，生产者由调用方关闭。
+func (s *Stream[T]) ToDelivery(ctx context.Context, producer DeliveryProducer) error {
+	if producer == nil {
+		return ErrorIllegalArgument
+	}
+	return s.ForEach(ctx, func(ctx context.Context, value T) error { return producer.Send(ctx, value) })
+}
