@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,6 +41,7 @@ type deliveryConsumer struct {
 	notify, done           chan struct{}
 	owner                  *eventStreamLifetime
 	closed, reading, actor bool
+	restarting             bool
 }
 type deliverySession struct {
 	waiter       vivid.ActorRef
@@ -128,6 +130,10 @@ func (b *deliveryBroker) consumer(name string, ref *Ref, options ...vivid.Delive
 		return nil, vivid.ErrorDeliveryOverloaded
 	}
 	b.consumers[name] = c
+	if ref != nil {
+		owner := b.system.consumerOwner(ref)
+		c.restarting = owner != nil && atomic.LoadInt32(&owner.state) != running
+	}
 	b.capacity += o.Capacity
 	b.bytes += o.MaxBytes
 	if c.owner != nil {
@@ -265,6 +271,35 @@ func (b *deliveryBroker) closeOwner(owner *eventStreamLifetime) {
 	for c := range b.owners[owner] {
 		c.closeLocked()
 	}
+}
+
+// restartOwner 保留消费者登记，撤销旧业务实例的会话与确认资格。
+// 生产者按原身份和序号重建会话，恢复前不接纳新的事件。
+func (b *deliveryBroker) restartOwner(owner *eventStreamLifetime) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for c := range b.owners[owner] {
+		c.restarting = true
+		for _, session := range c.sessions {
+			b.dropSession(session)
+		}
+	}
+}
+
+func (b *deliveryBroker) resumeOwner(owner *eventStreamLifetime) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for c := range b.owners[owner] {
+		c.restarting = false
+	}
+}
+
+// valid 也在邮箱执行前核对，已经入队的旧事件不能进入重启后的业务实例。
+func (e *deliveryEvent) valid() bool {
+	b := e.session.consumer.broker
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !e.invalid && !e.session.consumer.closed
 }
 func (b *deliveryBroker) close() {
 	b.mu.Lock()
@@ -474,6 +509,10 @@ func (b *deliveryBroker) acceptFrom(p *wire.Request, waiter vivid.ActorRef) *wir
 	c := b.consumers[p.Consumer]
 	if c == nil {
 		r.Code = wire.Missing
+		return r
+	}
+	if c.restarting {
+		r.Code = wire.Busy
 		return r
 	}
 	s := c.sessions[p.Producer]

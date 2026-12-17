@@ -128,7 +128,7 @@ try {
             'Race' { $goArguments += '-race' }
             'Acceptance' {
                 $packages = @('.', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin')
-                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestTopic_.*|TestStream_.*|TestDelivery.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestTopic_.*|TestStream_.*|TestDelivery.*|TestConsumer_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -236,6 +236,13 @@ try {
                 '^TestClient_NodeLifecycle$',
                 '^TestSystem_ClusterFacade$',
                 '^TestTopic_LocalAtomicAdmissionAndOwnership$',
+                '^TestConsumer_ForwardDuringRestart$',
+                '^TestTopic_ActorRestartReleasesUnacknowledged$',
+                '^TestDelivery_ActorRestartRedeliversUnconfirmed$',
+                '^TestDelivery_ConsumerRegisteredDuringRestart$',
+                '^TestDelivery_StreamClosePreservesPending$',
+                '^TestStream_CloseCancelsBlockedSink$',
+                '^TestStream_CloseCancelsActorSink$',
                 '^TestDelivery_TCPLostConfirmationNeverRedeliversWithinSession$',
                 '^TestDelivery_TCPReceiverCreditAndMultipleProducers$',
                 '^TestDelivery_TCPPartitionRecovery$',

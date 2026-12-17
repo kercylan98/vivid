@@ -14,7 +14,7 @@ type ReliableDelivery interface {
 }
 
 // DeliveryConsumer 保留未确认事件。只允许一个 Next 调用者，Actor 消费不能再调用 Next。
-// Close 不撤回已交付事件；新实例或会话过期后可能重新交付，业务须使用稳定消息身份去重。
+// Close 不撤销已开始的业务处理；Actor 重启、消费者重建或会话过期后可能重新交付，业务须使用稳定消息身份去重。
 type DeliveryConsumer interface {
 	Next(ctx context.Context) (DeliveryEvent, error)
 	Close()

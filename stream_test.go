@@ -195,6 +195,36 @@ func TestStream_CancelClosesBlockedSource(t *testing.T) {
 		})
 	}
 }
+
+func TestStream_CloseCancelsBlockedSink(t *testing.T) {
+	flow := vivid.StreamFromSlice([]int{1})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- flow.ForEach(ctx, func(call context.Context, _ int) error {
+			close(entered)
+			<-call.Done()
+			return call.Err()
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("sink did not start")
+	}
+	flow.Close()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		cancel()
+		<-done
+		t.Fatal("Close did not cancel the sink Context")
+	}
+	require.NoError(t, ctx.Err(), "管线关闭不能取消调用方 Context")
+}
 func TestStream_ContextAndChannel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -239,6 +269,36 @@ func TestStream_ActorSinkWaitsForReply(t *testing.T) {
 	close(release)
 	require.Equal(t, 2, <-values)
 	require.NoError(t, <-done)
+}
+
+func TestStream_CloseCancelsActorSink(t *testing.T) {
+	s := actor.NewSystem(vivid.WithActorSystemLogger(log.NewSilentLogger()))
+	require.NoError(t, s.Start())
+	t.Cleanup(func() { require.NoError(t, s.Stop(time.Second)) })
+	values := make(chan int, 2)
+	ref, err := s.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
+		if value, ok := ctx.Message().(int); ok {
+			values <- value
+		}
+	}))
+	require.NoError(t, err)
+	flow := vivid.StreamFromSlice([]int{1, 2})
+	done := make(chan error, 1)
+	go func() { done <- flow.ToActor(context.Background(), s, ref) }()
+	select {
+	case value := <-values:
+		require.Equal(t, 1, value)
+	case <-time.After(time.Second):
+		t.Fatal("actor sink did not start")
+	}
+	flow.Close()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("Close did not cancel the pending Ask")
+	}
+	require.Empty(t, values, "关闭后不能发送下一条输入")
 }
 
 func TestStream_CloseCallbackPanic(t *testing.T) {

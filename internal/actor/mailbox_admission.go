@@ -83,16 +83,9 @@ func (s *System) forwardConsumer(ref vivid.ActorRef, event vivid.Message, closed
 			s.Tell(ref, event)
 			return true
 		}
-		waitingInitialization := false
-		if errors.Is(err, vivid.ErrorActorDeaded) {
-			s.actorInitLock.Lock()
-			initializing := s.initializingActors[ref.GetPath()]
-			if local, ok := ref.(*Ref); ok && initializing != nil && initializing.ref.(*Ref).events == local.events && !local.events.closed.Load() {
-				waitingInitialization = true
-			}
-			s.actorInitLock.Unlock()
-		}
-		if !errors.Is(err, vivid.ErrorMailboxOverloaded) && !waitingInitialization {
+		// 重启沿用原登记；收尾期间等待其恢复或最终关闭，不把暂时不可处理当成实例死亡。
+		waitingOwner := errors.Is(err, vivid.ErrorActorDeaded) && s.consumerOwner(ref) != nil
+		if !errors.Is(err, vivid.ErrorMailboxOverloaded) && !waitingOwner {
 			return false
 		}
 		timer := time.NewTimer(10 * time.Millisecond)
@@ -106,6 +99,26 @@ func (s *System) forwardConsumer(ref vivid.ActorRef, event vivid.Message, closed
 		case <-timer.C:
 		}
 	}
+}
+
+// consumerOwner 仅识别仍持有原生命周期的本地实例，不能跟随同路径的新 Actor。
+func (s *System) consumerOwner(ref vivid.ActorRef) *Context {
+	local, ok := ref.(*Ref)
+	if !ok || local.events == nil || local.events.closed.Load() {
+		return nil
+	}
+	s.actorInitLock.Lock()
+	owner := s.initializingActors[local.GetPath()]
+	if local.GetPath() == "/" {
+		owner = s.Context
+	} else if current, exists := s.actorContexts.Load(local.GetPath()); exists {
+		owner, _ = current.(*Context)
+	}
+	s.actorInitLock.Unlock()
+	if owner == nil || owner.ref.(*Ref).events != local.events || local.events.closed.Load() {
+		return nil
+	}
+	return owner
 }
 
 func (s *System) TryTell(recipient vivid.ActorRef, message vivid.Message) error {

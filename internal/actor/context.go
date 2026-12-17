@@ -451,6 +451,16 @@ func (c *Context) Available() bool {
 }
 
 func (c *Context) HandleEnvelop(envelop vivid.Envelop) {
+	switch event := envelop.Message().(type) {
+	case *deliveryEvent:
+		if !event.valid() {
+			return
+		}
+	case *topicEvent:
+		if !event.valid() {
+			return
+		}
+	}
 	// 非运行状态下：
 	// - 普通消息一律推入死信队列
 	// - 系统消息在 killing 阶段仍需要处理（例如子 Actor 的 OnKilled 事件），否则终止流程无法闭环
@@ -673,6 +683,8 @@ func (c *Context) onRestart(message *RestartMessage, behavior vivid.Behavior) {
 	// 标记正在重启
 	atomic.StoreInt32(&c.state, killing) // 取代上方 CAS 注释
 	c.restarting = message
+	c.system.topics.restartOwner(c.ref.(*Ref).events)
+	c.system.deliveries.restartOwner(c.ref.(*Ref).events)
 	c.Logger().Debug("receive restart", log.String("path", c.ref.GetPath()), log.String("reason", message.Reason), log.Any("fault", message.Fault), log.String("stack", string(message.Stack)))
 
 	// 通知事件流

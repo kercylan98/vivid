@@ -56,6 +56,9 @@ func (c *Cursor[T]) end(err error) {
 
 func (c *Cursor[T]) Err() error { c.mu.Lock(); defer c.mu.Unlock(); return c.terminal }
 
+// Context 随当前游标结束而取消，供消费回调关联管线生命周期。
+func (c *Cursor[T]) Context() context.Context { return c.ctx }
+
 func (c *Cursor[T]) Next(ctx context.Context) (value T, err error) {
 	if ctx == nil {
 		return value, errors.New("stream context is nil")

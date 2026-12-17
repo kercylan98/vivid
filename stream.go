@@ -148,6 +148,9 @@ func (s *Stream[T]) ForEach(ctx context.Context, consume func(context.Context, T
 		return ErrorIllegalArgument
 	}
 	cursor := s.take()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(cursor.Context(), cancel)
+	defer func() { stop(); cancel() }()
 	defer func() {
 		cursor.Close()
 		if terminal := cursor.Err(); err == nil && terminal != nil && !errors.Is(terminal, io.EOF) && !errors.Is(terminal, context.Canceled) {

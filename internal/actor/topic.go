@@ -202,6 +202,14 @@ func (e *topicEvent) Message() vivid.Message { return e.message }
 
 func (e *topicEvent) Ack() { b := e.sub.broker; b.mu.Lock(); e.sub.ackLocked(e); b.mu.Unlock() }
 
+func (e *topicEvent) valid() bool {
+	b := e.sub.broker
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, pending := e.sub.pending[e]
+	return pending
+}
+
 func (s *topicSubscription) Next(ctx context.Context) (vivid.TopicEvent, error) {
 	return s.next(ctx, false)
 }
@@ -264,6 +272,13 @@ func (s *topicSubscription) forward(ref *Ref) {
 		}
 		// 每个订阅最多一条进入 Actor 邮箱，显式 Ack 后再继续。
 		if !s.broker.system.forwardConsumer(ref, event, s.done, event.(*topicEvent).acked) {
+			select {
+			case <-s.done:
+				return
+			case <-event.(*topicEvent).acked:
+				continue
+			default:
+			}
 			s.Close()
 			return
 		}
@@ -280,6 +295,20 @@ func (b *topicBroker) closeOwner(owner *eventStreamLifetime) {
 	defer b.mu.Unlock()
 	for sub := range b.owners[owner] {
 		sub.closeLocked()
+	}
+}
+
+// restartOwner 保留订阅并释放旧实例的未确认事件；临时广播不跨业务重启重放。
+func (b *topicBroker) restartOwner(owner *eventStreamLifetime) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for sub := range b.owners[owner] {
+		for event := range sub.pending {
+			sub.ackLocked(event)
+		}
+		for len(sub.queue) > 0 {
+			<-sub.queue
+		}
 	}
 }
 

@@ -9,12 +9,12 @@ type Topic interface {
 	// Subscribe 创建本节点的独立消费队列。必须 Close；系统停止也会关闭。
 	Subscribe(options ...TopicSubscriptionOption) (TopicSubscription, error)
 	// SubscribeActor 投递 TopicEvent 到本系统 Actor 的邮箱，每次确认后才投递下一条。
-	// Actor 收尾或失败初始化后自动取消；成功重启保留订阅。不可使用远程或解析引用。
+	// Actor 收尾或失败初始化后自动取消；成功重启保留订阅并丢弃旧实例的未确认事件。不可使用远程或解析引用。
 	SubscribeActor(owner EventStreamContext, options ...TopicSubscriptionOption) (TopicSubscription, error)
 }
 
 // TopicSubscription 保留有限条待消费及待确认事件；满时发布者收到明确拒绝。
-// Close 丢弃未完成事件，不能撤回已经返回或进入 Actor 邮箱的事件。
+// Close 丢弃未完成事件，不能撤销已开始的业务处理。
 // 成功接纳不检查业务解码结果，Next 解码失败会返回错误并关闭订阅。
 // Next 仅允许一个消费者，不得与 SubscribeActor 的自动消费混用。
 type TopicSubscription interface {
