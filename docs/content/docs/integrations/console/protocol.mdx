@@ -18,10 +18,19 @@ Paths below follow `/api/v1`:
 | `POST /nodes/{id}/drain` | Local drain, or forwarding through configured `RemoteDrain` |
 | `POST /virtual-actors/{kind}/{name}/revoke` | Conditional administrative ownership revocation |
 | `POST /coordination/promote` | Promote a Learner in the selected control group |
+| `GET /shards` | Initial shard directory and gateway scope |
+| `GET /shards/locate?type=actor&kind=K&name=N` | Locate an Actor identity without activating it |
+| `GET /shards/locate?type=store&namespace=N&key=K` | Locate a shared-storage key without reading it |
+| `GET /shards/{id}` | Local replica membership, replication, capacity and request statistics |
+| `GET /shards/{id}/check` | Explicit bounded majority-read check |
+| `GET /shards/{id}/nodes/{nodeId}` | Member preparation phase; credentials require explicit privileged access |
+| `POST /shards/{id}/{action}` | `prepare`, `add`, `change` or `replace` a shard member |
 
 PUT accepts `{"value":"text","expectedRevision":""}`. An omitted or empty expected revision creates a missing key; an existing record requires the complete string returned by GET or the previous mutation. Store revision strings retain consensus-group identity and index. Do not convert them to numbers or reuse them across keys, shards, or disaster-recovery histories. Observation revisions remain numeric.
 
 Store errors distinguish conflicts (409), capacity (507), admission limits (429), and unavailability (503). An unknown write returns 503 with `outcome:"unknown"`; read to reconcile before deciding its result. Do not resend automatically. This text editor does not represent arbitrary binary values losslessly.
+
+Shard actions require the selected directory's `group` token. Configuration changes also provide `expectedVersion`; replacement requests carry their observed replacement revision. The gateway sends a mutation once. An unknown result blocks further actions in Console until an operator queries and reconciles configuration or preparation progress. Refreshing an observation does not itself resolve that uncertainty. These endpoints act through the gateway's local replica; they do not deploy members or forward management writes to a Leader.
 
 When `StreamUpgrade` is configured, `/stream` provides membership patches and events. The protocol also defines `edge_flow`, `va_flight`, and `metrics` frames; an adapter must provide corresponding real measurements. These frame types do not imply that Vivid automatically traces every business message.
 

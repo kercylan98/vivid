@@ -32,6 +32,7 @@ type RaftRuntimeExecution struct {
 }
 
 type raftExecutionWait struct {
+	started     time.Time
 	sender      vivid.ActorRef
 	term        uint64
 	deadline    time.Time
@@ -46,7 +47,7 @@ func (a *RaftActor) execute(ctx raftRuntimeContext, message RaftRuntimeExecute, 
 func (a *RaftActor) executeRequest(ctx raftRuntimeContext, message RaftRuntimeExecute, now time.Time, control bool) {
 	data, err := a.executionData(ctx, message, now)
 	if err != nil {
-		a.replyExecution(ctx, ctx.Sender(), RaftRuntimeExecution{Err: err}, control)
+		a.replyExecution(ctx, ctx.Sender(), RaftRuntimeExecution{Err: err}, control, now)
 		return
 	}
 	result := RaftRuntimeExecution{Term: a.node.hard.Term}
@@ -94,7 +95,7 @@ func (a *RaftActor) proposedExecution(ctx raftRuntimeContext, timeout time.Durat
 		if !rejected {
 			result.Err = errors.Join(ErrRaftOutcomeUnknown, result.Err)
 		}
-		a.replyExecutionKind(ctx, ctx.Sender(), result, control, replacement)
+		a.replyExecutionKind(ctx, ctx.Sender(), result, control, replacement, now)
 		a.checkFailure()
 		return
 	}
@@ -104,7 +105,7 @@ func (a *RaftActor) proposedExecution(ctx raftRuntimeContext, timeout time.Durat
 	if a.executions == nil {
 		a.executions = make(map[uint64]raftExecutionWait)
 	}
-	a.executions[result.Index] = raftExecutionWait{sender: ctx.Sender(), term: result.Term, deadline: now.Add(timeout), control: control, replacement: replacement}
+	a.executions[result.Index] = raftExecutionWait{started: now, sender: ctx.Sender(), term: result.Term, deadline: now.Add(timeout), control: control, replacement: replacement}
 	a.executionTerm = result.Term
 	a.messages(ctx, out)
 	a.checkFailure()
@@ -126,7 +127,7 @@ func (a *RaftActor) appliedExecution(ctx raftRuntimeContext, entry RaftEntry, re
 		response.Result = Result{}
 	}
 	delete(a.executions, entry.Index)
-	a.replyExecutionKind(ctx, wait.sender, response, wait.control, wait.replacement)
+	a.replyExecutionKind(ctx, wait.sender, response, wait.control, wait.replacement, wait.started)
 }
 
 func (a *RaftActor) expireExecutions(ctx raftRuntimeContext, now time.Time) {
@@ -155,17 +156,17 @@ func (a *RaftActor) checkExecutions(ctx raftRuntimeContext) {
 
 func (a *RaftActor) endExecution(ctx raftRuntimeContext, index uint64, wait raftExecutionWait, err error) {
 	delete(a.executions, index)
-	a.replyExecutionKind(ctx, wait.sender, RaftRuntimeExecution{Index: index, Term: wait.term, Err: errors.Join(ErrRaftOutcomeUnknown, err)}, wait.control, wait.replacement)
+	a.replyExecutionKind(ctx, wait.sender, RaftRuntimeExecution{Index: index, Term: wait.term, Err: errors.Join(ErrRaftOutcomeUnknown, err)}, wait.control, wait.replacement, wait.started)
 }
 
 func isReplacementRequest(message vivid.Message) bool {
 	_, ok := message.(CoordinationReplacementRequest)
 	return ok
 }
-func (a *RaftActor) replyExecutionKind(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeExecution, control, replacement bool) {
+func (a *RaftActor) replyExecutionKind(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeExecution, control, replacement bool, started ...time.Time) {
 	if replacement {
 		a.replyReplacementExecution(ctx, sender, result)
 	} else {
-		a.replyExecution(ctx, sender, result, control)
+		a.replyExecution(ctx, sender, result, control, started...)
 	}
 }

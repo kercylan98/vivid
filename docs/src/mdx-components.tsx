@@ -1,5 +1,6 @@
 import { Mermaid } from '@/components/mermaid';
 import { BenchmarkResults, BenchmarkDataLink } from '@/components/benchmark-results';
+import { ShardingCapacityResults } from '@/components/sharding-capacity-results';
 import { Step, Steps } from 'fumadocs-ui/components/steps';
 import defaultMdxComponents from 'fumadocs-ui/mdx';
 import type { MDXComponents } from 'mdx/types';
@@ -10,6 +11,7 @@ export function getMDXComponents(components?: MDXComponents): MDXComponents {
     Mermaid,
     BenchmarkResults,
     BenchmarkDataLink,
+    ShardingCapacityResults,
     Step,
     Steps,
     ...components,

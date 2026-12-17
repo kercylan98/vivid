@@ -1,0 +1,61 @@
+---
+title: Shard diagnostics
+description: Locate business identities, inspect replica progress and check majority access
+---
+
+Business code continues to use `Cluster().VirtualRef(kind, name)` and `Cluster().Store(namespace)`. Diagnostic and management programs explicitly import `pkg/clusteradmin`; they do not need additional methods on ActorSystem.
+
+## Locate an identity or key
+
+```go
+admin, err := clusteradmin.New(system)
+if err != nil {
+    return err
+}
+actorShard, err := admin.LocateActor("order", "order-123")
+if err != nil {
+    return err
+}
+storeShard, err := admin.LocateStore("orders", "order-123")
+```
+
+These calls only compute the fixed mapping. They do not activate an Actor, read a value or contact replicas. Actor identities and storage keys use separate mapping domains; the same text need not map to the same shard. `Shards()` lists the initial directory, including placement policy and initial replicas. Runtime membership comes from a replica observation, not that initial list.
+
+## Separate observation from availability
+
+```go
+shard, err := admin.Shard(actorShard.ID)
+if err != nil {
+    return err
+}
+observation, err := shard.Observe(time.Second).Result()
+// Inspect err and observation.Error before using this local replica sample.
+
+ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+defer cancel()
+check, checkErr := shard.Check(ctx)
+```
+
+`Observe` requires a locally hosted replica. It queues to a safe state boundary and may time out behind persistence. It returns an independent sample with current membership, replica progress, logical capacity and completed request statistics. A follower reports remote replication positions as unknown. A leader's remembered Match is not a current connectivity check.
+
+`Check` performs a separate majority read through the selected group's existing client. It also works on calling nodes without a local replica. Read `State`, `CheckedAt` and the returned error together:
+
+| Result | Interpretation |
+| --- | --- |
+| `available` | This majority read succeeded at the reported term and index |
+| `unavailable` | This attempt could not complete; inspect its error and replica observations |
+| `unknown` | No usable conclusion, for example cancellation or a stopped system |
+
+A locally observed Leader may still be isolated from its majority. A failed check does not prove permanent quorum loss or authorize takeover. A successful check is not a lease and does not authorize a later write. Omitting `Shard(id)` continues to address the control group, not shard 0 or a cluster-wide aggregate.
+
+## Read capacity and request statistics
+
+Shared-storage bytes and entries are tracked separately from coordination data. They are logical state-machine usage, not heap usage or disk consumption. Limits apply per shard; see [storage policy](/docs/cluster/store#capacity-and-persistence).
+
+Read, write and ownership-validation statistics contain completed counts, error categories, total duration and maximum duration since this replica started. Durations run from server admission to reply and include queueing and consensus waits; they exclude client discovery and transport. They are not end-to-end percentiles. Rejected queue requests are included, while unfinished requests are not completed samples.
+
+## Use Console
+
+[Vivid Console](/docs/integrations/console) provides a shard view, identity/key lookup and explicit majority checks. Connect to a gateway on the intended replica node for local management; the gateway does not deploy processes or silently forward writes to a Leader. Observe a pending member change until its committed phase is clear. If a write result is unknown, query its state before taking another action.
+
+Run [shard load and recovery acceptance](/docs/cluster/sharding-capacity) to verify that an unavailable shard is distinguishable from healthy shards with confirmed business progress.

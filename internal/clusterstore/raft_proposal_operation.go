@@ -28,7 +28,7 @@ func (a *RaftActor) prepareProposalOperation(operation *raftOperation) bool {
 		operation.proposal, err = a.node.prepareProposal(data)
 	}
 	if err != nil {
-		a.replyExecution(&operation.context, operation.request.sender, RaftRuntimeExecution{Err: err}, operation.control)
+		a.replyExecution(&operation.context, operation.request.sender, RaftRuntimeExecution{Err: err}, operation.control, operation.request.admitted)
 		a.checkFailure()
 	}
 	return true

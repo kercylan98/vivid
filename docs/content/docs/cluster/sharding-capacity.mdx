@@ -1,0 +1,47 @@
+---
+title: Shard load and recovery
+description: Measured shared-storage and Actor-state workloads across independent Raft shards
+---
+
+This page shows bounded acceptance runs with real local TCP and WAL persistence. They combine shared-storage CAS updates, virtual Actor state saves and ownership checks, then stop a majority of shard 0, restore the original WALs, compact, and restart replicas. The workload needs no existing application or deployed cluster.
+
+## Read the results
+
+Select a deployment profile and phase below. Replica sets are disjoint: stopping shard 0 does not stop replicas of another shard. This layout verifies isolation; it is not a comparison of geographically distributed deployments.
+
+Every healthy shard has the stated per-shard prefill and request count. Increasing the number of shards therefore increases total load and the number of local replicas. Aggregate throughput is not a speedup measurement at a fixed total workload. State size describes padding; serialized Actor state also includes its model metadata.
+
+The unavailable shard receives one attempt per operation kind. Healthy shards must make confirmed progress during the same phase. Unknown writes are checked with reads, never automatically resent. Final auditing compares every record and Actor against its independent state model.
+
+<ShardingCapacityResults />
+
+Request times include failures and unknown outcomes, excluding later read verification. Recovery measurements and natural resource samples are specific to this machine and workload. Samples are finite, not P99 estimates, memory limits or supported production capacity. All replicas share one machine and its physical storage; these runs do not validate real regional outages or physical power loss.
+
+All systems run in one process; heap and goroutine samples cover that process without a forced GC. Other disk usage includes snapshots, locks and temporary files. Compaction runs concurrently with the mixed workload. Recovery timing starts after shutdown and before replica startup; the majority-restoration sample also includes read reconciliation of pending outcomes.
+
+## Reproduce
+
+Run PowerShell 7 and Go 1.27 from the repository root:
+
+```powershell
+./scripts/validate.ps1 -Mode ShardingMix `
+  -ShardingMixShards 2 -ShardingMixReplicas 3 `
+  -ShardingMixRecords 128 -ShardingMixValueBytes 4096 `
+  -ShardingMixStateBytes 1024 -ShardingMixOperations 8 `
+  -OutputDirectory ./validation/sharding-mix
+```
+
+The output directory contains the source fingerprint, toolchain, parameters, raw test events, `sharding-mix-report.json` and an offline chart. Keep the whole directory when comparing runs. Execute measurements separately from builds, profiling and other test processes.
+
+To reproduce each displayed profile, keep the command above and use these parameter values:
+
+| Profile | Shards | Replicas per shard | Records per shard | State padding bytes |
+| --- | --- | --- | --- | --- |
+| single | 1 | 3 | 128 | 1024 |
+| partitioned | 2 | 3 | 128 | 1024 |
+| large-state | 2 | 3 | 128 | 16384 |
+| many | 4 | 1 | 2048 | 1024 |
+
+GitHub Actions exposes the separate `shardingmix` profile. Its presets use smaller prefills by default; use the local script parameters above for these exact measurements.
+
+Use [shard diagnostics](/docs/cluster/observability) to distinguish a local replica observation from a successful majority read. See [data sharding](/docs/cluster/sharding) for placement and consistency choices, and [cluster validation](/docs/cluster/validation) for other fault profiles.

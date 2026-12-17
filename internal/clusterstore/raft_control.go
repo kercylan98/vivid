@@ -253,6 +253,9 @@ func (a *RaftActor) controlResponse(operation RaftControlOperation) *RaftControl
 func (a *RaftActor) control(ctx raftRuntimeContext, m *RaftControlRequest, now time.Time) {
 	response := a.controlResponse(m.Operation)
 	if !m.valid() || m.Group != response.Group || m.Node != response.Node && !(m.Operation == RaftControlDiscover && m.Node == 0) {
+		if m.Operation == RaftControlExecute || m.Operation == RaftControlGet || m.Operation == RaftControlValidate {
+			a.observeRequest(m.Operation == RaftControlExecute, m.Operation, ErrInvalidRaftControl, false, now)
+		}
 		response.code = controlInvalid
 		// 直接进程内的非法操作也只返回可编码的拒绝。
 		if m.Operation < RaftControlLocate || m.Operation > RaftControlValidate {
@@ -286,7 +289,8 @@ func (a *RaftActor) control(ctx raftRuntimeContext, m *RaftControlRequest, now t
 	}
 }
 
-func (a *RaftActor) replyExecution(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeExecution, control bool) {
+func (a *RaftActor) replyExecution(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeExecution, control bool, started ...time.Time) {
+	a.observeRequest(true, 0, errors.Join(result.Err, result.Result.Err), result.Err == nil && result.Result.Err == nil && !result.Result.Applied, started...)
 	if !control {
 		ctx.Tell(sender, result)
 		return
@@ -297,7 +301,8 @@ func (a *RaftActor) replyExecution(ctx raftRuntimeContext, sender vivid.ActorRef
 	ctx.Tell(sender, m)
 }
 
-func (a *RaftActor) replyRead(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeRecord, control RaftControlOperation) {
+func (a *RaftActor) replyRead(ctx raftRuntimeContext, sender vivid.ActorRef, result RaftRuntimeRecord, control RaftControlOperation, started ...time.Time) {
+	a.observeRequest(false, control, result.Err, control == RaftControlValidate && !result.Exists, started...)
 	if control == 0 {
 		ctx.Tell(sender, result)
 		return

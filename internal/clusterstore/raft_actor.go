@@ -103,6 +103,7 @@ type raftWriteDone struct {
 // RaftActor 在有界后台操作中串行驱动已登记成员共识，所属邮箱负责准入与状态查询。
 // 串行应用已提交协调命令，不将 Leader 状态当作多数派租约；错误通过状态查询暴露。
 type RaftActor struct {
+	requestStatistics    raftRequestStatistics
 	operations           *raftActorOperations // 仅由所属邮箱访问，与后台共识状态分开
 	opts                 RaftActorOptions
 	storage              *RaftStorage
@@ -209,6 +210,8 @@ func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitte
 		a.checkConfigurationWait(ctx)
 	}()
 	switch message := value.(type) {
+	case RaftObservationRequest:
+		ctx.Reply(a.observation())
 	case RaftRuntimeLearnerPreparationRequest:
 		a.replyLearnerPreparation(ctx, ctx.Sender(), a.learnerPreparationStatus(message.ID), message.public)
 	case RaftRuntimeBootstrapRequest:

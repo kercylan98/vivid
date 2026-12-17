@@ -10,6 +10,8 @@
     "---Deployment and operations---",
     "deployment",
     "sharding",
+    "observability",
+    "sharding-capacity",
     "topology",
     "coordination",
     "auth",

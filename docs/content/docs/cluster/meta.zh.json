@@ -10,6 +10,8 @@
     "---部署与运维---",
     "deployment",
     "sharding",
+    "observability",
+    "sharding-capacity",
     "topology",
     "coordination",
     "auth",

@@ -5,6 +5,8 @@ description: Measurement scope, charts, and reproduction for coordination storag
 
 This page presents the current implementation's timings, allocations, samples, and reproduction methods. Charts retain every sample; tables report medians. Results apply only to the environments and workloads below. They do not guarantee deployment latency, throughput, or capacity. Remeasure after code changes.
 
+See [shard load and recovery](/docs/cluster/sharding-capacity) for mixed requests, an unavailable shard and recovery measurements across real TCP/WAL groups. Those results have a different scope from single-function `ns/op` benchmarks.
+
 ## Environment and methodology
 
 | Item | Conditions |

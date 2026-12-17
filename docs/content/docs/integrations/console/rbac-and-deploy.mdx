@@ -7,11 +7,13 @@ Gateway `Tokens` maps deployment-supplied Bearer tokens to roles and `ClusterSco
 
 | Role | Reference gateway permissions |
 | --- | --- |
-| `super_admin` | Read, drain, ownership revocation, control-group promotion, and shared-store writes |
+| `super_admin` | Read, drain, ownership revocation, control/shard member management, and shared-store writes |
 | `operator` | The same operational actions within its cluster scopes |
 | `viewer` | Cluster and shared-store reads |
 
 Set `AccessMode: gateway.AccessModeReadOnly` to reject writes server-side, regardless of role. Frontend controls alone do not restrict API access. The reference gateway accepts configured tokens; its endpoints do not provide an identity directory or token issuance service. Manage those through your deployment or identity provider.
+
+Shard member changes require `coord:promote` within the cluster scope. New targets must match `Config.ShardNodes` by node ID and normalized address; an empty allowlist rejects preparation. Initial directory identities remain valid targets. Check and observation require read permission. Bootstrap credentials are omitted unless an authorized administrator explicitly requests `credentials=true`. `OnShardAction` can connect management results to your audit sink; without this callback, no durable server audit is provided. See [shard diagnostics](/docs/cluster/observability).
 
 ## Local Docker exercise
 

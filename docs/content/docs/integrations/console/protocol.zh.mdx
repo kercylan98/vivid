@@ -18,10 +18,19 @@ description: REST 操作、完整共享存储版本与可选观测帧
 | `POST /nodes/{id}/drain` | 本机排空，或经配置的 `RemoteDrain` 转发 |
 | `POST /virtual-actors/{kind}/{name}/revoke` | 条件撤销归属的运维恢复操作 |
 | `POST /coordination/promote` | 晋升选中控制组中的 Learner |
+| `GET /shards` | 初始分片目录与网关范围 |
+| `GET /shards/locate?type=actor&kind=K&name=N` | 定位 Actor 身份，不激活实例 |
+| `GET /shards/locate?type=store&namespace=N&key=K` | 定位共享存储键，不读取值 |
+| `GET /shards/{id}` | 本地副本的成员、复制进度、容量与请求统计 |
+| `GET /shards/{id}/check` | 显式执行有界多数派读取检查 |
+| `GET /shards/{id}/nodes/{nodeId}` | 成员准备阶段，凭据须显式以管理权限查询 |
+| `POST /shards/{id}/{action}` | 执行 `prepare`、`add`、`change` 或 `replace` |
 
 PUT 接受 `{"value":"text","expectedRevision":""}`；省略或空版本表示仅创建不存在的键，修改已有记录须传入 GET 或上次修改返回的完整字符串。存储版本包含共识组身份与位置，不可转成数字，也不可跨键、分片或灾备历史沿用；观测版本仍是数字。
 
 存储错误区分冲突（409）、容量（507）、准入额度（429）与不可用（503）。结果未知的写入返回 503 和 `outcome:"unknown"`，须先读取核对，不自动重发。文本编辑接口不能无损表示任意二进制值。
+
+分片管理动作必须提供目录中对应的 `group` 标记；配置变更另传 `expectedVersion`，替换请求携带已观察的替换版本。网关只发送一次修改。结果未知后，控制台阻止继续修改，须由操作者查询并核对配置或成员准备阶段；刷新观察本身不代表未知已解决。这些接口通过网关本地副本执行，不部署成员，也不转发管理写入到 Leader。
 
 配置 `StreamUpgrade` 后，`/stream` 可提供成员增量与事件。协议也定义 `edge_flow`、`va_flight`、`metrics` 帧；对应真实测量由适配器提供，不表示 Vivid 自动跟踪所有业务消息。
 

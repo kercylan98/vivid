@@ -61,3 +61,19 @@ GitHub Actions 的 storagemix 配置提供 standard 与 xpanded 两档，分别
 混合报告仅把写入结果未知协议错误及无法判断结果的 Ask 超时计入 unknown；明确拒绝、已收到的业务失败和只读归属复核失败计入 failed。每类样本数等于 confirmed + unknown + failed；所有写入错误后仍只读核对，原业务请求不重发。
 
 分片验收使用 `./scripts/validate.ps1 -Mode Sharding -OutputDirectory ./validation/sharding`，覆盖声明与持久化身份、独立 TCP/WAL 恢复、共享存储分片与完整版本、逐片会话隔离、地域约束和全分片备份恢复；缺失关键场景时脚本失败。它是有限正确性验收，不是横向吞吐或地域延迟基准。
+
+分片混合负载与恢复容量验收使用显式入口，不在短验收或常规测试中自动增加成本：
+
+```powershell
+pwsh -NoProfile -File ./scripts/validate.ps1 -Mode ShardingMix -ShardingMixShards 2 -ShardingMixReplicas 3 -ShardingMixRecords 32 -ShardingMixValueBytes 4096 -ShardingMixStateBytes 1024 -ShardingMixOperations 8
+```
+
+`ShardingMixShards` 为 1–4，`ShardingMixReplicas` 为 1 或 3；各片使用独立副本集合，总副本数为两者乘积。`ShardingMixRecords` 为每片实际预填记录数（1–4096），`ShardingMixValueBytes` 为单值字节数（64–1048576），`ShardingMixStateBytes` 为每个 Actor 除状态链 JSON 外实际保存的字符串填充字节（64–61440），`ShardingMixOperations` 为每个健康阶段、每片、每类请求数（1–1024）。`ShardingMixCapacityBytes` 为每片共享存储容量保护（默认 16 MiB，最多 128 MiB），预填包含规范键开销；不适配该容量的参数会失败。`Count` 必须为 1。
+
+一个集群同时运行每片的共享存储 CAS、虚拟 Actor 状态保存和归属多数派复核。阶段为 `baseline`、`shard_unavailable`、`shard_recovered`、`compaction`、`wal_restarted`。故障阶段实际停止片零的投票多数，该片每类仅发送一个独立请求并要求拒绝或结果未知；其他片仍须实际完成三类请求。单片部署没有其他业务片，其故障阶段不产生其他片进展证据。未知写入仅保存候选状态，恢复后只读核对旧值或本次新值，再生成新操作；不重发原业务。全部记录及 Actor 状态链最终逐项核对。
+
+原 WAL 恢复与压缩后片零全部副本重启，均从开始启动副本起计时，不含停止耗时；前者计至一致性读取与未知结果核对完成，后者计至一致性读取完成，报告 `scope` 明确记录边界，不将启动返回当作业务可用。诊断同时使用实际 `Check` 多数派读取及可用本地副本 `Observe`；故障期不能因本地仍保留 Leader 角色便宣称可用。各片独立且同进程、磁盘、CPU 与网络共享，该演练不表示物理资源隔离或真实跨地域。
+
+输出 `sharding-mix-report.json` 和 `sharding-mix-chart.html`。原始 JSON 保留逐阶段、逐片、三类操作的全部请求延迟、确认/未知/失败次数与只读核对数，另有每片预填字节、诊断快照、压缩数量、原 WAL 重启数量、恢复耗时及自然堆/goroutine/WAL/快照文件采样。图表从同份报告生成，支持中位延迟与阶段确认吞吐，保留失败请求原延迟；后续核对等待不计入原请求延迟。`disk_other_bytes` 统计副本目录中除 WAL 外的文件，包含快照、锁文件及临时文件；有限样本不能用来承诺容量上限、P95/P99、无泄漏或物理断电持久化。
+
+建议在其他测试结束后依次比较同样每片负载：1 片 × 3 副本、2 片 × 3 副本、2 片 × 3 副本并增大状态填充至 16384 字节、4 片 × 1 副本。分片数变化时总业务量也按片数增长，不能将总吞吐变化直接解释为等负载加速比。GitHub Actions 的 `shardingmix` 手动配置提供上述 `single`、`partitioned`、`large-state`、`many` 四档，分别保存两平台原始证据；不默认随推送执行。

@@ -11,7 +11,7 @@ on:
       profile:
         description: 'Short acceptance, repeated faults, continuous load, regions, mixed storage or sharding'
         type: choice
-        options: [short, soak, load, multiregion, storagemix, sharding]
+        options: [short, soak, load, multiregion, storagemix, sharding, shardingmix]
         default: short
       repetitions:
         description: 'Repeat each test (1-100); soak uses at least 20'
@@ -50,6 +50,11 @@ on:
         type: choice
         options: [standard, expanded]
         default: standard
+      sharding_mix_layout:
+        description: 'ShardingMix: single 1x3, partitioned 2x3, large-state 2x3/16KiB, many 4x1'
+        type: choice
+        options: [single, partitioned, large-state, many]
+        default: partitioned
 
 permissions:
   contents: read
@@ -90,7 +95,7 @@ jobs:
         env:
           ACCEPTANCE_INPUTS: ${{ toJSON(inputs) }}
         run: |
-          $parameters = @{ profile='short'; repetitions=1; seed='1'; max_procs=2; storage_rounds=8; load_seconds=120; load_actors=8; load_workers=2; region_delay_ms=50; storage_mix_scale='standard' }
+          $parameters = @{ profile='short'; repetitions=1; seed='1'; max_procs=2; storage_rounds=8; load_seconds=120; load_actors=8; load_workers=2; region_delay_ms=50; storage_mix_scale='standard'; sharding_mix_layout='partitioned' }
           $requested = $env:ACCEPTANCE_INPUTS | ConvertFrom-Json -AsHashtable
           foreach ($key in $requested.Keys) { $parameters[$key] = $requested[$key] }
           New-Item -ItemType Directory -Force '${{ runner.temp }}/vivid-validation' | Out-Null
@@ -120,6 +125,15 @@ jobs:
               $mix = @{ StorageMixRecords = 600; StorageMixValueBytes = 32768; StorageMixCapacityBytes = 33554432 }
             }
             ./scripts/validate.ps1 -Mode StorageMix @mix -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -TimeoutMinutes 15 -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
+          } elseif ($parameters.profile -eq 'shardingmix') {
+            if ($count -ne 1) { throw 'ShardingMix profile requires repetitions=1.' }
+            $mix = @{ ShardingMixShards = 2; ShardingMixReplicas = 3; ShardingMixStateBytes = 1024 }
+            switch ($parameters.sharding_mix_layout) {
+              'single' { $mix.ShardingMixShards = 1 }
+              'large-state' { $mix.ShardingMixStateBytes = 16384 }
+              'many' { $mix.ShardingMixShards = 4; $mix.ShardingMixReplicas = 1 }
+            }
+            ./scripts/validate.ps1 -Mode ShardingMix @mix -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -TimeoutMinutes 15 -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
           } elseif ($parameters.profile -eq 'sharding') {
             ./scripts/validate.ps1 -Mode Sharding -Count $count -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -TimeoutMinutes 15 -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
           } else {

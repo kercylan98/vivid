@@ -233,7 +233,7 @@ func (a *RaftActor) enqueueOperation(ctx vivid.ActorContext, message vivid.Messa
 
 func raftReadOnlyOperation(message vivid.Message) bool {
 	switch m := message.(type) {
-	case RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest, RaftRuntimeLearnerConfirmationRequest, RaftRuntimeBootstrapRequest, RaftRuntimeLearnerPreparationRequest:
+	case RaftObservationRequest, RaftRuntimeGet, RaftRuntimeLocalGet, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest, RaftRuntimeLearnerConfirmationRequest, RaftRuntimeBootstrapRequest, RaftRuntimeLearnerPreparationRequest:
 		return true
 	case *RaftControlRequest:
 		return m != nil && (m.Operation == RaftControlLocate || m.Operation == RaftControlGet || m.Operation == RaftControlDiscover || m.Operation == RaftControlValidate)
@@ -270,7 +270,7 @@ func raftOperationSize(message vivid.Message) (uint64, bool) {
 			return uint64(len(m.Ref.String())), true
 		}
 		return 0, true
-	case RaftRuntimeCompact, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest:
+	case RaftObservationRequest, RaftRuntimeCompact, RaftRuntimeLocalLog, RaftRuntimeConfigurationRequest, CoordinationConfigurationRequest:
 		return 0, true
 	case RaftRuntimeLearnerConfirmationRequest, RaftRuntimeBootstrapRequest, RaftRuntimeLearnerPreparationRequest:
 		return 0, true
@@ -323,7 +323,14 @@ func (a *RaftActor) nextOperation(ctx vivid.ActorContext) {
 		operation := &raftOperation{request: request, done: make(chan struct{}), context: raftOperationContext{system: ctx.System(), ref: ctx.Ref(), sender: request.sender, scheduler: ctx.Scheduler()}}
 		if err := request.expired(); err != nil {
 			q.bytes -= request.size
-			a.rejectOperation(&operation.context, request.message, err)
+			a.rejectOperation(&operation.context, request.message, err, request.admitted)
+			a.flushOperation(&operation.context)
+			continue
+		}
+		if _, observe := request.message.(RaftObservationRequest); observe {
+			// 在启动下一后台操作前采样，不能从后台读取邮箱线程的排队状态。
+			q.bytes -= request.size
+			operation.context.Reply(a.observation())
 			a.flushOperation(&operation.context)
 			continue
 		}
@@ -497,14 +504,16 @@ func (a *RaftActor) rejectQueuedOperations(ctx vivid.ActorContext, err error) {
 		q.head, q.count = (q.head+1)%maxRaftOperations, q.count-1
 		q.bytes -= request.size
 		captured := &raftOperationContext{system: ctx.System(), ref: ctx.Ref(), sender: request.sender}
-		a.rejectOperation(captured, request.message, err)
+		a.rejectOperation(captured, request.message, err, request.admitted)
 		a.flushOperation(captured)
 	}
 	q.writes, q.tick = nil, nil
 }
 
-func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Message, err error) {
+func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Message, err error, started ...time.Time) {
 	switch m := message.(type) {
+	case RaftObservationRequest:
+		ctx.Reply(vivid.ErrorCoordinationUnavailable.With(err))
 	case CoordinationReplacementRequest:
 		a.replyReplacementExecution(ctx, ctx.Sender(), RaftRuntimeExecution{Err: err})
 	case RaftRuntimePrepareLearner:
@@ -525,12 +534,16 @@ func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Messag
 		if errors.Is(err, ErrRaftOperationCapacity) {
 			err = ErrRaftExecutionCapacity
 		}
-		ctx.Reply(RaftRuntimeExecution{Err: err})
+		a.replyExecution(ctx, ctx.Sender(), RaftRuntimeExecution{Err: err}, false, started...)
 	case RaftRuntimeGet, RaftRuntimeLocalGet:
 		if errors.Is(err, ErrRaftOperationCapacity) {
 			err = ErrRaftReadCapacity
 		}
-		ctx.Reply(RaftRuntimeRecord{Err: err})
+		if _, local := message.(RaftRuntimeLocalGet); local {
+			ctx.Reply(RaftRuntimeRecord{Err: err})
+		} else {
+			a.replyRead(ctx, ctx.Sender(), RaftRuntimeRecord{Err: err}, 0, started...)
+		}
 	case RaftRuntimeCompact, RaftRuntimeRoute:
 		ctx.Reply(RaftRuntimeResult{Err: err})
 	case RaftRuntimeLocalLog:
@@ -563,6 +576,9 @@ func (a *RaftActor) rejectOperation(ctx raftRuntimeContext, message vivid.Messag
 		}
 		if response.Operation < RaftControlLocate || response.Operation > RaftControlValidate {
 			response.Operation = RaftControlLocate
+		}
+		if m.Operation == RaftControlExecute || m.Operation == RaftControlGet || m.Operation == RaftControlValidate {
+			a.observeRequest(m.Operation == RaftControlExecute, m.Operation, err, false, started...)
 		}
 		response.code = controlError(err)
 		ctx.Reply(response)

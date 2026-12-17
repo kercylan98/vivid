@@ -7,11 +7,13 @@ description: 服务端角色、只读访问与本地容器演练
 
 | 角色 | 参考网关权限 |
 | --- | --- |
-| `super_admin` | 读取、排空、撤销归属、控制组晋升及共享存储写入 |
+| `super_admin` | 读取、排空、撤销归属、控制组及分片成员管理、共享存储写入 |
 | `operator` | 在授权集群范围内执行上述运维操作 |
 | `viewer` | 读取集群与共享存储 |
 
 配置 `AccessMode: gateway.AccessModeReadOnly` 后，服务端不论角色均拒绝写入；仅隐藏前端按钮不能限制 API。参考网关接受预配置令牌，接口不提供身份目录或令牌签发服务，相关管理由部署或身份系统完成。
+
+分片成员修改要求集群范围内的 `coord:promote` 权限。新增目标的节点编号与规范化地址须匹配 `Config.ShardNodes`，允许清单为空时拒绝准备操作；初始目录身份仍可作为目标。检查与观察只需读取权限。启动凭据默认省略，仅在有权限的管理者显式指定 `credentials=true` 时返回。可通过 `OnShardAction` 对接审计存储，未配置时不提供持久化服务端审计。使用方式见[分片诊断](/zh/docs/cluster/observability)。
 
 ## 本地 Docker 演练
 
