@@ -205,8 +205,11 @@ func TestClusterAcceptanceNetworkMatrix(t *testing.T) {
 		// 已退为 Follower 的旧 Leader 未必主动发包；显式往返验证两个方向的故障规则。
 		target, err := NewRef(n.refs[old].GetAddress(), n.refs[old].GetPath())
 		require.NoError(t, err)
-		require.Error(t, n.systems[next].Probe(target, 200*time.Millisecond).Wait())
 		require.Eventually(t, func() bool {
+			// 单次 Probe 超时也可能只停在重连等待，须实际观察到正反向帧才完成演练。
+			if err := n.systems[next].Probe(target, 200*time.Millisecond).Wait(); err == nil {
+				return false
+			}
 			var dropped, reverse int
 			for _, id := range majority {
 				dropped += n.faultStats(raftRuntimeDirection{old, id}).dropped

@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/kercylan98/vivid"
+	"github.com/kercylan98/vivid/internal/clusterstore"
 	"github.com/kercylan98/vivid/pkg/log"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,12 +60,25 @@ func TestClusterSharding_StoreIsolationAndRevisionScope(t *testing.T) {
 		keys[logicalShard(2, "store", "rooms", key)] = key
 	}
 	// 就绪探测只读，不重复可能已经提交的 Create。
-	for _, key := range keys {
-		require.Eventually(t, func() bool {
+	for id, key := range keys {
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
 			_, err := store.Get(ctx, key)
-			return err == nil
+			if err == nil {
+				return
+			}
+			// 失败时同时保留本地共识进度，区分尚未选主、后台刷盘及远程联络。
+			host := east
+			if id == 1 {
+				host = west
+			}
+			ref, refErr := NewRef(host.Ref().GetAddress(), coordinationShardPath(uint32(id)))
+			if !assert.NoError(collect, refErr) {
+				return
+			}
+			status, statusErr := host.Ask(ref, clusterstore.RaftRuntimeStatusRequest{}, 100*time.Millisecond).Result()
+			assert.NoError(collect, err, "分片 %d 读取失败；本地状态=%+v，状态查询错误=%v", id, status, statusErr)
 		}, 5*time.Second, 10*time.Millisecond)
 	}
 	left, err := store.Create(context.Background(), keys[0], []byte("east"))

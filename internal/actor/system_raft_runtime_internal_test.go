@@ -6,6 +6,9 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -57,8 +60,70 @@ type raftRuntimeNetwork struct {
 	config              clusterstore.RaftConfig
 	tuneRaft            func(*clusterstore.RaftActorOptions)
 	configureSystem     func(uint64, *System)
+	traces              map[uint64]*raftRuntimeTrace
 	faults              map[raftRuntimeDirection]*raftRuntimeFaultState
 	delayed             chan struct{}
+}
+
+// raftRuntimeTrace 只在测试中记录消息线程进展，区分未到期投递、邮箱阻塞和持久化等待。
+type raftRuntimeTrace struct {
+	actor           vivid.Actor
+	mu              sync.Mutex
+	messages, ticks uint64
+	lastMessage     string
+	lastAt          time.Time
+	handling        bool
+}
+
+func (p *raftRuntimeTrace) OnReceive(ctx vivid.ActorContext) {
+	name := "<nil>"
+	if kind := reflect.TypeOf(ctx.Message()); kind != nil {
+		name = kind.String()
+	}
+	p.mu.Lock()
+	p.messages++
+	if name == "clusterstore.raftActorTick" {
+		p.ticks++
+	}
+	p.lastMessage, p.lastAt, p.handling = name, time.Now(), true
+	p.mu.Unlock()
+	defer func() { p.mu.Lock(); p.handling = false; p.mu.Unlock() }()
+	p.actor.OnReceive(ctx)
+}
+
+func (n *raftRuntimeNetwork) logProgress(t *testing.T, ids []uint64) {
+	t.Helper()
+	for _, id := range ids {
+		if p := n.traces[id]; p != nil {
+			p.mu.Lock()
+			t.Logf("Raft node=%d messages=%d ticks=%d last=%s lastAgo=%v handling=%v", id, p.messages, p.ticks, p.lastMessage, time.Since(p.lastAt), p.handling)
+			p.mu.Unlock()
+		}
+		if value, exists := n.systems[id].actorContexts.Load(n.refs[id].GetPath()); exists {
+			if ctx, ok := value.(*Context); ok {
+				scheduler := ctx.scheduler.Load()
+				if scheduler == nil {
+					t.Logf("Raft node=%d scheduler unavailable", id)
+					continue
+				}
+				if scheduler.mu.TryLock() {
+					task := scheduler.tasks["raft-tick"]
+					t.Logf("Raft node=%d schedulerClosed=%v tasks=%d tickRegistered=%v", id, scheduler.closed, len(scheduler.tasks), task != nil)
+					scheduler.mu.Unlock()
+				} else {
+					t.Logf("Raft node=%d scheduler lock busy", id)
+				}
+			}
+		}
+	}
+	buffer := make([]byte, 1<<20)
+	size := runtime.Stack(buffer, true)
+	t.Logf("Raft wait failure: GOMAXPROCS=%d goroutines=%d stacksTruncated=%v", runtime.GOMAXPROCS(0), runtime.NumGoroutine(), size == len(buffer))
+	for _, stack := range strings.Split(string(buffer[:size]), "\n\n") {
+		if strings.Contains(stack, "/internal/actor") || strings.Contains(stack, "/internal/scheduler") || strings.Contains(stack, "/internal/clusterstore") || strings.Contains(stack, "/internal/mailbox") || strings.Contains(stack, "/internal/remoting") {
+			t.Log(stack)
+		}
+	}
 }
 
 func (n *raftRuntimeNetwork) partition(ids ...uint64) {
@@ -257,7 +322,12 @@ func (n *raftRuntimeNetwork) start(t *testing.T, id uint64, create bool, options
 	}
 	driver, err := clusterstore.NewRaftActor(raftOptions)
 	require.NoError(t, err)
-	ref, err := system.ActorOf(driver, vivid.WithActorName("raft"))
+	if n.traces == nil {
+		n.traces = make(map[uint64]*raftRuntimeTrace)
+	}
+	trace := &raftRuntimeTrace{actor: driver}
+	n.traces[id] = trace
+	ref, err := system.ActorOf(trace, vivid.WithActorName("raft"))
 	require.NoError(t, err)
 	require.True(t, n.refs[id].Equals(ref))
 	n.refs[id] = ref
@@ -276,7 +346,7 @@ func (n *raftRuntimeNetwork) status(t *testing.T, id uint64) clusterstore.RaftRu
 func (n *raftRuntimeNetwork) leader(t *testing.T, ids ...uint64) uint64 {
 	t.Helper()
 	var leader uint64
-	require.EventuallyWithT(t, func(check *assert.CollectT) {
+	if !assert.EventuallyWithT(t, func(check *assert.CollectT) {
 		leader = 0
 		statuses := make(map[uint64]clusterstore.RaftRuntimeStatus, len(ids))
 		for _, id := range ids {
@@ -304,7 +374,10 @@ func (n *raftRuntimeNetwork) leader(t *testing.T, ids ...uint64) uint64 {
 		if assert.NoError(check, err, "Leader %d 多数派读取请求失败: %+v", leader, statuses) {
 			assert.NoError(check, result.(clusterstore.RaftRuntimeRecord).Err, "Leader %d 多数派未就绪: %+v", leader, statuses)
 		}
-	}, 8*time.Second, 20*time.Millisecond)
+	}, 8*time.Second, 20*time.Millisecond) {
+		n.logProgress(t, ids)
+		t.FailNow()
+	}
 	return leader
 }
 
