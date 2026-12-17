@@ -8,6 +8,7 @@ export const revalidate = false;
 export const { staticGET: GET } = createFromSource(source, {
   // https://docs.orama.com/docs/orama-js/supported-languages
   localeMap: {
+    en: 'english',
     zh: {
       components: {
         tokenizer: createTokenizer(),
@@ -18,6 +19,5 @@ export const { staticGET: GET } = createFromSource(source, {
       },
     },
   },
-  // 中英文索引独立；中文通过 Mandarin tokenizer 分词。
-  language: 'english',
+  // 语言仅在各自索引中声明，避免传入中文自定义 tokenizer。
 });

@@ -19,7 +19,7 @@ import { useI18n } from 'fumadocs-ui/contexts/i18n';
 async function initOrama(locale?: string) {
   return create({
     schema: { _: 'string' },
-    language: 'english',
+    language: locale === 'zh' ? undefined : 'english',
     components: locale === 'zh' ? {
       tokenizer: (await import('@orama/tokenizers/mandarin')).createTokenizer(),
     } : undefined,
