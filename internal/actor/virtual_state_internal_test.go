@@ -136,15 +136,22 @@ func waitStateRetired(t *testing.T, system *System) {
 }
 
 func TestVirtualState_RestartAndPassivation(t *testing.T) {
-	n := newRaftRuntimeNetwork(t, false, nil)
-	leader := n.leader(t, 1, 2, 3)
-	client := newOwnershipClient(t, n, leader)
+	// 此处只验证实例生命周期与状态恢复，使用单投票真实 WAL 排除无关的跨节点竞选。
+	config := clusterstore.RaftConfig{GroupID: "runtime", NodeID: 1, Voters: []uint64{1}}
+	n := newRaftRuntimeConfiguration(t, false, nil, config)
+	leader := n.leader(t, 1)
+	owner, err := clusterstore.NewVirtualOwner("owner.example:9000")
+	require.NoError(t, err)
+	client, err := newVirtualOwnershipClient(n.systems[leader], config, n.refs, owner)
+	require.NoError(t, err)
+	require.NoError(t, client.session.ensure(context.Background()))
+	unsupported := errors.New("unsupported snapshot")
 	var broken atomic.Bool
 	restored := make(chan *snapshotWorker, 4)
 	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
 		w := new(snapshotWorker)
 		if broken.Load() {
-			w.restoreErr = errors.New("unsupported snapshot")
+			w.restoreErr = unsupported
 		}
 		w.onRestore = func() { restored <- w }
 		return w
@@ -183,7 +190,7 @@ func TestVirtualState_RestartAndPassivation(t *testing.T) {
 	waitStateRetired(t, s)
 	require.ErrorIs(t, third.save(nil), vivid.ErrorVirtualStateConflict)
 	var called atomic.Bool
-	require.Error(t, invoke(func(*snapshotWorker) { called.Store(true) }))
+	require.ErrorIs(t, invoke(func(*snapshotWorker) { called.Store(true) }), unsupported, "须实际到达快照恢复失败，不能把领取或读取失败当成钩子验证")
 	require.False(t, called.Load())
 	waitStateRetired(t, s)
 	receiveRetryResult(t, restored)
