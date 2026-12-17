@@ -207,6 +207,17 @@ ActorRef 解析、格式及 Agent 引用。
 | 180008 | **ErrorCoordinationTimeout** | 管理请求等待超时 | — |
 | 180009 | **ErrorCoordinationOverloaded** | 管理操作或存储容量不足 | — |
 
+### 异步业务编程
+
+使用方式见[异步业务编程](/docs/basics/async-business)。
+
+| 代码 | 变量名 | 说明 | 父类 |
+|------|--------|------|------|
+| 220000 | **ErrorAsyncOverloaded** | Actor 或节点共享异步额度已满，操作未发起 | — |
+| 220001 | **ErrorAsyncClosed** | 所属 Actor 生命周期已结束或进入收尾 | — |
+| 220002 | **ErrorAsyncCompleted** | 延迟回复句柄已经完成 | — |
+| 220003 | **ErrorAsyncMailboxUnsupported** | 邮箱不支持该异步续接方式 | — |
+
 ---
 
 **RegisterError** 用于在包 init 或启动阶段注册自定义错误码，供跨节点一致识别；可选 **optionalCauses** 在注册时挂载父类错误，不改变 code 与 message，仅便于 **errors.Is** / **errors.As** 命中。

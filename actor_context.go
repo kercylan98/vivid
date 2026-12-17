@@ -32,6 +32,9 @@ type ActorContext interface {
 	actorBasic
 	actorRace
 
+	// Async 返回绑定当前生命周期的有界异步入口。
+	Async() ActorAsync
+
 	// System 返回当前 ActorContext 所属的 ActorSystem 实例，即归属的顶级 Actor 系统入口。
 	//
 	// 使用说明：
@@ -495,93 +498,20 @@ type ActorLiaison interface {
 	//   - 消息投递是尽力而为的，不保证消息一定被处理（如目标 Actor 终止）。
 	Tell(recipient ActorRef, message Message)
 
-	// Ask 向指定 ActorRef 发送请求型消息，并获得 Future 以便异步等待回复。
-	//
-	// 功能说明：
-	//   - 向目标 Actor 发送请求消息，并返回一个 Future 对象用于异步等待和处理回复。
-	//   - 这是 Actor 模型中实现请求-响应模式的核心方法，适用于需要获取处理结果的场景。
-	//   - 目标 Actor 可通过 Reply 方法回复消息，回复内容会传递到 Future 中。
-	//
-	// 参数说明：
-	//   - recipient: 目标 Actor 的引用（ActorRef），必须为有效的 Actor 引用。
-	//   - message: 请求内容（任何类型，通常为业务结构体或系统事件），消息会被序列化后投递。
-	//   - timeout: （可选参数）单次请求的超时设定，若不指定则采用系统默认 ask 超时时间。
-	//
-	// 返回值：
-	//   - Future[Message]: 表示异步应答的 Future 实例对象，可通过 Result() 同步等待、OnComplete() 异步回调、或链式操作处理结果。
-	//
-	// 行为特性：
-	//   - 支持多种超时控制与异常捕捉，超时后 Future 状态自动为失败，可通过 Future.Error() 获取超时错误。
-	//   - 所属系统停止完成后，新请求以 ErrorActorSystemStopped 失败。
-	//   - 当前 Actor 收尾结束后，尚未完成的收尾请求以 ErrorActorDeaded 失败；重启同样清理旧实例的等待。
-	//   - 若目标 Actor 不存在或已终止，Future 会立即失败。
-	//   - 适用于 RPC、协作、需结果确认等双向通信场景。
-	//
-	// 典型应用场景：
-	//   - 向其他 Actor 查询数据或状态，等待返回结果。
-	//   - 实现 RPC 风格的远程调用，获取处理结果。
-	//   - 在业务流程中需要确认操作是否成功时使用。
-	//
-	// 推荐用法示例：
-	//   future := ctx.Ask(targetActor, &QueryRequest{ID: 123}, 5*time.Second)
-	//   result, err := future.Result()
-	//   if err != nil {
-	//       // 处理错误或超时
-	//   }
-	//
-	// 注意事项：
-	//   - 目标 Actor 必须通过 Reply 方法回复消息，否则 Future 会一直等待直到超时。
-	//   - 超时时间应根据业务需求合理设置，避免过长导致资源占用或过短导致正常请求失败。
-	//   - 若目标 Actor 不存在或已终止，Future 会立即失败，调用方应处理此类异常情况。
+	// Ask 发起请求并返回 Future。省略超时使用默认值，显式非正值不设超时。
+	// Result/Wait 会阻塞调用者，Actor 内应使用 Async().Request 或 PipeTo 续接。
+	// 超时与关闭只结束本地等待，不撤回已投递消息；不存在的目标也可能直到超时才失败。
+	// Actor 收尾结束或重启会关闭旧实例的请求；系统停止完成后拒绝新请求。
 	Ask(recipient ActorRef, message Message, timeout ...time.Duration) Future[Message]
 
-	// Entrust 方法用于在当前 ActorContext 中安全地异步托管一个可自定义的业务任务（EntrustTask），并以 Future[Message] 形式返回其异步结果。
-	//
-	// 功能与行为说明：
-	//   - 支持将任何实现 EntrustTask 接口的异步任务委托给 ActorContext 持有的独立执行环境；
-	//   - 所属系统停止完成后，新请求以 ErrorActorSystemStopped 失败，被拒绝的任务不会启动；
-	//   - 当前 Actor 收尾结束后，未完成的 Future 以 ErrorActorDeaded 失败，运行中的任务不强制中断；
-	//   - 所有异步任务均在独立的 Goroutine 中调度运行，任务实际执行流程与 Actor 独立，不会阻塞本地业务流程；
-	//   - 提供超时管理能力，timeout 参数用于指定此次任务最大等待时长（如为 0，则不设置超时限制）；
-	//   - 返回值 Future[Message] 可在客户端异步等待、回调处理或超时监控，适用于任务结果依赖、链式业务处理等异步编程场景；
-	//   - 任务运行期间如发生任何 panic，将由内部机制自动捕获并转换为安全的错误事件传递到 Future，确保调用方业务流程不被中断或崩溃，提升系统健壮性和易维护性；
-	//
-	// 推荐用法示例：
-	//   future := ctx.Entrust(3*time.Second, EntrustTaskFN(func() (Message, error) {
-	//       // 业务逻辑处理
-	//       return &MyResult{}, nil
-	//   }))
-	//   result, err := future.Result()
-	//
-	// 参数：
-	//   - timeout: time.Duration 指本次委托任务的最大执行时长（超时后 Future 自动失败，上下文安全回收）
-	//   - task   : EntrustTask 需被异步调度与托管的任务对象，需实现 Run() (Message, error) 接口
-	//
-	// 返回：
-	//   - Future[Message]: 可链式操作、等待或异步回调的任务结果，panic 安全、强隔离保障业务稳定
+	// Entrust 在独立协程执行任务并返回 Future；panic 转为 ErrorFutureUnexpected。
+	// 非正超时不设限制，超时和 Actor 收尾不会强制终止任务；任务不能访问 Actor 状态。
+	// Actor 内通过 PipeTo 或 Async().Task 续接，不在行为中阻塞等待 Future。
 	Entrust(timeout time.Duration, task EntrustTask) Future[Message]
 
-	// PipeTo 方法用于将 Ask 请求的结果（Future）自动转发给指定的目标 Actor，实现请求-响应-转发的管道式消息流转。
-	//
-	// 功能与行为说明：
-	//   - 该方法会等待 Ask 请求的 Future 结果，并将结果消息自动转发给 recipient（目标 Actor）。
-	//   - 支持配置多个转发者（forwarders），当 Future 成功时，结果会同时发送给 recipient 和所有 forwarders。
-	//   - 若 Future 超时或失败，则不会进行转发，调用方可通过返回的管道标识符（pipeline ID）进行后续处理或取消。
-	//   - 所有转发操作均为异步执行，不会阻塞当前消息处理流程。
-	//
-	// 参数说明：
-	//   - recipient: 主要目标 Actor 的引用（ActorRef），Future 成功时会将结果消息发送给该 Actor。
-	//   - message: 用于发起 Ask 请求的消息内容，该消息会被发送给某个 Actor 并等待其回复。
-	//   - forwarders: 额外的转发目标 Actor 引用集合（ActorRefs），Future 成功时会将结果同时转发给这些 Actor。
-	//   - timeout: （可选参数）Ask 请求的超时时间，若不指定则使用系统默认 ask 超时时间。
-	//
-	// 返回值：
-	//   - string: 管道标识符（pipeline ID），可用于后续取消该管道操作（如需要）。
-	//
-	// 注意事项：
-	//   - 若 Ask 请求超时或失败，不会触发任何转发操作，调用方需根据业务需求处理超时场景。
-	//   - 转发操作是异步的，调用方不应依赖转发完成的时机。
-	//   - forwarders 收到的消息为 *vivid.PipeResult 类型。
+	// PipeTo 对 recipient 发起 Ask，将成功或失败以 *PipeResult 转给 forwarders。
+	// 返回 ID 与 PipeResult.Id 一致，只用于关联，不提供取消接口；空列表仍发送请求。
+	// 结果沿用普通 Tell，可能被有界邮箱拒绝；需要生命周期隔离和在途额度时用 Async().Request。
 	PipeTo(recipient ActorRef, message Message, forwarders ActorRefs, timeout ...time.Duration) string
 
 	// Logger 返回日志记录器。

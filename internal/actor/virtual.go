@@ -444,7 +444,7 @@ func (m *virtualMailbox) enqueueLocked(envelope vivid.Envelop) error {
 	return nil
 }
 func (m *virtualMailbox) TryEnqueue(envelope vivid.Envelop) error {
-	if _, ok := envelope.(*mailbox.Envelop); !ok {
+	if _, ok := envelope.(*mailbox.Envelop); !ok && !mailbox.IsContinuation(envelope) {
 		envelope = mailbox.NewEnvelop(envelope.System(), envelope.Sender(), envelope.Receiver(), envelope.Message())
 	}
 	v := m.coordinator
@@ -491,6 +491,8 @@ func (m *virtualMailbox) HandleEnvelop(envelope vivid.Envelop) {
 				v.system.Kill(m.ctx.ref, false, "virtual actor state unavailable")
 			}
 		}
+	} else if completion, ok := envelope.Message().(*asyncCompletion); ok {
+		completion.entry.abandon(vivid.ErrorVirtualRouteUnavailable)
 	}
 	v := m.coordinator
 	v.mu.Lock()
@@ -527,7 +529,7 @@ func (m *virtualMailbox) onIdle(check *virtualIdleCheck) {
 		return
 	}
 	remaining := v.options.IdleTimeout - time.Since(m.lastActivity)
-	if remaining > 0 || m.pending > 0 || m.ctx.StashCount() > 0 || atomic.LoadInt32(&m.ctx.state) != running {
+	if remaining > 0 || m.pending > 0 || m.ctx.asyncBusy() || m.ctx.StashCount() > 0 || atomic.LoadInt32(&m.ctx.state) != running {
 		if remaining <= 0 {
 			remaining = v.options.IdleTimeout
 		}
@@ -594,4 +596,8 @@ func (m *virtualMailbox) releaseThen(after func()) {
 	if after != nil {
 		after()
 	}
+}
+
+func (m *virtualMailbox) SetAsyncSuspended(suspended bool) {
+	m.Mailbox.(interface{ SetAsyncSuspended(bool) }).SetAsyncSuspended(suspended)
 }

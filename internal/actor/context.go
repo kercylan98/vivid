@@ -92,6 +92,7 @@ func initContextOptions(ctx *Context, actor vivid.Actor, userOptions []vivid.Act
 }
 
 type Context struct {
+	asyncState    atomic.Pointer[actorAsync]
 	options       *vivid.ActorOptions                // 当前 ActorContext 的选项
 	system        *System                            // 当前 ActorContext 所属的 ActorSystem
 	parent        vivid.ActorRef                     // 父 Actor 引用，如果为 nil 则表示根 Actor
@@ -503,6 +504,8 @@ func (c *Context) HandleEnvelop(envelop vivid.Envelop) {
 func (c *Context) handleMessage(envelop vivid.Envelop, behavior vivid.Behavior) {
 	c.envelop = envelop
 	switch message := c.Message().(type) {
+	case *asyncCompletion:
+		c.onAsyncCompletion(message)
 	case *vivid.OnLaunch:
 		c.onLaunch(message, behavior)
 	case *vivid.OnKill:

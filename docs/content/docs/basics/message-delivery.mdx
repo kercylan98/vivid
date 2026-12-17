@@ -48,7 +48,8 @@ ctx.TellSelf(nextPhaseMessage)
 **Ask** 发请求并返回 **`vivid.Future[Message]`**，用 **Result()** 取回复或超时/错误。接收方在 `OnReceive` 里调用 **Reply(response)** 回复；`ctx.Sender()` 为 nil 时 Reply 被忽略。超时可由 [Actor 配置](/docs/config/actor-config) 或 [Actor System 配置](/docs/config/actor-system-config) 修改，默认 `vivid.DefaultAskTimeout`。
 
 ```go
-future := ctx.Ask(recipientRef, request, 5*time.Second)
+// Actor 之外可以同步等待；Actor 内使用 Async().Request 或 PipeTo。
+future := system.Ask(recipientRef, request, 5*time.Second)
 result, err := future.Result()
 // 接收方: ctx.Reply(responseMessage)
 ```
@@ -84,3 +85,7 @@ Actor 收尾期间仍可发起 **Ask**，但不保证目标仍可处理；收尾
 - **[远程通讯](/docs/config/remoting)**：跨节点消息投递。
 - **[可达性检测（Ping）](/docs/config/ping)**：系统级 Ping/Pong 与 RTT。
 - Ask 超时等见 [Actor 配置](/docs/config/actor-config)、[Actor System 配置](/docs/config/actor-system-config)。
+
+## 在 Actor 内等待业务结果
+
+使用 [`ctx.Async().Request`](/docs/basics/async-business) 将结果送回邮箱续接，可取得请求关联 ID、取消句柄和明确的在途容量拒绝。续接保留原发送者；需要交给其他协程回复时使用 `DeferReply`。在 `OnReceive` 内调用 Future 的 `Result()` 或 `Wait()` 会阻塞当前 Actor。

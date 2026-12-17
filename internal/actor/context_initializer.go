@@ -29,6 +29,9 @@ func (i *contextInitializer) applyOptions() error {
 	for _, option := range i.options {
 		option(i.ctx.options)
 	}
+	if i.ctx.options.AsyncCapacity < 0 || i.ctx.options.AsyncCapacity > 32768 {
+		return vivid.ErrorIllegalArgument
+	}
 	if i.ctx.options.MailboxCapacity < 0 || i.ctx.options.MailboxCapacity > 32768 || i.ctx.options.MailboxCapacity > 0 && i.ctx.options.Mailbox != nil {
 		return vivid.ErrorIllegalArgument
 	}
