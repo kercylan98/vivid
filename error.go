@@ -282,3 +282,12 @@ func ParseError(err error) *Error {
 	}
 	return ErrorException.With(err)
 }
+
+// 业务 Topic 与流处理相关错误。
+var (
+	ErrorTopicOverloaded     = RegisterError(200000, "topic capacity exceeded")
+	ErrorTopicClosed         = RegisterError(200001, "topic subscription closed")
+	ErrorTopicOutcomeUnknown = RegisterError(200002, "topic publish outcome is unknown")
+	ErrorTopicStale          = RegisterError(200003, "topic target instance changed")
+	ErrorStreamConsumed      = RegisterError(200004, "stream already consumed")
+)

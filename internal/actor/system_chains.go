@@ -15,6 +15,7 @@ import (
 	metricsActor "github.com/kercylan98/vivid/internal/metrics"
 	"github.com/kercylan98/vivid/internal/remoting"
 	"github.com/kercylan98/vivid/internal/serialization"
+	"github.com/kercylan98/vivid/internal/topic"
 	"github.com/kercylan98/vivid/internal/virtual"
 	"github.com/kercylan98/vivid/pkg/metrics"
 	"github.com/kercylan98/vivid/pkg/ves"
@@ -57,6 +58,8 @@ func (c *systemChains) initializeCodec(system *System) chain.Chain {
 		// 注册系统消息
 		registry := newMessageRegistry(system.codec).SetClass("SYS")
 
+		registry.RegisterMessage("*topic.Publish", new(topic.Publish))
+		registry.RegisterMessage("*topic.Result", new(topic.Result))
 		registry.RegisterMessage("*vivid.Error", new(vivid.Error))
 		registry.RegisterMessage("*actor.Ref", new(Ref))
 		registry.RegisterMessage("*actor.AgentRef", new(AgentRef))
@@ -200,7 +203,11 @@ func (c *systemChains) initializeCluster(system *System) chain.Chain {
 		}
 
 		// 创建 gossip actor
-		gossip := gossip.New(system.options.ClusterOptions)
+		gossip := gossip.New(system.options.ClusterOptions, func(instance string) {
+			system.topics.mu.Lock()
+			system.topics.instance = instance
+			system.topics.mu.Unlock()
+		})
 		gossipRef, err := system.ActorOf(gossip)
 		if err != nil {
 			return err

@@ -39,6 +39,7 @@ type eventStreamLifetime struct {
 // closeEventStream 先关闭准入，再清理已接纳的登记；迟到订阅不能越过清理快照。
 func (c *Context) closeEventStream() {
 	c.ref.(*Ref).events.closed.Store(true)
+	c.system.topics.closeOwner(c.ref.(*Ref).events)
 	c.EventStream().UnsubscribeAll(c)
 }
 

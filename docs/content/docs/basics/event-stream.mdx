@@ -23,6 +23,8 @@ description: 系统级发布/订阅（Subscribe、Publish）与事件投递
   S2 --> O2["OnReceive"]
 `} title="EventStream 发布/订阅" />
 
+EventStream 的范围是本地系统。需要跨节点业务广播与有限消费队列时，使用[集群 Topic](/docs/cluster/pubsub)；需要转换和背压管线时，见[流处理](/docs/basics/streams)。
+
 ## 订阅与取消订阅
 
 - **Subscribe(ctx, event)**：当前 Actor 订阅 **event** 所代表的事件类型。参数 **event** 仅用于**类型识别**（按类型相等），可为零值实例，例如 `ctx.EventStream().Subscribe(ctx, MyEvent{})`。之后所有 **Publish** 的该类型事件都会作为一条消息投递到该 Actor 的邮箱。订阅与发布需使用**同一具体类型**；`MyEvent` 与 `*MyEvent` 是不同类型。

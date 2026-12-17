@@ -1,0 +1,87 @@
+---
+title: 类型化流处理
+description: 需求驱动的 Stream、有限预取、异步映射及 Topic 与 Actor 集成
+---
+
+`Stream[T]` 将输入、转换和消费连接起来，默认只有下游请求下一条时才推进上游。使用 `ForEach`、`Collect`、`ToActor` 或 `ToTopic` 执行管线；这些方法同步等待，应在 Actor 消息线程之外运行。回调通过 Context 响应取消，不能直接读写 Actor 私有状态或复用 ActorContext。
+
+## 创建与转换
+
+```go
+values, err := vivid.StreamFromSlice([]int{1, 2, 3, 4, 5}).
+    Filter(func(_ context.Context, value int) (bool, error) {
+        return value%2 == 0, nil
+    }).
+    Map(func(_ context.Context, value int) (string, error) {
+        return strconv.Itoa(value * 10), nil
+    }).
+    Collect(ctx, 10)
+// values 为 []string{"20", "40"}。
+```
+
+`StreamFromSlice` 复制切片，但不深拷贝元素中的引用。`StreamFromChannel` 读取调用方 channel，channel 关闭后正常结束；管线不会关闭该 channel，生产者应自行处理取消。自定义源使用 `NewStream(next, close)`，`next` 返回 `io.EOF` 表示正常完成，`close` 可能与正在等待的读取并发。
+
+| 操作 | 行为 |
+| --- | --- |
+| `Map(fn)` | 每条输入转换为一条输出，可改变类型 |
+| `Filter(fn)` | 保留符合条件的输入 |
+| `FlatMap(fn)` | 每条输入生成零条或多条输出切片；切片大小由业务控制 |
+| `Take(n)` | 最多处理 n 条，结束后关闭上游 |
+| `vivid.StreamBatch(stream, n)` | 生成最多 n 条的批次，末尾不足一批仍输出 |
+| `Buffer(n)` | 有限预取，队列最多 n 条，另有生产和消费中的元素 |
+| `MapAsync(n, fn)` | 最多保留 n 个在途工作项，输出保持输入顺序 |
+
+默认转换不启动后台任务；`Buffer` 和 `MapAsync` 在首次消费时启动。异步回调必须并发安全并响应取消。容量按条数计量，单条元素、批次、FlatMap 输出及业务回调的内存由调用方控制。
+
+管线是单次消费的：连接算子即将上游所有权移交给新管线，同一输入不能再次执行或分叉消费。`Close()` 可重复调用，取消会传播到上游。错误或回调 panic 终止管线；忽略 Context 的用户代码无法被强行中断，取消也不会回滚已发生的副作用。
+
+## 消费与 Actor Sink
+
+- `ForEach(ctx, fn)`：逐条同步消费，当前回调结束后才请求下一条。
+- `Collect(ctx, limit)`：收集结果；超过显式上限返回错误，避免无限收集。
+- `ToActor(ctx, system, target)`：逐条 Ask，目标业务完成后 Reply 才继续；超时或取消不撤回已发送的消息，也不自动重发。
+- `ToTopic(ctx, topic)`：逐条发布到[集群 Topic](/docs/cluster/pubsub)，部分拒绝或结果未知时停止。需要逐节点结果时使用 `ForEach` 自行调用 `Publish`。
+
+Actor Sink 接收普通消息，不需要专用消息包装：
+
+```go
+consumer := vivid.ActorFN(func(ctx vivid.ActorContext) {
+    if order, ok := ctx.Message().(*Order); ok {
+        save(order)
+        ctx.Reply(true)
+    }
+})
+
+// 在 Actor 消息线程之外执行，传入系统实例。
+err := flow.ToActor(ctx, system, consumerRef)
+```
+
+只有 Reply 才表示当前 Ask 完成。业务应约定应答格式；如果应答需要校验，使用 `ForEach` 调用 Ask 并检查结果。
+
+## 从 Topic 接入
+
+```go
+subscription, err := system.Cluster().Topic("orders").Subscribe(
+    vivid.WithTopicSubscriptionCapacity(64),
+)
+if err != nil {
+    return err
+}
+
+flow := vivid.StreamFromTopic[*Order](subscription).
+    Filter(func(_ context.Context, order *Order) (bool, error) {
+        return order.Amount > 0, nil
+    }).
+    Map(func(_ context.Context, order *Order) (*Order, error) {
+        order.Amount *= 2
+        return order, nil
+    })
+
+err = flow.ToActor(ctx, system, consumerRef)
+```
+
+`StreamFromTopic` 接管独立订阅，并在下一次读取输入时确认上一条。没有预取算子的管线可以让 Actor Sink 的 Reply 推动订阅容量释放；输出完成、取消或错误会关闭订阅。输入类型与 `T` 不符时，管线返回类型错误并关闭订阅。
+
+加入 `Buffer`、`Batch` 或 `MapAsync` 后，上游会预取并提前确认部分输入；这些确认表示输入已交给管线，不等于最终业务处理完成。流处理和 Topic 均不提供持久恢复、重放或事务处理语义。有限源配合 `Take` 可以完成一次批次消费，持续订阅则通过 Context 或 `Close()` 结束。
+
+完整示例位于 `examples/topic-stream`，使用真实公共 API 和单节点集群，运行 `go run ./examples/topic-stream`。

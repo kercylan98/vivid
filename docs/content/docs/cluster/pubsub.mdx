@@ -1,0 +1,93 @@
+---
+title: 集群发布订阅
+description: 业务 Topic、有限队列、消费确认与逐节点发布结果
+---
+
+通过 `system.Cluster().Topic("orders")` 获取业务主题。Topic 共用集群名称、成员发现和 Remoting，不需要部署额外的消息服务，也不要求配置协调节点。启用方式见[集群快速开始](/docs/cluster/quick-start)。主题名为 1–128 字节有效 UTF-8，不能包含空白或控制字符。
+
+Topic 使用当前发现视图向所有 Up 节点广播，每个节点再投递到本地订阅。业务消息必须配置[消息编解码](/docs/config/remoting)，本地订阅也使用同一编解码器。发布期间应保持输入消息不变；订阅者分别解码负载，可独立修改自己的结果。
+
+## 订阅与确认
+
+```go
+topic := system.Cluster().Topic("orders")
+subscription, err := topic.Subscribe(
+    vivid.WithTopicSubscriptionCapacity(64),
+    vivid.WithTopicSubscriptionMaxBytes(1 << 20),
+)
+if err != nil {
+    return err
+}
+defer subscription.Close()
+
+for {
+    event, err := subscription.Next(ctx)
+    if err != nil {
+        return err
+    }
+    if err := process(event.Message()); err != nil {
+        return err
+    }
+    event.Ack()
+}
+```
+
+每次订阅都是独立队列，不进行消费者组负载均衡。默认容量为 64 条、1 MiB，已返回但未确认的事件继续占用容量。`Ack()` 可以重复调用。一个订阅只能由一个消费者读取；等待 `Next` 时可通过 Context 取消，也可调用 `Close()`。解码失败会返回错误并关闭订阅。
+
+`Close()` 丢弃队列中尚未完成的事件，并释放额度；系统停止也会关闭所有订阅。取消无法撤回已返回或已进入 Actor 邮箱的事件。`Ack()` 表示调用方释放本次容量，不构成持久化或恰好一次处理承诺。
+
+## Actor 订阅
+
+在 Actor 内通过当前上下文注册，消费 `vivid.TopicEvent`：
+
+```go
+switch event := ctx.Message().(type) {
+case *vivid.OnLaunch:
+    subscription, err := ctx.System().Cluster().Topic("orders").SubscribeActor(ctx)
+    if err != nil {
+        ctx.Failed(vivid.ParseError(err))
+        return
+    }
+    _ = subscription // 需要提前停止时保存句柄并调用 Close。
+case vivid.TopicEvent:
+    if err := process(event.Message()); err != nil {
+        ctx.Failed(vivid.ParseError(err))
+        return
+    }
+    event.Ack()
+}
+```
+
+每个订阅最多向 Actor 邮箱放入一条未确认事件，确认后才投递下一条。处理失败时可终止订阅并由业务决定如何核对，框架不会自动重投。Actor 最终收尾、创建回滚或重启失败会自动关闭订阅；成功重启保留已有订阅，初始化代码应避免重复注册。
+
+订阅必须绑定本系统创建的本地 Actor 引用或其 Clone。解析引用、远程引用和虚拟逻辑引用不能用来创建 Actor 订阅；虚拟 Actor 可在当前激活内部使用自己的上下文注册。
+
+## 发布与部分成功
+
+```go
+result, err := topic.Publish(ctx, order)
+for _, node := range result.Nodes {
+    // node.Address、node.InstanceID、node.Subscribers、node.Error
+}
+if err != nil {
+    return err
+}
+```
+
+`Publish` 同步等待本次目标节点的接纳结果，返回的 `Nodes` 按地址排序。没有订阅者的节点返回成功，`Subscribers` 为零；成功不代表订阅者已经处理业务。没有期限的 Context 使用 5 秒总预算，包含初始加入等待、成员查询和传输。
+
+一个节点只有在所有匹配订阅都具备容量时才全部接纳，否则返回 `ErrorTopicOverloaded`，该节点不会投递本次事件。其他节点可能已经成功，发布不提供跨节点原子提交。返回错误时应查看每个节点的结果。
+
+超时、取消或回执丢失可能发生在接纳之后，这类节点返回 `ErrorTopicOutcomeUnknown`。**框架不自动重试发布。**需要重试的业务应使用事件身份和消费去重，并先核对已发生的副作用。同地址重新启动后的旧目标请求会被拒绝，返回 `ErrorTopicStale`。
+
+## 顺序、容量与适用范围
+
+- 顺序调用并等待每次 `Publish`，可保留各订阅收到的接纳顺序；并发发布之间没有全局顺序。
+- 每个节点最多 1024 个订阅，所有订阅配置的容量总和最多 32768 条；已接纳事件负载总额最多 16 MiB，单条编码消息最多 1 MiB。
+- 每节点最多同时执行 64 次发布，每次发布最多 8 个节点传输请求并发。达到限制会拒绝，不使用无限等待队列。
+- 字节额度按编码负载计量，不等于 Go 堆内存上限；解码对象、用户 Codec 分配、已确认但仍由业务持有的对象，以及共享 Remoting 队列另有成本。
+- 订阅仅在当前节点立即生效；广播目标取自发布方的发现视图，没有全局订阅就绪屏障。刚加入而尚未被发现的节点可能错过发布。
+- Topic 是临时在线广播：不持久化、不保存历史、不离线补发、不随 Actor 状态迁移。分区期间可有部分节点继续接收，恢复后仅继续处理新的发布。
+- 集群名称用于误配隔离，Topic 名称用于业务分类；连接认证仍使用 TLS/mTLS。
+
+[流处理](/docs/basics/streams)可以接管订阅，通过下游处理节奏释放额度。完整可运行示例位于仓库的 `examples/topic-stream`，运行 `go run ./examples/topic-stream`。

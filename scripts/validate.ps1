@@ -123,12 +123,12 @@ try {
         switch ($Mode) {
             'Checkptr' {
                 $goArguments += '-gcflags=all=-d=checkptr=2'
-                $packages = @('./internal/clusterstore', './internal/actor')
+                $packages = @('.', './internal/clusterstore', './internal/actor', './internal/topic', './internal/stream')
             }
             'Race' { $goArguments += '-race' }
             'Acceptance' {
-                $packages = @('./internal/actor', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin')
-                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $packages = @('.', './internal/actor', './internal/topic', './internal/stream', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin')
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestTopic_.*|TestStream_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -235,6 +235,19 @@ try {
             $required = @(
                 '^TestClient_NodeLifecycle$',
                 '^TestSystem_ClusterFacade$',
+                '^TestTopic_LocalAtomicAdmissionAndOwnership$',
+                '^TestTopic_TCPFanoutAndPartialFailure$',
+                '^TestTopic_LostReplyCancellationAndStop$',
+                '^TestTopic_TCPProtocolBoundary$',
+                '^TestTopic_GossipRestartRefreshesTargetInstance$',
+                '^TestTopic_ActorRestartRollbackAndReplacement$',
+                '^TestTopic_TCPPartitionRecovery$',
+                '^TestTopic_StreamSourceAndActorSink$',
+                '^TestTopic_StreamPublisher$',
+                '^TestStream_MapAsyncOrderAndBound$',
+                '^TestStream_CancelClosesBlockedSource$',
+                '^TestStream_ActorSinkWaitsForReply$',
+                '^TestProtocolRoundTripAndBounds$',
                 '^TestClusterStore_PublicTCPAndRecovery$',
                 '^TestClusterStore_TCPLostReplyNeverRetries$',
                 '^TestClusterStore_TCPPartitionAndLeaderRecovery$',
