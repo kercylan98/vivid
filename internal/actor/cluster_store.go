@@ -136,6 +136,9 @@ func (s *clusterStore) write(ctx context.Context, key string, revision uint64, v
 	}
 	defer done()
 	operation := clusterstore.BusinessPut
+	if len(value) > s.cluster.storeControl.initial.Storage.Effective().ValueBytes {
+		return 0, vivid.ErrorClusterStoreCapacity
+	}
 	if remove {
 		operation = clusterstore.BusinessDelete
 	}

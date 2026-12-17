@@ -30,7 +30,7 @@ export function BenchmarkDataLink({ locale = 'en' }: { locale?: 'zh' | 'en' }) {
     ['learner-query', locale === 'en' ? 'Learner queries' : 'Learner 查询'],
     ['control-routing', locale === 'en' ? 'Virtual routing and sessions' : '虚拟路由与会话'],
     ['placement', locale === 'en' ? 'Placement' : '候选节点排序'],
-    ['cluster-store', locale === 'en' ? 'Cluster KV' : '集群 KV'],
+    ['cluster-store', locale === 'en' ? 'Cluster shared storage' : '集群共享存储'],
   ];
   return (
     <span>

@@ -3,7 +3,7 @@ title: Multiple data centers
 description: Cross-data-center connectivity, network partition recovery, and current capability boundaries
 ---
 
-Nodes communicate across data centers through reachable Remoting advertised addresses and declare their data center with `WithActorSystemClusterDataCenter`. Multiple data centers can accept business traffic concurrently, sharing virtual Actor identities, durable state, and strongly consistent KV in one cluster. An application gateway or load balancer distributes incoming traffic.
+Nodes communicate across data centers through reachable Remoting advertised addresses and declare their data center with `WithActorSystemClusterDataCenter`. Multiple data centers can accept business traffic concurrently, sharing virtual Actor identities, durable state, and strongly consistent shared storage in one cluster. An application gateway or load balancer distributes incoming traffic.
 
 Virtual Actors can prefer data centers by kind through `VirtualActorRoutingOptions.PreferredDataCenters`, or by user, tenant, or other business identity through `PreferredDataCenter(kind, name)`. See [Virtual Actors](/docs/basics/virtual-actor). If the primary region is unavailable, another data center can take over; rebalancing gradually returns hosting after recovery. This affects hosting location, without automatically adjusting timeouts or ensuring requests finish within the local data center.
 
@@ -81,7 +81,9 @@ After Up, periodic Gossip keeps contacting configured seeds within the same per-
 
 Network unreachability does not mean departure. Up cannot establish current health, reachability, or write eligibility. Read member `Reachability` for local direct round-trip observations; see [Local reachability](/docs/cluster/runtime/reachability) for timeout and expiry.
 
-Gossip views alone provide neither majority authorization nor business data merging. Cluster KV, virtual Actor ownership, and framework-persisted state depend on the coordination group's majority. With one voter in each of three data centers, isolating one still lets the other two advance; the isolated data center cannot confirm strongly consistent reads or writes.
+Gossip views alone provide neither majority authorization nor business data merging. Cluster shared storage, virtual Actor ownership, and framework-persisted state depend on the coordination group's majority. With one voter in each of three data centers, isolating one still lets the other two advance; the isolated data center cannot confirm strongly consistent reads or writes.
+
+Voter placement determines the communication required for consistent operations. When a majority spans regions, state saves, shared-storage operations, and virtual Actor execution checks may wait for cross-region confirmation. Changing an Actor's preferred region does not move data replicas or the majority. If voters are concentrated in one region, the remaining regions cannot form a majority after that region fails. Automatic promotion of asynchronous remote replicas and independently placed tenant data shards are not provided.
 
 With cluster virtual Actors enabled, the majority side can perform [on-demand takeover through session fencing](/docs/basics/virtual-actor). The minority cannot complete execution revalidation or takeover. Set renewal and expiry windows for actual links and load. Too short a window may fence a live host because of delay. Takeover neither merges business data nor replaces atomic generation checks in external storage.
 

@@ -13,6 +13,7 @@ Configure and enable clustering with **WithActorSystemClusterOptions(opts...)**,
 | **WithActorSystemClusterCoordinationLearners** | `...uint64` | None | Initial non-voting members, whose IDs must occur in the same address table; other members initially are voters |
 | **WithActorSystemClusterCoordination** | `ClusterCoordinationOptions` | No hosted replica | Host a coordination replica locally; a new receiving replica also needs Bootstrap credentials obtained through a trusted channel |
 | **WithActorSystemClusterVirtualActors** | `VirtualActorRoutingOptions` | Local activation only | Enable cross-node logical virtual Actor routing |
+| **WithActorSystemClusterStorage** | `ClusterStorageOptions` | Default limits | Shared storage and per-Actor state protection limits; declare the same policy on all replicas and callers |
 | **WithActorSystemClusterName** | `string` | None; required | Logical cluster name; membership views are exchanged only for exact matches |
 | **WithActorSystemClusterDataCenter** | `string` | Empty | This instance's declared data center; enables data center rotation for new observations and remaining Gossip sends |
 | **WithActorSystemClusterSeeds** | `seeds ...string` | Empty | Append seed advertised addresses in `host:port` form |
@@ -35,6 +36,8 @@ A data center ID may be empty; otherwise it follows the name's format restrictio
 Configure the coordination member table and cluster name once; coordination storage and virtual routing use this same identity. Without explicit Seeds, non-local coordination member addresses also serve as default discovery entries. Without a coordination table, normal seed behavior applies. See [Coordination nodes](/docs/cluster/coordination) and [Virtual Actors](/docs/basics/virtual-actor).
 
 ## Compose configuration
+
+`WithActorSystemClusterStorage(vivid.ClusterStorageOptions{...})` sets protection limits for shared storage and individual virtual Actor snapshots. Omitted fields use defaults. Replicas and calling nodes in the same storage history must agree on the policy. See [capacity and persistence](/docs/cluster/store#capacity-and-persistence) for fields and recovery constraints.
 
 ```go
 system := bootstrap.NewActorSystem(

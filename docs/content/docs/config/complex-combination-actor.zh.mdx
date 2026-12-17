@@ -17,6 +17,6 @@ ref, err := system.ActorOf(combined, vivid.WithActorName("combined"))
 
 - 传入的 Actor 为 **nil** 时会被忽略。
 - 各子 Actor 若实现 **PrelaunchActor**、**PreRestartActor**、**RestartedActor**，会在对应阶段按顺序调用；**OnReceive** 同样按顺序调用。
-- 与单独使用 [PrelaunchActor](/zh/docs/basics/lifecycle#启动阶段prelaunchactor) 或 [监督策略中的重启钩子](/zh/docs/config/supervision#重启阶段的扩展钩子prerestart--restarted) 一致，只是多 Actor 串联执行。
+- 与单独使用 [PrelaunchActor](/zh/docs/basics/lifecycle#启动阶段) 或 [监督策略中的重启钩子](/zh/docs/config/supervision#重启阶段的扩展钩子prerestart--restarted) 一致，只是多 Actor 串联执行。
 
 创建与生命周期见 [创建与生命周期](/zh/docs/basics/lifecycle)。

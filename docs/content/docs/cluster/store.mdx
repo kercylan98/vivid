@@ -1,9 +1,9 @@
 ---
-title: Cluster KV store
+title: Cluster shared storage
 description: Strongly consistent cross-node reads, creation, revision updates, and conditional deletion by namespace
 ---
 
-Use the built-in KV through `system.Cluster().Store(namespace)`. Business nodes only need Remoting, the same cluster name, and [coordination members](/docs/cluster/coordination). No Actor registration, virtual routing, or separate storage service is required. Coordination nodes persist and replicate data.
+Use `system.Cluster().Store(namespace)` for namespaced data shared across nodes, such as room configuration, task progress, and revision records. For a virtual Actor's own state, use [state saving and recovery](/docs/basics/virtual-actor#saving-and-restoring-business-state). Business nodes need Remoting, the same cluster name, and [coordination members](/docs/cluster/coordination); Actor registration, virtual routing, and a separate storage service are unnecessary.
 
 ## Usage
 
@@ -30,6 +30,8 @@ return store.Delete(ctx, "1001", revision)
 
 This example uses standard-library `context`, `time`, and `fmt`. Obtain and reuse handles in advance, including across goroutines. The same namespace and key on different nodes access the same record. Methods wait synchronously; calling them in an Actor callback occupies that Actor's processing time.
 
+To keep the mailbox responsive, call storage through [`ctx.Async().Task`](/docs/basics/async-business) and pass the task's context to the store method. Handle the result in its mailbox continuation. The task may use a previously obtained store handle and copies of keys and values; it must not access ActorContext or mutable Actor state. A timeout while waiting asynchronously does not mean a write had no effect.
+
 | Operation | Behavior |
 | --- | --- |
 | `Get` | Strongly consistent read; a missing key returns `Exists=false` and revision 0, while an empty value may still have `Exists=true` |
@@ -52,9 +54,31 @@ Missing coordination membership returns `ErrorClusterStoreNotEnabled`; failure t
 ## Capacity and persistence
 
 - Namespaces are 1–128 bytes and keys 1–768 bytes of valid UTF-8. Identically named keys in different namespaces are independent.
-- A value is at most 1 MiB. All namespaces share a 16 MiB key/value state budget and 32768 records. Accounting includes internal namespace prefixes and does not bound actual heap memory.
-- Business KV and internal coordination state are accounted separately. Full business capacity does not consume coordination state quota. They still share the Raft group, log, disk, and request queues. Each calling system can wait for at most 64 store operations concurrently; excess calls are rejected immediately.
-- Successful writes are committed and applied. Node recovery uses the original WAL and associated snapshot directory. Separate administration tools back up KV and virtual Actor state together for cross-cluster recovery; see [Business backup and disaster recovery](/docs/cluster/backup).
+- By default, values are at most 1 MiB and all namespaces share a 16 MiB state budget and 32768 records. Accounting includes internal namespace prefixes and does not bound actual heap memory.
+- Shared storage and internal coordination state are accounted separately. Full business capacity does not consume coordination state quota. They still share the Raft group, log, disk, and request queues. Each calling system can wait for at most 64 store operations concurrently; excess calls are rejected immediately.
+- Successful writes are committed and applied. Node recovery uses the original WAL and associated snapshot directory. Separate administration tools back up shared storage and virtual Actor state together; see [Business backup and disaster recovery](/docs/cluster/backup).
+
+Configure protection limits when creating the cluster. Every coordination replica, business node, and joining replica must declare the same policy:
+
+```go
+vivid.WithActorSystemClusterOptions(
+    vivid.WithActorSystemClusterStorage(vivid.ClusterStorageOptions{
+        Bytes:           64 << 20,
+        Entries:         131072,
+        ValueBytes:      1 << 20,
+        ActorStateBytes: 256 << 10,
+    }),
+)
+```
+
+| Field | Default | Supported range |
+| --- | --- | --- |
+| `Bytes` | 16 MiB | 1 B–128 MiB, cumulative shared key/value state |
+| `Entries` | 32768 | 1–1048576 records across all namespaces |
+| `ValueBytes` | 1 MiB | 1 B–1 MiB per shared value |
+| `ActorStateBytes` | 64 KiB | 1 B–1 MiB minus 24 B per virtual Actor snapshot |
+
+Zero fields use defaults. Limits neither preallocate that amount of memory nor guarantee performance at that size. The policy is bound to the persisted history: do not change it and reopen the original WAL. Replicas with mismatched policies cannot join the same group. For an offline policy change, export a backup and [restore into a new cluster](/docs/cluster/backup) whose limits can hold all restored data.
 
 Namespaces do not authenticate access. Use Remoting TLS/mTLS for connection security. The store currently provides single-key operations, without multi-key transactions, scans, subscriptions, TTL, or automatic sharding. More coordination replicas improve fault tolerance without increasing total business capacity.
 
@@ -66,3 +90,5 @@ go run ./examples/cluster-store -path store.wal
 ```
 
 This demonstration has only one voting replica and no node-failure tolerance.
+
+For mixed storage and Actor workloads, see [cluster validation](/docs/cluster/validation#shared-storage-and-actor-workloads).

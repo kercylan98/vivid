@@ -1,6 +1,6 @@
 ---
 title: Cluster errors
-description: Errors for cluster startup, joining, local queries, and KV operations
+description: Errors for cluster startup, joining, local queries, and shared-storage operations
 ---
 
 Use `errors.Is` to check these predefined errors.
@@ -16,10 +16,10 @@ Use `errors.Is` to check these predefined errors.
 | `vivid.ErrorActorSystemNotStarted` | 100005 | Query before system startup |
 | `vivid.ErrorActorSystemStopped` | 100006 | Query after system shutdown |
 | `vivid.ErrorFutureTimeout` | 110000 | Query or readiness wait timed out; may also underlie join failure |
-| `vivid.ErrorClusterStoreNotEnabled` | 190000 | No coordination members configured for cluster KV |
+| `vivid.ErrorClusterStoreNotEnabled` | 190000 | No coordination members configured for cluster shared storage |
 | `vivid.ErrorClusterStoreUnavailable` | 190001 | This consistent storage operation could not complete |
 | `vivid.ErrorClusterStoreConflict` | 190002 | Key existence or expected revision mismatch |
-| `vivid.ErrorClusterStoreCapacity` | 190003 | Business KV state quota is full |
+| `vivid.ErrorClusterStoreCapacity` | 190003 | Shared storage state quota is full |
 | `vivid.ErrorClusterStoreOverloaded` | 190004 | Insufficient storage waiting, log, or queue quota |
 | `vivid.ErrorClusterStoreOutcomeUnknown` | 190005 | Write may have committed; verify the result instead of resending blindly |
 

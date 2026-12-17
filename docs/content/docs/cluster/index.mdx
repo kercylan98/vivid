@@ -13,7 +13,7 @@ The framework registers codecs for internal cluster messages. Business messages 
 
 ## Current capabilities
 
-The implementation provides membership discovery, membership view synchronization, departure propagation, virtual Actor routing, a strongly consistent KV store, and business Topic publish/subscribe. Obtain logical references with `system.Cluster().VirtualRef(kind, name)` and access the [cluster KV store](/docs/cluster/store) with `system.Cluster().Store(namespace)`. Import `pkg/clusteradmin` explicitly for diagnostics and operations; see [Local membership queries](/docs/cluster/runtime/context). Connection authentication uses Remoting TLS/mTLS.
+The implementation provides membership discovery, membership view synchronization, departure propagation, virtual Actor routing, strongly consistent shared storage, and business Topic publish/subscribe. Obtain logical references with `system.Cluster().VirtualRef(kind, name)` and access the [cluster shared storage](/docs/cluster/store) with `system.Cluster().Store(namespace)`. Import `pkg/clusteradmin` explicitly for diagnostics and operations; see [Local membership queries](/docs/cluster/runtime/context). Connection authentication uses Remoting TLS/mTLS.
 
 Membership status, version vectors, and local view stability do not establish current health or write eligibility. Enable [coordination nodes](/docs/cluster/coordination) and [virtual Actor routing](/docs/basics/virtual-actor) in the same cluster configuration, sharing the cluster name and coordination member table. A separate virtual Actor cluster is unnecessary. Failed sessions can be taken over on demand; business operations across data centers still require durable state and generation checks at the resource.
 
@@ -23,9 +23,9 @@ When a virtual Actor has no owner, its first activation entry can be discovered 
 
 - [Quick start](/docs/cluster/quick-start): runnable single-node example, seed joining, and shutdown.
 - [Publish/subscribe](/docs/cluster/pubsub): cross-node Topics, bounded subscription queues, and acknowledgments.
-- [Cluster KV store](/docs/cluster/store): strongly consistent reads, creation, CAS updates, and conditional deletion across nodes.
+- [Cluster shared storage](/docs/cluster/store): strongly consistent reads, creation, CAS updates, and conditional deletion across nodes.
 - [Cluster deployment](/docs/cluster/deployment): addresses, network requirements, startup order, and recovery checks.
-- [Business backup and disaster recovery](/docs/cluster/backup): unified backup of virtual Actor state and KV for deployment and maintenance programs.
+- [Business backup and disaster recovery](/docs/cluster/backup): unified backup of virtual Actor state and shared storage for deployment and maintenance programs.
 - [Version and recovery contract](/docs/cluster/releases): boundaries for rolling restarts within one version, deployments across versions, and backup formats.
 - [Coordination nodes](/docs/cluster/coordination): preparing and admitting replicas, role changes, local storage creation and recovery, and status queries.
 - [Connection authentication](/docs/cluster/auth/join-auth): TLS/mTLS node identity and access boundaries.
@@ -36,3 +36,4 @@ When a virtual Actor has no owner, its first activation entry can be discovered 
 - [Configuration options](/docs/cluster/config/options): available functions, defaults, and composition.
 - [Remoting](/docs/config/remoting): addresses, business codecs, and remote delivery.
 - [Multiple data centers](/docs/cluster/topology/multi-datacenter): connectivity, partition recovery, and current boundaries.
+- [Cluster validation](/docs/cluster/validation): local synthetic workloads, region partitions, mixed storage load, and report interpretation.

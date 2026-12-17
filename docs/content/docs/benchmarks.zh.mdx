@@ -57,7 +57,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 只测量首次选址时的成员过滤与排序，不含网络请求。优先机房组有一半成员位于目标机房。采集于 2026-12-15，每组 3 次，每次 200 ms。[查看原始数据](/benchmarks/placement.json)
 
-## 集群 KV 存储
+## 集群共享存储
 
 `BenchmarkBusinessStore_CompareAndSwap` 测量单个命名空间键的状态机版本更新，值为 5 字节，计时包含校验、版本比较、独立值复制和额度更新，不包含共识提交、WAL 或网络。
 
@@ -67,7 +67,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults locale="zh" group="store-read" />
 
-使用方式与容量边界见[集群 KV 存储](/zh/docs/cluster/store)。
+使用方式与容量边界见[集群共享存储](/zh/docs/cluster/store)。
 
 ## 多数派判据
 
@@ -75,7 +75,7 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults locale="zh" group="quorum" />
 
-联合项只测量多数派判据，不能代表配置切换耗时或可部署的集群规模。[成员管理](/zh/docs/cluster/coordination#查询与变更成员)说明当前支持范围。
+联合项只测量多数派判据，不能代表配置切换耗时或可部署的集群规模。[成员管理](/zh/docs/cluster/coordination#变更与替换成员)说明当前支持范围。
 
 ## 内存共识往返
 

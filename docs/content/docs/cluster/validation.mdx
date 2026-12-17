@@ -1,0 +1,54 @@
+---
+title: Cluster validation
+description: Run explicit fault and mixed-workload exercises before choosing deployment settings
+---
+
+Use the repository's validation script to check behavior under your chosen topology and workload. These exercises use synthetic business operations; an existing application or production environment is unnecessary. They run locally with real TCP and WAL persistence, while injecting selected faults.
+
+## Choose an exercise
+
+Run from the repository root using PowerShell 7 and Go 1.27:
+
+| Mode | Purpose |
+| --- | --- |
+| `Acceptance` | A bounded set of functional and recovery scenarios |
+| `Load` | Continuous business traffic while partitioning, recovering, and restarting replicas |
+| `MultiRegion` | Region-grouped links, delay and jitter, partition, takeover, and return to the preferred region |
+| `StorageMix` | Shared-storage updates, Actor state saves, and ownership checks competing in one consensus group |
+| `Race` | Data race detection; requires CGO and a supported C toolchain, also covered by Linux CI |
+
+```powershell
+./scripts/validate.ps1 -Mode Acceptance -OutputDirectory ./validation/acceptance
+./scripts/validate.ps1 -Mode Load -LoadSeconds 120 -OutputDirectory ./validation/load
+./scripts/validate.ps1 -Mode MultiRegion -RegionDelayMilliseconds 50 -OutputDirectory ./validation/multiregion
+```
+
+Fault and load profiles are explicit: the short acceptance does not silently run every extended workload. See [multiple data centers](/docs/cluster/topology/multi-datacenter#verification-before-deployment) for region partition behavior and [capacity policy](/docs/cluster/store#capacity-and-persistence) before changing storage limits.
+
+## Shared-storage and Actor workloads
+
+`StorageMix` prefills shared data, then measures shared-value CAS, virtual Actor state saves, and ownership revalidation in the same TCP/WAL cluster. It covers delayed publication after persistence, compaction, restart from the original WAL, and host failover.
+
+```powershell
+./scripts/validate.ps1 -Mode StorageMix `
+    -StorageMixRecords 128 -StorageMixValueBytes 4096 `
+    -StorageMixOperations 16 -StorageMixDelayMilliseconds 10 `
+    -OutputDirectory ./validation/storage-mix
+```
+
+`StorageMixCapacityBytes` defaults to 16777216 (16 MiB). To exercise data beyond that default with a 32 MiB policy:
+
+```powershell
+./scripts/validate.ps1 -Mode StorageMix `
+    -StorageMixRecords 600 -StorageMixValueBytes 32768 `
+    -StorageMixCapacityBytes 33554432 -StorageMixOperations 4 `
+    -OutputDirectory ./validation/storage-mix-large
+```
+
+Record prefixes count toward capacity; excessive input is rejected. All replicas and callers use the same declared policy. `Count` must be 1 for this mode. The injected delay occurs **after real persistence completes, before publication**; it does not simulate physical disk write latency.
+
+## Read the results
+
+Output includes a source fingerprint, parameters, environment, raw logs, and a summary. StorageMix also writes `storage-mix-report.json` and an offline interactive `storage-mix-chart.html`, showing per-phase confirmations, unknown outcomes, complete latency samples, heap, goroutines, and WAL size. Unknown writes are checked through reads, never automatically resent.
+
+These are finite measurements under recorded conditions, not maximum-capacity, stable P99, or leak-free guarantees. WAL size excludes the separate snapshot directory. Simulated links and process crashes do not establish real carrier behavior, physical power-loss durability, or geographically distributed performance. Select representative sizes and durations before extrapolating to a deployment.

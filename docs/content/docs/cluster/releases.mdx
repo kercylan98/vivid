@@ -12,7 +12,7 @@ Pin the Vivid version on every cluster node and caller, and record the applicati
 | Public API | Use root package `vivid`, startup tools in `pkg/bootstrap`, and explicitly imported administration tools in `pkg/clusteradmin`; `internal` packages and internal file formats are not application extension points |
 | Node communication | Cluster nodes and remote callers use the same Vivid version; the Remoting handshake does not negotiate framework versions or capabilities |
 | Node storage | Recover the original node from its WAL and associated snapshots, retaining the complete directory and original cluster declaration; no automatic format upgrade, downgrade, or conversion |
-| Business backup | `clusteradmin.ExportBackup` and `clusteradmin.RestoreBackup` export virtual Actor state and KV together and restore into a new cluster; no cross-version format conversion |
+| Business backup | `clusteradmin.ExportBackup` and `clusteradmin.RestoreBackup` export virtual Actor state and shared storage together and restore into a new cluster; no cross-version format conversion |
 | Business data | Applications define message registration names, encodings, and snapshot content; the framework infers neither business schema versions nor business migrations |
 
 Wire protocol, WAL, and backup each validate their own format. These identifiers do not declare compatibility between releases. A successful TCP/TLS connection, membership join, or local-state read cannot prove that two different versions work together.
@@ -44,7 +44,7 @@ The target version must also be able to read a business backup's source format. 
 
 Original-node recovery and business disaster recovery use separate entry points. Original-node recovery retains the WAL, associated snapshots, and identity. Business disaster recovery exports from a stopped coordination replica, then restores the same backup into a new cluster name, member declaration, and independent WAL paths. See [Business backup and disaster recovery](/docs/cluster/backup).
 
-An offline replica may lag behind the original group. A backup includes virtual Actor snapshots and every KV namespace from one committed state point, excluding uncommitted writes. The new group does not retain original ownership, hosting sessions, generations, membership changes, terms, or votes. KV revisions reset and must be read again; old CAS revisions cannot be reused. Generations compare only within one consensus history that has not rolled back, never across groups before and after disaster recovery. Applications handle traffic switching and external-storage write isolation.
+An offline replica may lag behind the original group. A backup includes virtual Actor snapshots and every shared storage namespace from one committed state point, excluding uncommitted writes. The new group does not retain original ownership, hosting sessions, generations, membership changes, terms, or votes. shared storage revisions reset and must be read again; old CAS revisions cannot be reused. Generations compare only within one consensus history that has not rolled back, never across groups before and after disaster recovery. Applications handle traffic switching and external-storage write isolation.
 
 Business messages and snapshots should carry application format versions and retain matching readers. Record the Vivid version, application version, and configuration with node directories and business backups to select the correct recovery program.
 

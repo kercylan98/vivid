@@ -11,6 +11,7 @@ const (
 	raftConfigRecord           = 5
 	raftRegisteredConfigRecord = 6
 	raftBootstrapConfigRecord  = 7
+	raftStoragePolicyOffset    = 3 // 8–10 为带不可变容量策略的三种配置记录
 	raftUpdateRecord           = 2
 	raftConfigHeaderBytes      = 31
 	raftUpdateHeaderBytes      = 37
@@ -45,10 +46,28 @@ func encodeRaftConfig(config RaftConfig) []byte {
 		data = append(data, config.Bootstrap.Address...)
 		data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Bootstrap.Address)))
 	}
+	if customStoragePolicy(config.Storage) {
+		data[8] += raftStoragePolicyOffset
+		data = append(data, encodeStoragePolicy(config.Storage)...)
+	}
 	return data
 }
 
 func validRaftConfigRecord(data []byte) bool {
+	original := data
+	var policy = (RaftConfig{}).Storage
+	if len(data) > 8 && data[8] >= raftConfigRecord+raftStoragePolicyOffset && data[8] <= raftBootstrapConfigRecord+raftStoragePolicyOffset {
+		if len(data) < raftConfigHeaderBytes+storagePolicyBytes {
+			return false
+		}
+		var err error
+		policy, err = decodeStoragePolicy(data[len(data)-storagePolicyBytes:])
+		if err != nil || !customStoragePolicy(policy) {
+			return false
+		}
+		data = bytes.Clone(data[:len(data)-storagePolicyBytes])
+		data[8] -= raftStoragePolicyOffset
+	}
 	if len(data) < raftConfigHeaderBytes || string(data[:8]) != raftRecordMagic || data[8] != raftConfigRecord && data[8] != raftRegisteredConfigRecord && data[8] != raftBootstrapConfigRecord {
 		return false
 	}
@@ -60,6 +79,7 @@ func validRaftConfigRecord(data []byte) bool {
 		return false
 	}
 	config := RaftConfig{GroupID: string(data[raftConfigHeaderBytes : raftConfigHeaderBytes+groupBytes]), NodeID: binary.LittleEndian.Uint64(data[11:]), Version: binary.LittleEndian.Uint64(data[19:]), Voters: make([]uint64, count), Learners: make([]uint64, learners)}
+	config.Storage = policy
 	for i := range config.Voters {
 		config.Voters[i] = binary.LittleEndian.Uint64(data[raftConfigHeaderBytes+groupBytes+i*8:])
 	}
@@ -87,7 +107,7 @@ func validRaftConfigRecord(data []byte) bool {
 		}
 	}
 	canonical, err := normalizeRaftConfig(config)
-	return err == nil && bytes.Equal(data, encodeRaftConfig(canonical))
+	return err == nil && bytes.Equal(original, encodeRaftConfig(canonical))
 }
 
 func encodeRaftUpdate(update RaftUpdate) []byte {

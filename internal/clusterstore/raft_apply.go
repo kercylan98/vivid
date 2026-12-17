@@ -6,6 +6,12 @@ import "errors"
 // 比较失败和容量不足是已经执行的业务结果，格式错误则保留已应用前缀并停止。
 // 配置序列和投票权由存储及核心校验、发布，此处仅校验记录格式并推进统一应用位置。
 func replayRaftStore(node *RaftNode, store *Store, applied func(RaftEntry, Result)) (*Store, error) {
+	if store.index == 0 && len(store.records) == 0 {
+		store.limits = node.config.Storage
+	}
+	if store.storagePolicy() != node.config.Storage.Effective() {
+		return store, ErrRaftIdentity
+	}
 	for {
 		entries, err := node.Committed(store.Index())
 		if errors.Is(err, ErrRaftCompacted) {

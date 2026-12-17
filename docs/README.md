@@ -22,10 +22,10 @@ pnpm types:check
 pnpm lint
 ```
 
-内容校验使用实际 Fumadocs loader，检查翻译覆盖、主题目录完整性、重复页面、语言切换路径及正文链接。类型检查仅生成内容声明和路由类型，不执行 `next build`。
+内容校验使用实际 Fumadocs loader 与 MDX 编译器，检查正文解析、翻译覆盖、主题目录完整性、重复页面、语言切换路径、页面链接及章节锚点。类型检查仅生成内容声明和路由类型，不执行 `next build`。
 
 本地预览可核对 `/docs`、`/zh/docs`、搜索和亮暗切换；设置 `BASE_PATH=/vivid` 可验证 GitHub Pages 子路径。语言切换保留对应文章；主题切换从按钮位置扩散，不支持原生 View Transition 或开启减少动态效果时直接切换。
 
 ## 发布
 
-仅在明确需要构建或部署时执行 `pnpm build`：先导出包含两种语言的搜索索引，再执行静态导出。GitHub Pages 工作流设置 `BASE_PATH=/vivid`，上传 `out`。日常内容修改不自动构建或部署。
+仅在明确需要构建或部署时执行 `pnpm build`：先验证双语正文、导航和链接，再导出包含两种语言的搜索索引并执行静态导出。GitHub Pages 工作流设置 `BASE_PATH=/vivid`，上传 `out`。日常内容修改不自动构建或部署。

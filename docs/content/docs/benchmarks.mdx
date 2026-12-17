@@ -57,7 +57,7 @@ Commit cases include two local Syncs. Storage duration depends on the device and
 
 These measure member filtering and ranking during initial placement, excluding network requests. Half of the preferred-datacenter group's members are in the target datacenter. Collected on 2026-12-15 with 3 runs of 200 ms per group. [Raw data](/benchmarks/placement.json).
 
-## Cluster KV store
+## Cluster shared storage
 
 `BenchmarkBusinessStore_CompareAndSwap` measures a state machine version update for one namespaced key with a 5-byte value. It includes validation, version comparison, independent value copying, and quota updates, excluding consensus commits, WAL, and networking.
 
@@ -67,7 +67,7 @@ These measure member filtering and ranking during initial placement, excluding n
 
 <BenchmarkResults group="store-read" locale="en" />
 
-See [Cluster KV Store](/docs/cluster/store) for usage and capacity boundaries.
+See [Cluster shared storage](/docs/cluster/store) for usage and capacity boundaries.
 
 ## Quorum calculations
 

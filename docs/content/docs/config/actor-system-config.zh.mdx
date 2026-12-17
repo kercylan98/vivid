@@ -71,3 +71,5 @@ Start、Stop 的状态提示在状态判定后记录，日志回调或并发操�
 ## 常见错误
 
 系统级操作可能返回预定义错误，建议用 **errors.Is** 判定：**ErrorActorSystemAlreadyStarted**（重复 Start）、**ErrorActorSystemAlreadyStopped**、**ErrorActorSystemNotStarted**、**ErrorActorSystemStartFailed** / **ErrorActorSystemStopFailed**。详见 [错误](/zh/docs/config/errors)，完整列表见 [pkg.go.dev - vivid](https://pkg.go.dev/github.com/kercylan98/vivid#pkg-variables)。
+
+共享存储与单份 Actor 快照额度通过 `WithActorSystemClusterStorage` 配置，作为 `WithActorSystemClusterOptions` 的子选项传入。副本与调用节点必须使用相同策略，见[容量与持久化](/zh/docs/cluster/store#容量与持久化)。

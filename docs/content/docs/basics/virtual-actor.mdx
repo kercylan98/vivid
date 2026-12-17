@@ -133,7 +133,7 @@ Keep logical references for long-term use. Physical ctx.Ref represents only the 
 
 Cluster virtual Actors may implement `OnRestoreVirtualState(data []byte, save vivid.VirtualStateSaver) error`. During activation and supervised restart, the framework supplies the last committed snapshot for that logical identity. Data is nil on first activation. An instance whose restoration fails does not process business messages.
 
-Call save(data) in the message callback to synchronously commit a complete snapshot, then update memory and reply only after success. Running the counter example with the same WAL twice returns 2 and 4 respectively. Snapshots are limited to 64 KiB each and share the coordination store's 32 MiB and 65536-record quotas. Insufficient capacity returns `ErrorVirtualStateCapacity`.
+Call `save(data)` in the message callback to synchronously commit a complete snapshot, then update memory and reply only after success. Running the counter example with the same WAL twice returns 2 and 4 respectively. Each snapshot defaults to at most 64 KiB, configurable through [`ActorStateBytes`](/docs/cluster/store#capacity-and-persistence). All snapshots still share the coordination store's 32 MiB and 65536-record quotas with ownership, sessions, and other records. Insufficient capacity returns `ErrorVirtualStateCapacity`.
 
 Old-instance writes are rejected. On `ErrorVirtualOutcomeUnknown`, the data may already be committed; reconcile the business result before repeating work. The framework stops instances that can no longer save state safely. If ownership release is also unconfirmed, a subsequent logical call first verifies ownership, then obtains a new generation and restores the committed snapshot, without resending the failed business message.
 

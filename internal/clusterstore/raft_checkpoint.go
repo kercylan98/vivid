@@ -148,7 +148,7 @@ func (s *RaftStorage) prepareSnapshot(snapshot RaftSnapshot) (RaftHardState, []R
 	if err := validateRaftSnapshot(snapshot); err != nil {
 		return RaftHardState{}, nil, nil, err
 	}
-	if len(s.config.Registration) != 0 {
+	{
 		data, _, _ := splitRaftSnapshot(snapshot)
 		store, _ := Restore(data) // 已由完整快照校验，安装前核对地址锚点。
 		if err := checkStoreRegistration(s.config, store); err != nil {

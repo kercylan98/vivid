@@ -3,7 +3,7 @@ title: Coordination nodes
 description: Host coordination replicas in one cluster, declare initial roles, and query or change membership
 ---
 
-The cluster stores framework metadata and [business KV](/docs/cluster/store) through explicitly registered coordination members. Discovery, coordination storage, and virtual Actors share the cluster name and configuration entry point. Discovery does not automatically grant voting rights.
+The cluster stores framework metadata and [shared storage](/docs/cluster/store) through explicitly registered coordination members. Discovery, coordination storage, and virtual Actors share the cluster name and configuration entry point. Discovery does not automatically grant voting rights.
 
 ## Configuration
 
@@ -48,7 +48,7 @@ Enable [metrics](/docs/config/metrics) to observe persistence waiting; see [Benc
 
 ## Business backup and disaster recovery
 
-Deployment and maintenance programs use separate `pkg/clusteradmin` tools to back up virtual Actor state and all KV offline, then restore under a new cluster declaration with fresh WALs. See [Business backup and disaster recovery](/docs/cluster/backup).
+Deployment and maintenance programs use separate `pkg/clusteradmin` tools to back up virtual Actor state and all shared storage offline, then restore under a new cluster declaration with fresh WALs. See [Business backup and disaster recovery](/docs/cluster/backup).
 
 ## Administration tools
 

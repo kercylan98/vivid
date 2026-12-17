@@ -51,6 +51,8 @@ Probes retain 64 captured messages by default. `NewProbe(128)` adjusts this with
 
 `testkit.New(t, options...)` accepts ordinary system options. Create multiple Kits with different Remoting addresses and matching business codecs to test real TCP. Clusters use the existing [cluster configuration](/docs/cluster/quick-start). Each Kit cleans only its own system and does not modify the global clock or network.
 
-`kit.System()` returns the normal business interface for testing `Ask`, virtual Actors, KV, Topic, and reliable delivery. Startup guarantees local initialization only. Business and cluster requests retain their real readiness, timeout, and unknown-outcome semantics. Use business replies instead of fixed sleeps.
+`kit.System()` returns the normal business interface for testing `Ask`, virtual Actors, shared storage, Topic, and reliable delivery. Startup guarantees local initialization only. Business and cluster requests retain their real readiness, timeout, and unknown-outcome semantics. Use business replies instead of fixed sleeps.
 
 Normal options can override the default quiet logging and three-second system stop budget. Business code that blocks without responding to shutdown can still cause cleanup to time out, reported as a test failure.
+
+For cluster fault, cross-region partition, and mixed shared-storage workload exercises, see [Cluster validation](/docs/cluster/validation).

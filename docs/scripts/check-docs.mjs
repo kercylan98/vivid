@@ -5,12 +5,13 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loader } from 'fumadocs-core/source';
-import { remarkMdxMermaid } from 'fumadocs-core/mdx-plugins';
+import { remarkHeading, remarkMdxMermaid } from 'fumadocs-core/mdx-plugins';
 import { localeConfig as i18n, localePath } from '../src/lib/locales.mjs';
 
 const root = fileURLToPath(new URL('../content/docs/', import.meta.url));
 const files = [];
 const texts = new Map();
+const anchors = new Map();
 async function scan(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const target = path.join(directory, entry.name);
@@ -33,7 +34,10 @@ const require = createRequire(import.meta.resolve('fumadocs-mdx'));
 const { compile } = await import(pathToFileURL(require.resolve('@mdx-js/mdx')));
 for (const [file, text] of texts) {
   const body = text.replace(/^---\r?\n[^]*?\r?\n---\r?\n/, '');
-  try { await compile(body, { remarkPlugins: [remarkMdxMermaid] }); }
+  try {
+    const compiled = await compile(body, { remarkPlugins: [remarkMdxMermaid, remarkHeading] });
+    anchors.set(file, new Set((compiled.data.toc ?? []).map((item) => item.url.slice(1))));
+  }
   catch (error) { throw new Error(`Invalid MDX: ${file}`, { cause: error }); }
 }
 for (const file of texts.keys()) {
@@ -61,6 +65,8 @@ for (const locale of ['zh', 'en']) {
   console.log(`${locale}: ${pages.length} pages; ${urls.length} unique sidebar entries across seven groups`);
 }
 const routes = new Set(source.getLanguages().flatMap(({ pages }) => pages.map((page) => page.url)));
+const routeAnchors = new Map(source.getLanguages().flatMap(({ pages }) => pages.map((page) => [page.url, anchors.get(page.path)])));
+const broken = [];
 for (const [file, text] of texts) {
   // 排除代码块中的演示路径，链接必须指向实际内容页面。
   const prose = text.replace(/```[^]*?```/g, '');
@@ -70,10 +76,13 @@ for (const [file, text] of texts) {
     if (!/^\/(zh\/)?docs(?:\/|$)/.test(url)) continue;
     assert.ok(routes.has(url), `Broken page link in ${file}: ${link}`);
     assert.equal(url.startsWith('/zh/'), file.endsWith('.zh.mdx'), `Cross-language link in ${file}: ${link}`);
+    const fragment = link.split('#')[1];
+    if (fragment && !routeAnchors.get(url)?.has(decodeURIComponent(fragment))) broken.push(`${file}: ${link}`);
   }
 }
+assert.deepEqual(broken, [], 'Broken heading links');
 assert.equal(localePath('/', 'zh'), '/zh');
 assert.equal(localePath('/zh', 'en'), '/');
 assert.equal(localePath('/docs/cluster/store', 'zh'), '/zh/docs/cluster/store');
-console.log('Bilingual coverage, actual Fumadocs trees, language round trips and internal page links passed.');
+console.log('Bilingual coverage, actual Fumadocs trees, language round trips, page and heading links passed.');
 console.log(`${texts.size} MDX bodies parsed successfully.`);

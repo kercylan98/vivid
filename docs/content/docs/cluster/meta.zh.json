@@ -14,6 +14,7 @@
     "auth",
     "backup",
     "releases",
+    "validation",
     "---参考---",
     "config/options",
     "runtime",

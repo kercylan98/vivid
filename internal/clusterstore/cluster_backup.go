@@ -31,7 +31,7 @@ func ExportClusterBackup(path, source string, config RaftConfig) (err error) {
 	if err != nil {
 		return err
 	}
-	business := &Store{index: 1, records: make(map[string]Record)}
+	business := &Store{index: 1, records: make(map[string]Record), limits: store.limits}
 	for key, record := range store.records {
 		var value []byte
 		switch {
@@ -86,6 +86,13 @@ func restoreClusterBackup(path, target string, config RaftConfig, stage func(str
 	}
 	if group == config.GroupID {
 		return ErrRaftIdentity
+	}
+	// 新组可以调整保护额度，但必须在创建任何目标文件前重新核对全部业务数据。
+	store.limits = config.Storage
+	for key, record := range store.records {
+		if !store.hasCapacity(key, len(record.Value)) || strings.HasPrefix(key, virtualStatePrefix) && len(record.Value)-virtualStateHeader > store.storagePolicy().ActorStateBytes {
+			return ErrCapacity
+		}
 	}
 	if len(config.Registration) != 0 {
 		command, _ := RegisterMembersCommand(0, config.Registration)

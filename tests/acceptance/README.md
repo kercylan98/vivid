@@ -30,10 +30,32 @@ pwsh -NoProfile -File ./scripts/validate.ps1 -Mode Load -LoadSeconds 120 -LoadAc
 
 日志默认写入系统临时目录，也可传入 `-OutputDirectory`。`stdout.jsonl` 保留 `go test -json` 原始事件，`stderr.log` 保留诊断，`summary.json` 记录提交、工作区修改状态、源码 SHA256、实际工具链、GOOS/GOARCH/CGO、参数、结果及缺失场景。持续负载另保存 `load-report.json` 和停止后 GC 的 `heap.pprof`；脚本确认测试实际通过、报告参数一致且具有初始及停止后的 GC 采样与堆剖析。可用 `go tool pprof -top -inuse_space <输出目录>/heap.pprof` 分析采样到的保留来源；采样剖析不是逐对象精确计量。`source.json` 列出根包、internal、pkg、examples 的 Go 文件、go.mod/go.sum 及验收脚本，按统一换行计算文本指纹；运行期间该范围源码变化会失败。本地未提交修改也会参与指纹及运行。
 
-GitHub Actions 的 `Test` 工作流分别运行 Linux/Windows 常规测试、指针检查和独立 Linux race；`Cluster acceptance` 在推送与 PR 时执行短验收，手动触发可选 `soak` 或 `load`。`soak` 默认至少重复 20 次、存储故障 64 轮，每包超时 90 分钟；`load` 使用独立时长、Actor 数和写入者参数，默认持续 120 秒。整个作业上限 120 分钟；未配置定时任务。结果与原始日志保留为 Actions artifacts 14 天。
+GitHub Actions 的 `Test` 工作流分别运行 Linux/Windows 常规测试、指针检查和独立 Linux race；`Cluster acceptance` 在推送与 PR 时执行短验收，手动触发可选 `soak`、`load`、`multiregion` 或 `storagemix`。`soak` 默认至少重复 20 次、存储故障 64 轮，每包超时 90 分钟；`load` 使用独立时长、Actor 数和写入者参数，默认持续 120 秒。整个作业上限 120 分钟；未配置定时任务。结果与原始日志保留为 Actions artifacts 14 天。
 
 所有脚本使用 `GOTOOLCHAIN=local` 并验证实际版本为 Go 1.27。公开 `setup-go` 若无法获取该工具链，工作流明确失败并保存错误记录，不自动降低版本。Linux race 需要 CGO 和 C 编译器；本机缺少它们时不能将常规测试结果当作 race 结果。
+
+混合存储验收先预填共享存储，再在同一真实 TCP/WAL 共识组内并发执行共享存储 CAS、虚拟 Actor 状态保存与归属一致性复核：
+
+```powershell
+pwsh -NoProfile -File ./scripts/validate.ps1 -Mode StorageMix -StorageMixRecords 128 -StorageMixValueBytes 4096 -StorageMixOperations 16 -StorageMixDelayMilliseconds 10
+```
+
+`StorageMixRecords` 为 1–32768，`StorageMixValueBytes` 为 64–1048576；`StorageMixOperations` 为每阶段每类 4–4096 次操作；`StorageMixDelayMilliseconds` 为 1–100 毫秒。`StorageMixCapacityBytes` 默认 16777216（16 MiB），最多 134217728（128 MiB）；全部协调副本、宿主和调用方使用同一策略，记录数额度至少为预填数量加八，其他保护值使用默认值。预填前计算命名空间前缀、键与值的总量，超出声明容量立即失败。默认场景约预填 512 KiB 值数据；所有预填均实际复制并刷盘，不用虚构记录代替数据。此入口不会在短验收中隐式运行，`Count` 必须为 1。
+
+例如检查超过默认 16 MiB 的实际预填、压缩与恢复路径：
+
+```powershell
+pwsh -NoProfile -File ./scripts/validate.ps1 -Mode StorageMix -StorageMixRecords 600 -StorageMixValueBytes 32768 -StorageMixCapacityBytes 33554432 -StorageMixOperations 4
+```
+
+阶段包括健康基线、持久化完成延迟、恢复、并行压缩、一个协调节点停机、原 WAL 重启、宿主隔离自动接管及恢复。持久化延迟通过测试专用 Metrics 回调在真实 Save/Sync 完成后延迟发布边界，不替换或跳过刷盘，也不是存储设备的延迟模型。每次业务写入只发送一次，未知结果只读核对旧值或本次新值，然后使用新的操作编号。最后逐条核对预填记录及每个 Actor 的完整状态链。
+
+输出 `storage-mix-report.json` 和无需网络的 `storage-mix-chart.html`：保留每阶段每类原请求的全部延迟样本、确认/未知/失败次数、只读核对次数及阶段墙钟时间，并采样自然堆、goroutine 和 WAL 大小。图表可切换延迟中位数、确认吞吐和实际样本数；失败或未知请求的原始延迟仍计入样本，后续只读核对时间不算作原写入延迟。WAL 采样不含独立快照目录，不能把压缩后 WAL 下降解释成完整磁盘占用下降。有限次数的单机验收只用于比较资源竞争与恢复成本，不证明容量上限、P95/P99 保证或真实地域、物理断电行为。
 
 可靠投递与背压验收覆盖真实 TCP 的消费额度、丢失确认后的同序号去重、断链恢复、磁盘待发队列独占/损坏拒绝/进程非正常退出恢复，以及 Actor 创建回滚、成功/失败重启和系统重建。包含有界邮箱的执行中额度、多生产者竞争、暂停下系统优先级、远程 Ask 拒绝及虚拟路由过载；Stream.ToDelivery 以业务确认推进。主入口仍为 `scripts/validate.ps1 -Mode Acceptance`，脚本逐项核对核心测试实际成功。
 
 异步业务验收包括关联与重入、真实 TCP 延迟回复及取消、共享在途准入、未退出任务保留额度、显式暂停与普通消息公平调度、续接 panic 监督恢复、成功重启隔离、停止清理和虚拟 Actor 空闲/失权边界。取消与超时不重发业务，延迟回复只完成一次。
+
+GitHub Actions 的 storagemix 配置提供 standard 与 xpanded 两档，分别使用 128 × 4 KiB 默认容量及 600 × 32 KiB / 32 MiB 容量；两平台独立保留原始报告和交互图表，不在普通推送时自动增加该负载。
+
+混合报告仅把写入结果未知协议错误及无法判断结果的 Ask 超时计入 unknown；明确拒绝、已收到的业务失败和只读归属复核失败计入 failed。每类样本数等于 confirmed + unknown + failed；所有写入错误后仍只读核对，原业务请求不重发。

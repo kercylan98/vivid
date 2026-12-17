@@ -71,3 +71,5 @@ Shutdown cannot forcibly interrupt blocked user callbacks. A wait timeout does n
 ## Common errors
 
 Use **errors.Is** for system errors: **ErrorActorSystemAlreadyStarted**, **ErrorActorSystemAlreadyStopped**, **ErrorActorSystemNotStarted**, and **ErrorActorSystemStartFailed** / **ErrorActorSystemStopFailed**. See [Errors](/docs/config/errors) and the complete [pkg.go.dev list](https://pkg.go.dev/github.com/kercylan98/vivid#pkg-variables).
+
+Shared storage and per-Actor snapshot limits are configured through `WithActorSystemClusterStorage`, passed inside `WithActorSystemClusterOptions`. All replicas and callers must declare the same policy; see [capacity and persistence](/docs/cluster/store#capacity-and-persistence).

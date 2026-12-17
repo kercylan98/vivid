@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/kercylan98/vivid"
 )
 
 const (
@@ -61,6 +63,7 @@ type Result struct {
 // Store 由共识应用流程串行使用，不得将本地 Get 当成线性一致读取。
 // 零值可用，使用后不可复制；不访问时间、随机数、网络或用户回调，副本按相同日志得到相同结果。
 type Store struct {
+	limits          vivid.ClusterStorageOptions
 	records         map[string]Record
 	index           uint64
 	bytes           int
@@ -135,8 +138,13 @@ func (s *Store) Apply(index uint64, command Command) (Result, error) {
 		newBytes += len(command.Key)
 	}
 	business := command.Operation == BusinessPut
+	limits := s.storagePolicy()
+	if business && len(command.Value) > limits.ValueBytes || command.Operation == SaveVirtualState && len(command.Value)-virtualStateHeader > limits.ActorStateBytes {
+		result.Err = ErrCapacity
+		return result, nil
+	}
 	// 普通应用已取得 current，不为额度隔离重复查询记录表。
-	if business && (s.businessBytes+newBytes-s.bytes > maxBusinessBytes || !exists && s.businessEntries >= maxBusinessEntries) ||
+	if business && (s.businessBytes+newBytes-s.bytes > limits.Bytes || !exists && s.businessEntries >= limits.Entries) ||
 		!business && (newBytes-s.businessBytes > maxStateBytes || !exists && len(s.records)-s.businessEntries >= maxEntries) {
 		result.Err = ErrCapacity
 		return result, nil

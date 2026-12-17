@@ -1,0 +1,54 @@
+---
+title: 集群验证
+description: 通过显式故障与混合负载演练选择部署参数
+---
+
+使用仓库验收脚本验证所选拓扑和负载下的行为。演练使用合成业务，无需已有应用、测试集群或生产环境；本地启动真实 TCP 与 WAL 节点，再注入指定故障。
+
+## 选择场景
+
+在仓库根目录使用 PowerShell 7 与 Go 1.27 运行：
+
+| 模式 | 用途 |
+| --- | --- |
+| `Acceptance` | 有限的功能与恢复场景 |
+| `Load` | 持续业务期间交错分区、恢复与原 WAL 重启 |
+| `MultiRegion` | 地域链路分组、延迟与抖动、分区、接管与回迁 |
+| `StorageMix` | 同一共识组内共享存储更新、Actor 状态保存与归属复核的竞争 |
+| `Race` | 数据竞争检查；需要 CGO 和支持的 C 工具链，Linux CI 也提供该检查 |
+
+```powershell
+./scripts/validate.ps1 -Mode Acceptance -OutputDirectory ./validation/acceptance
+./scripts/validate.ps1 -Mode Load -LoadSeconds 120 -OutputDirectory ./validation/load
+./scripts/validate.ps1 -Mode MultiRegion -RegionDelayMilliseconds 50 -OutputDirectory ./validation/multiregion
+```
+
+故障与负载入口需要显式选择，短验收不会隐式执行全部长测。地域分区行为见[多数据中心](/zh/docs/cluster/topology/multi-datacenter#部署前验证)，调整存储额度前先阅读[容量策略](/zh/docs/cluster/store#容量与持久化)。
+
+## 共享存储与 Actor 混合负载
+
+`StorageMix` 在同一真实 TCP/WAL 集群内预填共享数据，同时测量共享值 CAS、虚拟 Actor 状态保存和归属复核，覆盖持久化完成后的延迟发布、压缩、原 WAL 重启及宿主故障接管。
+
+```powershell
+./scripts/validate.ps1 -Mode StorageMix `
+    -StorageMixRecords 128 -StorageMixValueBytes 4096 `
+    -StorageMixOperations 16 -StorageMixDelayMilliseconds 10 `
+    -OutputDirectory ./validation/storage-mix
+```
+
+`StorageMixCapacityBytes` 默认 16777216（16 MiB）。使用 32 MiB 策略验证超过默认额度的数据：
+
+```powershell
+./scripts/validate.ps1 -Mode StorageMix `
+    -StorageMixRecords 600 -StorageMixValueBytes 32768 `
+    -StorageMixCapacityBytes 33554432 -StorageMixOperations 4 `
+    -OutputDirectory ./validation/storage-mix-large
+```
+
+记录前缀也计入额度，参数超额会明确拒绝。全部副本与调用方使用同一策略，该模式的 `Count` 必须为 1。注入延迟发生在**真实持久化完成后、结果发布前**，不模拟设备写入耗时。
+
+## 阅读报告
+
+输出包含源码指纹、参数、环境、原始日志和摘要。StorageMix 还输出 `storage-mix-report.json` 与可离线交互的 `storage-mix-chart.html`，按阶段展示确认与未知数量、完整延迟样本、堆、goroutine 和 WAL 大小。未知写入只读核对，不自动重发。
+
+报告仅代表记录条件下的有限测量，不证明最大容量、稳定 P99 或无泄漏。WAL 大小不包含独立快照目录。模拟链路和进程崩溃不等于真实运营商波动、物理断电或真实跨地域性能验收；应先选择符合目标部署的规模与时长，再判断适用范围。
