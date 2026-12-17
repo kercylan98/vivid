@@ -30,7 +30,7 @@ export function BenchmarkDataLink() {
     ['learner-query', 'Learner 查询'],
     ['control-routing', '虚拟路由与会话'],
     ['placement', '候选节点排序'],
-    ['cluster-store', '集群 KV'],
+    ['cluster-store', '集群共享存储'],
   ];
   return (
     <span>

@@ -11,7 +11,7 @@ import (
 
 const (
 	snapshotVersion  = 1
-	maxSnapshotBytes = 64 << 20
+	maxSnapshotBytes = 256 << 20 // 覆盖最大保护额度、记录头与协调记录，不代表实际可用容量
 	snapshotHeader   = "VIVIDCS1"
 )
 
@@ -39,6 +39,10 @@ func (s *Store) Snapshot() []byte {
 		data = append(data, key...)
 		data = append(data, record.Value...)
 	}
+	if customStoragePolicy(s.limits) {
+		binary.LittleEndian.PutUint32(data[headerSize:], snapshotVersion+1)
+		data = append(data, encodeStoragePolicy(s.limits)...)
+	}
 	checksum := sha256.Sum256(data[headerSize:])
 	copy(data[len(snapshotHeader):headerSize], checksum[:])
 	return data
@@ -60,10 +64,23 @@ func Restore(data []byte) (*Store, error) {
 	index := binary.LittleEndian.Uint64(payload[4:])
 	count := binary.LittleEndian.Uint32(payload[12:])
 	payload = payload[16:]
-	if version != snapshotVersion || count > maxEntries+maxBusinessEntries || uint64(count)*16 > uint64(len(payload)) {
+	store := &Store{index: index}
+	if version == snapshotVersion+1 {
+		if len(payload) < storagePolicyBytes {
+			return nil, ErrInvalidSnapshot
+		}
+		var err error
+		store.limits, err = decodeStoragePolicy(payload[len(payload)-storagePolicyBytes:])
+		if err != nil || !customStoragePolicy(store.limits) {
+			return nil, ErrInvalidSnapshot
+		}
+		payload = payload[:len(payload)-storagePolicyBytes]
+	} else if version != snapshotVersion {
 		return nil, ErrInvalidSnapshot
 	}
-	store := &Store{index: index}
+	if uint64(count) > uint64(maxEntries+store.storagePolicy().Entries) || uint64(count)*16 > uint64(len(payload)) {
+		return nil, ErrInvalidSnapshot
+	}
 	if count > 0 {
 		store.records = make(map[string]Record, count)
 	}
@@ -89,6 +106,9 @@ func Restore(data []byte) (*Store, error) {
 			return nil, ErrInvalidSnapshot
 		}
 		if strings.HasPrefix(key, virtualStatePrefix) && (!validVirtualState(key, payload[keyBytes:keyBytes+valueBytes]) || binary.LittleEndian.Uint64(payload[keyBytes:keyBytes+8]) >= revision) {
+			return nil, ErrInvalidSnapshot
+		}
+		if strings.HasPrefix(key, virtualStatePrefix) && valueBytes > uint64(virtualStateHeader+store.storagePolicy().ActorStateBytes) {
 			return nil, ErrInvalidSnapshot
 		}
 		if strings.HasPrefix(key, virtualSessionPrefix) {

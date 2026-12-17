@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'Short acceptance, repeated faults, continuous load or three-region drill'
+        description: 'Short acceptance, repeated faults, continuous load, three-region drill or mixed storage'
         type: choice
-        options: [short, soak, load, multiregion]
+        options: [short, soak, load, multiregion, storagemix]
         default: short
       repetitions:
         description: 'Repeat each test (1-100); soak uses at least 20'
@@ -45,6 +45,11 @@ on:
         description: 'Interregion per-frame delay (0-100 ms), jitter is 40%; multiregion profile only'
         type: number
         default: 50
+      storage_mix_scale:
+        description: 'Mixed storage: standard 128 x 4 KiB, expanded 600 x 32 KiB in a 32 MiB group'
+        type: choice
+        options: [standard, expanded]
+        default: standard
 
 permissions:
   contents: read
@@ -85,7 +90,7 @@ jobs:
         env:
           ACCEPTANCE_INPUTS: ${{ toJSON(inputs) }}
         run: |
-          $parameters = @{ profile='short'; repetitions=1; seed='1'; max_procs=2; storage_rounds=8; load_seconds=120; load_actors=8; load_workers=2; region_delay_ms=50 }
+          $parameters = @{ profile='short'; repetitions=1; seed='1'; max_procs=2; storage_rounds=8; load_seconds=120; load_actors=8; load_workers=2; region_delay_ms=50; storage_mix_scale='standard' }
           $requested = $env:ACCEPTANCE_INPUTS | ConvertFrom-Json -AsHashtable
           foreach ($key in $requested.Keys) { $parameters[$key] = $requested[$key] }
           New-Item -ItemType Directory -Force '${{ runner.temp }}/vivid-validation' | Out-Null
@@ -108,6 +113,13 @@ jobs:
           } elseif ($parameters.profile -eq 'multiregion') {
             if ($count -ne 1) { throw 'Multiregion profile requires repetitions=1.' }
             ./scripts/validate.ps1 -Mode MultiRegion -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -RegionDelayMilliseconds ([int]$parameters.region_delay_ms) -TimeoutMinutes 15 -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
+          } elseif ($parameters.profile -eq 'storagemix') {
+            if ($count -ne 1) { throw 'StorageMix profile requires repetitions=1.' }
+            $mix = @{ StorageMixRecords = 128; StorageMixValueBytes = 4096; StorageMixCapacityBytes = 16777216 }
+            if ($parameters.storage_mix_scale -eq 'expanded') {
+              $mix = @{ StorageMixRecords = 600; StorageMixValueBytes = 32768; StorageMixCapacityBytes = 33554432 }
+            }
+            ./scripts/validate.ps1 -Mode StorageMix @mix -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -TimeoutMinutes 15 -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
           } else {
             ./scripts/validate.ps1 -Mode Acceptance -Count $count -Seed $parameters.seed -MaxProcs ([int]$parameters.max_procs) -StorageRounds $rounds -TimeoutMinutes $timeout -OutputDirectory '${{ runner.temp }}/vivid-validation/acceptance'
           }

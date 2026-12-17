@@ -30,7 +30,7 @@ func TestVirtualState_OwnershipSessionAndRevision(t *testing.T) {
 	session, ok := applyVirtualSession(t, store, VirtualSession{Owner: owner, FailureTimeout: time.Second})
 	require.True(t, ok)
 	o.Generation = apply(change.Request(0).Command).Revision
-	data := bytes.Repeat([]byte{3}, MaxVirtualStateBytes)
+	data := bytes.Repeat([]byte{3}, DefaultVirtualStateBytes)
 	command, err := VirtualStateCommand(o, 0, data)
 	require.NoError(t, err)
 	data[0] = 4
@@ -49,7 +49,7 @@ func TestVirtualState_OwnershipSessionAndRevision(t *testing.T) {
 	value, revision, err := ReadVirtualState(command.Key, RaftRuntimeRecord{Record: record, Term: 1, Index: store.Index(), Exists: exists})
 	require.NoError(t, err)
 	require.Equal(t, second.Revision, revision)
-	require.Len(t, value, MaxVirtualStateBytes)
+	require.Len(t, value, DefaultVirtualStateBytes)
 	require.Equal(t, byte(3), value[0])
 	wrong := command
 	wrong.Value = bytes.Clone(command.Value)
@@ -79,7 +79,7 @@ func TestVirtualState_ValidationAndCapacity(t *testing.T) {
 	owner, err := NewVirtualOwner("node.example:9001")
 	require.NoError(t, err)
 	o := VirtualOwnership{Kind: "a", Name: "b/c", Owner: owner, Generation: 2}
-	_, err = VirtualStateCommand(o, 0, make([]byte, MaxVirtualStateBytes+1))
+	_, err = VirtualStateCommand(o, 0, make([]byte, maxVirtualStateBytes+1))
 	require.ErrorIs(t, err, ErrInvalidVirtualState)
 	command, err := VirtualStateCommand(o, 0, nil)
 	require.NoError(t, err)

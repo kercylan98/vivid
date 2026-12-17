@@ -147,7 +147,7 @@ func (s *System) coordinationLearner(id uint64, timeout ...time.Duration) vivid.
 
 // coordinationInitialConfig 为托管与虚拟客户端构造相同启动身份，不从发现视图推导投票权。
 func coordinationInitialConfig(options *vivid.ActorSystemClusterOptions, id uint64) clusterstore.RaftConfig {
-	config := clusterstore.RaftConfig{GroupID: options.Name, NodeID: id, Voters: make([]uint64, 0, len(options.CoordinationMembers)), Learners: slices.Clone(options.CoordinationLearners)}
+	config := clusterstore.RaftConfig{GroupID: options.Name, NodeID: id, Storage: options.Storage, Voters: make([]uint64, 0, len(options.CoordinationMembers)), Learners: slices.Clone(options.CoordinationLearners)}
 	slices.Sort(config.Learners)
 	for member := range options.CoordinationMembers {
 		address, _ := utils.NormalizeRemoteAddress(options.CoordinationMembers[member])

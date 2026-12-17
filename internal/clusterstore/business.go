@@ -51,7 +51,8 @@ func (s *Store) hasCapacity(key string, valueBytes int) bool {
 		entries = 1
 	}
 	if strings.HasPrefix(key, businessPrefix) {
-		return s.businessBytes+delta <= maxBusinessBytes && s.businessEntries+entries <= maxBusinessEntries
+		limits := s.storagePolicy()
+		return valueBytes <= limits.ValueBytes && s.businessBytes+delta <= limits.Bytes && s.businessEntries+entries <= limits.Entries
 	}
 	return s.bytes-s.businessBytes+delta <= maxStateBytes && len(s.records)-s.businessEntries+entries <= maxEntries
 }

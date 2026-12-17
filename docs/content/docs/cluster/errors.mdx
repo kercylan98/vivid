@@ -16,10 +16,10 @@ description: 集群启动、加入与本地查询的实际错误
 | `vivid.ErrorActorSystemNotStarted` | 100005 | 系统启动前查询 |
 | `vivid.ErrorActorSystemStopped` | 100006 | 系统停止后查询 |
 | `vivid.ErrorFutureTimeout` | 110000 | 查询或就绪等待超时；也可作为加入失败的底层原因 |
-| `vivid.ErrorClusterStoreNotEnabled` | 190000 | 未配置协调成员，无法使用集群 KV |
+| `vivid.ErrorClusterStoreNotEnabled` | 190000 | 未配置协调成员，无法使用集群共享存储|
 | `vivid.ErrorClusterStoreUnavailable` | 190001 | 未能完成本次一致性存储操作 |
 | `vivid.ErrorClusterStoreConflict` | 190002 | 键存在性或预期版本不匹配 |
-| `vivid.ErrorClusterStoreCapacity` | 190003 | 业务 KV 状态额度已满 |
+| `vivid.ErrorClusterStoreCapacity` | 190003 | 共享存储状态额度已满 |
 | `vivid.ErrorClusterStoreOverloaded` | 190004 | 存储等待、日志或队列额度不足 |
 | `vivid.ErrorClusterStoreOutcomeUnknown` | 190005 | 写入可能已提交，须核对结果，不可盲目重发 |
 

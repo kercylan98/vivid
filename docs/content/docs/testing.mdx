@@ -51,6 +51,22 @@ func TestEcho(t *testing.T) {
 
 `testkit.New(t, options...)` 接受普通系统配置。创建多个 Kit，配置不同 Remoting 地址及相同业务 Codec，即可测试真实 TCP；集群同样使用现有[集群配置](/docs/cluster/quick-start)。每个 Kit 只清理自己创建的系统，不修改全局时钟或网络。
 
-`kit.System()` 返回正常业务接口，可继续测试 `Ask`、虚拟 Actor、KV、Topic 与可靠投递。启动只保证本地初始化完成；业务和集群请求沿用实际就绪、超时及未知结果语义，不用固定睡眠代替业务应答。
+`kit.System()` 返回正常业务接口，可继续测试 `Ask`、虚拟 Actor、共享存储、Topic 与可靠投递。启动只保证本地初始化完成；业务和集群请求沿用实际就绪、超时及未知结果语义，不用固定睡眠代替业务应答。
 
 默认静默日志和三秒系统停止预算均可通过普通选项覆盖。阻塞且不响应退出的业务仍可能让清理超时，这会作为测试失败报告。
+
+## 共享存储与 Actor 混合负载
+
+仓库提供显式验收入口，在同一真实 TCP/WAL 集群内预填共享数据，同时执行版本更新、Actor 状态保存及归属复核，并覆盖慢持久化完成、压缩、原 WAL 重启和宿主故障接管：
+
+```powershell
+./scripts/validate.ps1 -Mode StorageMix `
+    -StorageMixRecords 128 -StorageMixValueBytes 4096 `
+    -StorageMixOperations 16 -StorageMixDelayMilliseconds 10
+```
+
+输出目录包含源码指纹、环境、原始日志、结构化报告和可离线打开的交互图表。报告按阶段列出各类操作的确认与未知数量、完整延迟样本、实际堆、goroutine 和 WAL 大小。未知写入只读核对，不自动重发。
+
+`-StorageMixCapacityBytes` 设置本次集群的总状态额度，默认 16777216（16 MiB）。例如 `-StorageMixRecords 600 -StorageMixValueBytes 32768 -StorageMixCapacityBytes 33554432` 会预填超过原默认额度的数据，并使用 32 MiB 策略；记录前缀也计入额度，参数超额会明确拒绝。
+
+这些是指定负载下的有限测量，不能据此宣称最大容量、稳定 P99 或无泄漏。注入延迟发生在真实持久化完成后的发布边界，不模拟设备写入耗时；地域链路与分区使用独立的[多地域演练](/docs/cluster/topology/multi-datacenter#部署前验证)。

@@ -21,6 +21,9 @@ func checkInitialRegistration(config RaftConfig, data []byte) error {
 type raftRegistrationAdvance struct{}
 
 func checkStoreRegistration(config RaftConfig, store *Store) error {
+	if store.storagePolicy() != config.Storage.Effective() {
+		return ErrRaftIdentity
+	}
 	if record, exists := store.records[memberRegistrationKey]; exists {
 		if err := checkInitialRegistration(config, record.Value); err != nil {
 			return err

@@ -133,7 +133,7 @@ Ask 的原超时同时覆盖路由与业务应答；即使 Ask 不设置超时�
 
 集群虚拟 Actor 可实现 `OnRestoreVirtualState(data []byte, save vivid.VirtualStateSaver) error`。激活和监督重启时，框架会传入该逻辑身份最后提交的快照。首次激活时 `data` 为 nil，恢复失败时实例不处理业务消息。
 
-在消息回调中调用 `save(data)` 同步提交完整快照，成功后再更新内存并回复。上面的计数器示例使用同一个 WAL 连续运行两次，分别返回 2 和 4。每份快照最多 64 KiB，共享协调存储的 32 MiB 和 65536 条记录额度。容量不足返回 `ErrorVirtualStateCapacity`。
+在消息回调中调用 `save(data)` 同步提交完整快照，成功后再更新内存并回复。上面的计数器示例使用同一个 WAL 连续运行两次，分别返回 2 和 4。默认每份快照最多 64 KiB，可通过集群的 [`ActorStateBytes`](/docs/cluster/store#容量与持久化) 调整；全部状态仍与归属、会话等记录共享协调存储的 32 MiB 和 65536 条记录额度。容量不足返回 `ErrorVirtualStateCapacity`。
 
 旧实例写入会被拒绝。收到 `ErrorVirtualOutcomeUnknown` 时，数据可能已提交，应先核对业务结果，避免重复执行。框架会停止无法继续安全保存状态的实例；若归属释放也未确认，后续新逻辑调用会先核对归属，再取得新代次恢复已提交快照，不重发失败的业务消息。
 

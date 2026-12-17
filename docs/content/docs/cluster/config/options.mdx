@@ -36,6 +36,8 @@ description: ActorSystemClusterOptions 的可用配置、默认值与调用方�
 
 ## 组合配置
 
+`WithActorSystemClusterStorage(vivid.ClusterStorageOptions{...})` 配置集群共享存储与单份虚拟 Actor 状态的保护额度。省略时使用默认值；同一存储历史的副本与调用节点须声明相同策略，具体字段和恢复约束见[集群共享存储](/docs/cluster/store#容量与持久化)。
+
 ```go
 system := bootstrap.NewActorSystem(
     vivid.WithActorSystemRemoting("0.0.0.0:8081", "node2:8081"),

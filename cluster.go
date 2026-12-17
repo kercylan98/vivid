@@ -61,6 +61,7 @@ type ActorSystemClusterOptions struct {
 	CoordinationMembers     map[uint64]string           // 初始登记协调成员，编号跨重启稳定，不根据成员发现自动扩缩容
 	CoordinationLearners    []uint64                    // 初始不投票成员的编号，其余登记成员初始为 voter
 	Coordination            *ClusterCoordinationOptions // 本节点托管协调副本；nil 不托管
+	Storage                 ClusterStorageOptions       // 集群共享存储与虚拟 Actor 状态保护额度，所有成员使用同一声明
 	VirtualActors           *VirtualActorRoutingOptions // 启用虚拟 Actor 逻辑路由；nil 仅本地激活
 }
 
@@ -68,6 +69,9 @@ type ActorSystemClusterOptions struct {
 func (o *ActorSystemClusterOptions) Validate() error {
 	if o == nil {
 		return ErrorIllegalArgument.WithMessage("cluster options are nil")
+	}
+	if err := o.Storage.Validate(); err != nil {
+		return err
 	}
 	if !utils.IsValidClusterLabel(o.Name) {
 		return ErrorIllegalArgument.WithMessage("cluster name must be valid UTF-8, 1 to 128 bytes, without whitespace or control characters")
