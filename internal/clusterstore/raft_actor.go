@@ -407,7 +407,7 @@ func (a *RaftActor) tick(ctx raftRuntimeContext, now time.Time) {
 }
 
 func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) {
-	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
+	beforeRole := a.node.role
 	activity := false
 	if len(data) >= 8 && string(data[:8]) == learnerConfirmationMagic {
 		a.receiveLearnerConfirmation(ctx, data)
@@ -449,15 +449,16 @@ func (a *RaftActor) receive(ctx raftRuntimeContext, data []byte, now time.Time) 
 			a.messages(ctx, out)
 		}
 	}
-	a.finishReceive(ctx, beforeTerm, beforeRole, activity, now)
+	a.finishReceive(ctx, beforeRole, activity, now)
 }
 
-func (a *RaftActor) finishReceive(ctx raftRuntimeContext, beforeTerm uint64, beforeRole RaftRole, activity bool, now time.Time) {
+func (a *RaftActor) finishReceive(ctx raftRuntimeContext, beforeRole RaftRole, activity bool, now time.Time) {
 	a.checkFailure()
 	if a.available() != nil {
 		return
 	}
-	if activity || a.node.hard.Term != beforeTerm || a.node.role != beforeRole {
+	// 只由有效 Leader 活动或已授出的选票续期；拒绝落后候选者时不能因升任期延后本地竞选。
+	if activity {
 		a.resetElection(now)
 	}
 	if a.node.role == RaftLeader && beforeRole != RaftLeader {

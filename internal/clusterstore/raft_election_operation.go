@@ -31,7 +31,7 @@ func (a *RaftActor) prepareCampaignOperation(operation *raftOperation) bool {
 }
 
 func (a *RaftActor) finishElectionOperation(operation *raftOperation) {
-	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
+	beforeRole := a.node.role
 	if a.operations.closing {
 		operation.election.revoked = true
 	}
@@ -42,7 +42,7 @@ func (a *RaftActor) finishElectionOperation(operation *raftOperation) {
 		a.fail(err)
 	}
 	now := time.Now()
-	a.finishReceive(&operation.context, beforeTerm, beforeRole, false, now)
+	a.finishReceive(&operation.context, beforeRole, false, now)
 	if operation.election.campaign && !a.operations.closing {
 		a.resetElection(now)
 		a.schedule(&operation.context)

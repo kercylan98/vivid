@@ -22,7 +22,7 @@ func (a *RaftActor) prepareWireOperation(operation *raftOperation) bool {
 	if !a.sender(&operation.context, packet.From) || !a.node.validMessage(packet) {
 		return true
 	}
-	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
+	beforeRole := a.node.role
 	switch {
 	case raftResponseType(packet.Type) && max(packet.Term, a.node.termHint) > a.node.hard.Term:
 		operation.term, err = a.node.prepareTermResponse(packet)
@@ -40,7 +40,7 @@ func (a *RaftActor) prepareWireOperation(operation *raftOperation) bool {
 		return false
 	}
 	if operation.persistence() == nil {
-		a.finishReceive(&operation.context, beforeTerm, beforeRole, false, time.Now())
+		a.finishReceive(&operation.context, beforeRole, false, time.Now())
 		a.apply(&operation.context)
 		a.checkExecutions(&operation.context)
 		a.checkReads(&operation.context)
@@ -49,19 +49,19 @@ func (a *RaftActor) prepareWireOperation(operation *raftOperation) bool {
 }
 
 func (a *RaftActor) finishCommitOperation(operation *raftOperation) {
-	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
+	beforeRole := a.node.role
 	out, err := a.node.advanceCommitSave(operation.commit)
 	if err == nil {
 		a.messages(&operation.context, out)
 	}
-	a.finishReceive(&operation.context, beforeTerm, beforeRole, false, time.Now())
+	a.finishReceive(&operation.context, beforeRole, false, time.Now())
 	a.apply(&operation.context)
 	a.checkExecutions(&operation.context)
 	a.checkReads(&operation.context)
 }
 
 func (a *RaftActor) finishIncomingOperation(operation *raftOperation) {
-	beforeTerm, beforeRole := a.node.hard.Term, a.node.role
+	beforeRole := a.node.role
 	var out []RaftMessage
 	var err error
 	activity := false
@@ -74,7 +74,7 @@ func (a *RaftActor) finishIncomingOperation(operation *raftOperation) {
 	if err == nil {
 		a.messages(&operation.context, out)
 	}
-	a.finishReceive(&operation.context, beforeTerm, beforeRole, activity, time.Now())
+	a.finishReceive(&operation.context, beforeRole, activity, time.Now())
 	a.apply(&operation.context)
 	a.checkExecutions(&operation.context)
 	a.checkReads(&operation.context)
