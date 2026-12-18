@@ -361,6 +361,8 @@ func TestVirtualCluster_PublicThreeNodeLeaderChange(t *testing.T) {
 	for _, s := range []*System{n.systems[1], n.systems[2], n.systems[3], owner, caller} {
 		require.NoError(t, s.clusterReady(5*time.Second).Wait())
 	}
+	// 成员加入完成后，另行确认两个业务入口的控制链路与宿主会话；不重试任何业务投递。
+	waitVirtualControlReady(t, owner, caller)
 	identity := caller.Cluster().VirtualRef("worker", "one")
 	first, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)

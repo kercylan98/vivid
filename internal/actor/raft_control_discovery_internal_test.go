@@ -108,13 +108,23 @@ func TestRaftControlDiscovery_SharesBudgetPastSilentNonReplicas(t *testing.T) {
 	require.NoError(t, err)
 	configuration, err := admin.Configuration(time.Second).Result()
 	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		_, err := admin.ChangeMembers(vivid.CoordinationConfigurationChange{ExpectedVersion: configuration.Stable.Version, Voters: []uint64{4}, Learners: []uint64{1}}).Result()
-		if errors.Is(err, vivid.ErrorCoordinationLearnerNotReady) {
-			return false
+	// 只重试明确未提案的学习者未就绪；旧 Leader 被移出 voter 后可能先失去回执。
+	// 同步等待本次提案结束，未知结果只读核对目标的最终配置，不再次提出变更。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err = admin.ChangeMembers(vivid.CoordinationConfigurationChange{ExpectedVersion: configuration.Stable.Version, Voters: []uint64{4}, Learners: []uint64{1}}).Result()
+		if !errors.Is(err, vivid.ErrorCoordinationLearnerNotReady) || !time.Now().Before(deadline) {
+			break
 		}
-		require.NoError(t, err)
-		return true
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		require.ErrorIs(t, err, vivid.ErrorCoordinationOutcomeUnknown)
+	}
+	require.Eventually(t, func() bool {
+		current, err := target.coordinationConfiguration(time.Second).Result()
+		return err == nil && current.Pending == nil && current.Stable.Version == configuration.Stable.Version+1 &&
+			slices.Equal(current.Stable.Voters, []uint64{4}) && slices.Equal(current.Stable.Learners, []uint64{1})
 	}, 5*time.Second, 20*time.Millisecond)
 	waitCoordinationLeader(t, target)
 	result, err := target.Ask(target.coordinationRef, clusterstore.RaftRuntimeExecute{Command: clusterstore.Command{Operation: clusterstore.Put, Key: "discovery-budget", Value: []byte("preserved")}}, time.Second).Result()
