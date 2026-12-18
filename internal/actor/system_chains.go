@@ -1,6 +1,7 @@
 package actor
 
 import (
+	"fmt"
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/chain"
 	"github.com/kercylan98/vivid/internal/clusterstore"
@@ -20,6 +21,7 @@ import (
 	"github.com/kercylan98/vivid/internal/virtual"
 	"github.com/kercylan98/vivid/pkg/metrics"
 	"github.com/kercylan98/vivid/pkg/ves"
+	"reflect"
 )
 
 const (
@@ -185,6 +187,17 @@ func (c *systemChains) initializeRemoting(system *System) chain.Chain {
 	})
 }
 
+func (c *systemChains) validateVirtualActorRegistrations(system *System) chain.Chain {
+	return chain.ChainFN(func() error {
+		for kind, registration := range system.options.VirtualActors {
+			if err := validateVirtualActorRegistration(kind, registration); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (c *systemChains) validateVirtualActors(system *System) chain.Chain {
 	return chain.ChainFN(func() error {
 		options := system.virtualCoordinator.options
@@ -193,6 +206,33 @@ func (c *systemChains) validateVirtualActors(system *System) chain.Chain {
 		}
 		return nil
 	})
+}
+
+// 只在启动校验配置，不调用工厂或 Codec；自定义登记的 panic 同样结束本次启动。
+func validateVirtualActorRegistration(kind string, registration vivid.VirtualActorRegistration) (err error) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			if cause, ok := failure.(error); ok {
+				err = vivid.ErrorIllegalArgument.With(cause)
+			} else {
+				err = vivid.ErrorIllegalArgument.WithMessage(fmt.Sprintf("virtual actor registration validation panicked (%T)", failure))
+			}
+		}
+	}()
+	if registration == nil {
+		return vivid.ErrorIllegalArgument.WithMessage("virtual actor registration must not be nil")
+	}
+	value := reflect.ValueOf(registration)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		if value.IsNil() {
+			return vivid.ErrorIllegalArgument.WithMessage("virtual actor registration must not be nil")
+		}
+	}
+	if kind != registration.Kind() {
+		return vivid.ErrorIllegalArgument.WithMessage("virtual actor registration kind does not match its map key")
+	}
+	return registration.Validate()
 }
 
 func (c *systemChains) initializeCluster(system *System) chain.Chain {

@@ -21,10 +21,12 @@ type VirtualActorOwnership struct {
 	OwnerInstanceID [16]byte // 区分同地址的不同托管会话，不用于判断新旧
 }
 
-// VirtualActorProvider 按逻辑身份创建虚拟 Actor；首次激活、钝化后激活及重启均调用此接口。
-// 不同身份可以并行初始化，返回值必须是有效的非 nil Actor。
-type VirtualActorProvider interface {
-	Provide(kind, name string) Actor
+// VirtualActorRegistration 是类型化注册的运行时视图，由 WithActorSystemVirtualActor 创建。
+// 业务工厂只接收自己的业务键；此视图供系统组合与配置校验使用。
+type VirtualActorRegistration interface {
+	Kind() string
+	Validate() error
+	Provide(name string) (Actor, error)
 }
 
 // StatefulVirtualActor 在集群激活和监督重启时恢复最近一次提交的快照，失败时不接收消息。
@@ -37,11 +39,6 @@ type StatefulVirtualActor interface {
 // VirtualStateSaver 同步提交当前逻辑身份的完整快照，默认最多 64 KiB，可由集群存储策略调整。
 // 返回 ErrorVirtualOutcomeUnknown 时写入可能已经生效，应重新激活并核对业务结果。
 type VirtualStateSaver func(data []byte) error
-
-// VirtualActorProviderFN 以函数实现 VirtualActorProvider。
-type VirtualActorProviderFN func(kind, name string) Actor
-
-func (fn VirtualActorProviderFN) Provide(kind, name string) Actor { return fn(kind, name) }
 
 // VirtualActorOptions 配置本系统内的按需激活与空闲钝化。
 type VirtualActorOptions struct {

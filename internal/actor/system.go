@@ -329,6 +329,7 @@ func (s *System) Start() error {
 		// 回滚前解除组件的启动等待，避免停止流程等待尚未结束的 Start。
 		defer close(availableSignal)
 		return chain.New(chain.WithContext(s.options.Context)).
+			Append(systemChains.validateVirtualActorRegistrations(s)).
 			Append(systemChains.initializeCodec(s)).
 			Append(systemChains.spawnGuardActor(s)).
 			Append(systemChains.initializeMetrics(s)).

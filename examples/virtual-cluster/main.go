@@ -72,6 +72,7 @@ func run() (err error) {
 	path := flag.String("path", "node.wal", "协调节点 WAL 路径，父目录须已存在")
 	create := flag.Bool("create", false, "首次创建；恢复已有文件时不指定")
 	flag.Parse()
+	counters := vivid.NewVirtualActorKind[string]("counter")
 	register := vivid.WithActorSystemMessageRegister(vivid.MessageRegisterFN(func(registry vivid.MessageRegistry) {
 		registry.RegisterMessage("counter", new(counterMessage))
 	}))
@@ -81,9 +82,9 @@ func run() (err error) {
 			vivid.WithActorSystemClusterCoordinationMembers(members),
 			vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: 1, Path: *path, Create: *create}),
 			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{})),
-		vivid.WithActorSystemVirtualActorProvider("counter", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
-			return new(counter)
-		})))
+		vivid.WithActorSystemVirtualActor(counters, func(name string) (*counter, error) {
+			return new(counter), nil
+		}))
 	if err = owner.Start(); err != nil {
 		return err
 	}
@@ -118,7 +119,11 @@ func run() (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, client.Stop(5*time.Second)) }()
-	result, err := client.Ask(client.Cluster().VirtualRef("counter", "one"), &counterMessage{Delta: 2}, 5*time.Second).Result()
+	ref, err := counters.Ref(client.Cluster(), "one")
+	if err != nil {
+		return err
+	}
+	result, err := client.Ask(ref, &counterMessage{Delta: 2}, 5*time.Second).Result()
 	if err != nil {
 		return err
 	}
@@ -134,7 +139,7 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	ownership, err := clientAdmin.LookupOwnership("counter", "one").Result()
+	ownership, err := clientAdmin.LookupOwnership(counters.Kind(), "one").Result()
 	if err != nil {
 		return err
 	}
@@ -142,7 +147,7 @@ func run() (err error) {
 	if err := admin.DrainVirtualActors(5 * time.Second); err != nil {
 		return err
 	}
-	ownership, err = clientAdmin.LookupOwnership("counter", "one").Result()
+	ownership, err = clientAdmin.LookupOwnership(counters.Kind(), "one").Result()
 	if err != nil {
 		return err
 	}

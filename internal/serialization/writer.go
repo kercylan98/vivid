@@ -7,15 +7,24 @@ import (
 )
 
 type Writer struct {
-	buf []byte
-	err error
+	buf          []byte
+	err          error
+	options      WriterOptions
+	depth        uint32
+	elements     uint64
+	canonicalKey bool // 仅 map 键的反射编码规范化浮点零并拒绝 NaN。
 }
 
 // NewWriter 创建独立的字段写入器。
-func NewWriter() *Writer { return &Writer{} }
+func NewWriter(options ...WriterOptions) *Writer {
+	w := &Writer{}
+	w.configure(options)
+	return w
+}
 
-func GetWriter() *Writer {
+func GetWriter(options ...WriterOptions) *Writer {
 	w := writerPool.Get().(*Writer)
+	w.configure(options)
 	return w
 }
 
@@ -23,6 +32,10 @@ func PutWriter(w *Writer) {
 	// 已返回的字节可能仍被网络层持有，只复用 Writer，不复用底层缓冲区。
 	w.buf = nil
 	w.err = nil
+	w.options = WriterOptions{}
+	w.depth = 0
+	w.elements = 0
+	w.canonicalKey = false
 	writerPool.Put(w)
 }
 
@@ -31,7 +44,14 @@ func (w *Writer) Bytes() []byte { return w.buf }
 func (w *Writer) Err() error    { return w.err }
 
 func (w *Writer) ensure(n int) {
-	if w.err != nil || cap(w.buf)-len(w.buf) >= n {
+	if w.err != nil {
+		return
+	}
+	if limit := w.options.Limits.MaxBytes; limit != 0 && (uint64(n) > limit || uint64(len(w.buf)) > limit-uint64(n)) {
+		w.encodeLimit("bytes", limit)
+		return
+	}
+	if cap(w.buf)-len(w.buf) >= n {
 		return
 	}
 	need := len(w.buf) + n

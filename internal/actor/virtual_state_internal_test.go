@@ -41,7 +41,7 @@ func (w *snapshotWorker) OnReceive(ctx vivid.ActorContext) {
 func TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite(t *testing.T) {
 	n, members := newFailoverNetwork(t)
 	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: 2 * time.Second, HeartbeatInterval: 200 * time.Millisecond, FailureTimeout: time.Second}
-	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) })
+	provider := virtualActorTestFactory(func(string, string) vivid.Actor { return new(snapshotWorker) })
 	a := newFailoverSystem(t, n, 4, options, provider)
 	b := newFailoverSystem(t, n, 5, options, provider)
 	caller := newFailoverSystem(t, n, 6, options, nil)
@@ -148,7 +148,7 @@ func TestVirtualState_RestartAndPassivation(t *testing.T) {
 	unsupported := errors.New("unsupported snapshot")
 	var broken atomic.Bool
 	restored := make(chan *snapshotWorker, 4)
-	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	provider := virtualActorTestFactory(func(string, string) vivid.Actor {
 		w := new(snapshotWorker)
 		if broken.Load() {
 			w.restoreErr = unsupported
@@ -218,7 +218,7 @@ func TestVirtualState_UnknownCommitRetiresInstance(t *testing.T) {
 	// 仅丢失状态提交回执，测试期间不触发续约。
 	client.session.interval, client.session.failureTimeout = time.Minute, 5*time.Minute
 	// 正常激活与保存共用生命周期预算；故障由已提交回执后的取消触发，不用短超时覆盖真实 WAL 初始化。
-	s := newOwnedVirtualSystem(t, client, 3*time.Second, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) }), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
+	s := newOwnedVirtualSystem(t, client, 3*time.Second, virtualActorTestFactory(func(string, string) vivid.Actor { return new(snapshotWorker) }), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
 	ref := s.Cluster().VirtualRef("worker", "one")
 	require.NoError(t, s.Ask(ref, func(*snapshotWorker) {}, 3*time.Second).Wait())
 	state := waitVirtualMailbox(t, s, "one").state

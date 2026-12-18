@@ -29,7 +29,7 @@ func BenchmarkVirtualPlacementTCP(b *testing.B) {
 			waitCoordinationLeader(b, control)
 			options := virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members}
 			owner := publicVirtualSystem(b, newAddress(), testVirtualRoutingOption(options),
-				vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+				withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 					return vivid.ActorFN(func(ctx vivid.ActorContext) {
 						if _, ok := ctx.Message().(*Ref); ok {
 							ctx.Reply(ctx.Ref())

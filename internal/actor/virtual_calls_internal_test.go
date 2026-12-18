@@ -15,7 +15,7 @@ import (
 
 func newVirtualCallsSystem(t *testing.T, receive vivid.Behavior) *System {
 	t.Helper()
-	s := NewSystem(vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return vivid.ActorFN(receive) })))
+	s := NewSystem(withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor { return vivid.ActorFN(receive) })))
 	require.NoError(t, s.Start())
 	t.Cleanup(func() {
 		if !s.requestsStopped() {
@@ -204,7 +204,7 @@ func TestVirtualCalls_TCPAcrossOwnershipMigration(t *testing.T) {
 	address := admissionSystemAddress(t)
 	options := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), address)
 	seen := make(chan string, 8)
-	provider := vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	provider := withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			if payload, ok := ctx.Message().(*Ref); ok {
 				seen <- payload.GetPath()

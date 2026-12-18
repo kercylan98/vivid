@@ -21,7 +21,7 @@ func BenchmarkVirtualClusterTCPAsk(b *testing.B) {
 	}
 	o := coordinationTestOptions(filepath.Join(b.TempDir(), "node.wal"), addresses[0])
 	owner := publicVirtualSystem(b, addresses[0], testCoordinationOption(o), testVirtualRoutingOption(virtualClusterTestOptions{}),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				if _, ok := ctx.Message().(*Ref); ok {
 					ctx.Reply(ctx.Ref())

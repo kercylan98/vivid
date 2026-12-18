@@ -210,6 +210,34 @@ Reader/Writer 用于读写消息字段，也可通过 `vivid.NewWriter()` 和 `v
 
 读取期间不要修改输入缓冲，解码后的字符串和字节切片可独立使用。Reader 会复用目标切片的容量，需要保留旧值时应使用新目标或复制数据。Writer.Bytes 返回当前缓冲的视图，继续写入可能改变已有视图。Reader/Writer 实例不可并发使用。
 
+### 确定性编码与写入预算
+
+`NewWriter()` 默认不固定 map 顺序；需要重复得到相同输出时，显式开启确定性编码：
+
+```go
+writer := vivid.NewWriter(vivid.WriterOptions{
+    Deterministic: true,
+    Limits: vivid.EncodeLimits{
+        MaxDepth:    32,
+        MaxElements: 100_000,
+        MaxBytes:    1 << 20,
+    },
+})
+writer.Write(map[string]int64{"west": 2, "east": 1})
+if err := writer.Err(); err != nil {
+    return err
+}
+data := writer.Bytes()
+```
+
+确定性模式递归按键的编码字节排列 map，不采用字符串或数值的自然顺序：字符串编码包含长度前缀，有符号整数保留大端补码表示。字段格式保持不变，现有 Reader 无需新增选项或改变格式；结构体字段布局及其他输入值也必须一致。
+
+反射编码的 map 键及其复合字段遇到 NaN 时返回 `ErrNonCanonicalMapKey`，浮点负零规范化为正零；不同键编码成相同字节时也会拒绝。自定义 MessageCodec 仍须自行保证字节确定且无歧义；框架无法证明这些性质，也不会重新排列回调直接写入的字节。
+
+`EncodeLimits` 覆盖同一 Writer 的全部写入：`MaxDepth` 限制嵌套层数；`MaxElements` 累计统计 map 条目和切片、数组元素，字节切片除外；`MaxBytes` 限制编码输出字节数，包含字符串和字节切片。超限通过 `errors.Is(err, vivid.ErrEncodeLimit)` 判断。首次错误后停止后续写入，已经写出的字节是不完整结果，应丢弃。输出字节上限不等同于堆内存、自定义回调分配或进程总内存上限。
+
+普通 Writer 的零预算字段表示不限；确定性模式未指定深度或元素预算时，分别使用 64 层和 `1 << 20` 个元素，输出字节数仍需显式配置才受限。多份 `WriterOptions` 以最后一份为准。编码选项只作用于该 Writer，不会为全部 Remoting 流量开启确定性编码。
+
 ### 解码资源预算
 
 Reader 默认限制解码资源，避免异常输入引起过深嵌套或大量内存申请：

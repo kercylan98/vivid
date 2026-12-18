@@ -47,7 +47,7 @@ func TestVirtualObservation_TCPColdAndCachedRoute(t *testing.T) {
 	saves := make(chan error, 2)
 	_, ownerClient := newRoutedOwner(t, n, 4, make(chan routedObservation, 2), func(s *System, _ *virtualOwnershipClient) {
 		install(s, ownerObserver)
-		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return &observationStateWorker{trace: traces, saved: saves} })
+		s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor { return &observationStateWorker{trace: traces, saved: saves} }))
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil, func(s *System) { install(s, callerObserver) })
 	client := remoteOwnershipClient(t, caller, n)

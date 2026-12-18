@@ -100,7 +100,7 @@ func (m *virtualIngressMailbox) activate(envelope vivid.Envelop, request *virtua
 		return
 	}
 	key := virtualKey{request.Kind, request.Name}
-	provider := v.system.options.VirtualActorProviders[key.kind]
+	registration := v.system.options.VirtualActors[key.kind]
 	v.mu.Lock()
 	entry := v.entries[key]
 	switch {
@@ -114,7 +114,7 @@ func (m *virtualIngressMailbox) activate(envelope vivid.Envelop, request *virtua
 		status = virtual.ActivationUnavailable
 	case v.ownerSessionFenced():
 		status = virtual.ActivationUnavailable
-	case provider == nil:
+	case registration == nil:
 		status = virtual.ActivationUnavailable
 	case v.pending >= v.options.PendingMessageLimit:
 		status = virtual.ActivationOverloaded
@@ -133,7 +133,7 @@ func (m *virtualIngressMailbox) activate(envelope vivid.Envelop, request *virtua
 		status = virtual.ActivationUnavailable
 	default:
 		if entry == nil {
-			entry = newVirtualActivation(key, provider)
+			entry = newVirtualActivation(key, registration)
 			trace, requestID, messageID := envelopObservation(envelope)
 			entry.observation = virtualObservation{trace, requestID, messageID}
 			v.entries[key] = entry

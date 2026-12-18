@@ -72,7 +72,7 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 		system := NewSystem(vivid.WithActorSystemRemoting(callerAddress), vivid.WithActorSystemLogger(&loggerProbe{}),
 			testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": callerAddress}}),
 			vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterSeeds(targetAddress)),
-			vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(_, _ string) vivid.Actor { return vivid.ActorFN(virtualReply) })))
+			withVirtualActorForTest("worker", virtualActorTestFactory(func(_, _ string) vivid.Actor { return vivid.ActorFN(virtualReply) })))
 		system.remotingEnvelopHandler = &controlEnvelopHandler{NetworkEnvelopHandler: system.remotingEnvelopHandler, hold: func(request probeRequest) bool {
 			if response, ok := request.message.(*clusterstore.RaftControlResponse); ok && response.Operation == clusterstore.RaftControlExecute && drop.Load() {
 				dropped.Add(1)

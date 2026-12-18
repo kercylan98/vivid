@@ -108,9 +108,9 @@ func TestMailboxAdmission_VirtualLocalAndRoutedBackpressure(t *testing.T) {
 				require.NoError(t, s.Start())
 				t.Cleanup(func() { _ = s.Stop(3 * time.Second) })
 			}
-			s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+			s.options.VirtualActors = map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 				return vivid.NewFixedOptionActor(vivid.ActorFN(virtualReply), vivid.WithActorMailboxCapacity(1))
-			})}
+			}))}
 			ref := s.Cluster().VirtualRef("worker", "one")
 			require.NoError(t, s.Ask(ref, 1).Wait())
 			m := waitVirtualMailbox(t, s, "one")

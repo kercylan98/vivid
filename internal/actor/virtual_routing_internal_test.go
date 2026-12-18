@@ -37,7 +37,7 @@ func newRoutedOwner(t *testing.T, n *raftRuntimeNetwork, id uint64, seen chan ro
 		// 正常激活包含会话、归属和准入的真实 TCP/WAL，短预算仅由故障用例单独设置。
 		require.NoError(t, s.virtualCoordinator.configureOwnership(client, 2*time.Second))
 		s.virtualCoordinator.options.IdleTimeout = time.Hour
-		s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		s.options.VirtualActors = map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				virtualReply(ctx)
 				if payload, ok := ctx.Message().(*Ref); ok {
@@ -45,7 +45,7 @@ func newRoutedOwner(t *testing.T, n *raftRuntimeNetwork, id uint64, seen chan ro
 					ctx.Reply(payload)
 				}
 			})
-		})}
+		}))}
 		for _, configure := range prepare {
 			configure(s, client)
 		}
@@ -183,7 +183,7 @@ func newControlledRouteSystem(t *testing.T, limit int, validate func(context.Con
 	s := NewSystem(vivid.WithActorSystemVirtualActorOptions(vivid.VirtualActorOptions{ActivationConcurrency: 1, PendingMessageLimit: limit, IdleTimeout: time.Hour}),
 		vivid.WithActorSystemRemoting(admissionSystemAddress(t)),
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor { return vivid.ActorFN(virtualReply) })))
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor { return vivid.ActorFN(virtualReply) })))
 	owner, err := clusterstore.NewVirtualOwner(s.options.RemotingAdvertiseAddress)
 	if err != nil {
 		t.Fatal(err)

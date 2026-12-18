@@ -11,7 +11,7 @@ import (
 
 func TestRetirement_ObservesDrainWithoutChangingAdmission(t *testing.T) {
 	killed, release := make(chan struct{}), make(chan struct{})
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch ctx.Message().(type) {
 			case int:

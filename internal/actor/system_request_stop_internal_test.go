@@ -28,7 +28,7 @@ func requireStoppedRequest(t *testing.T, request interface {
 func TestSystem_RequestsAfterStop(t *testing.T) {
 	var activations atomic.Int32
 	system := NewTestSystem(t, vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			activations.Add(1)
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {})
 		})),

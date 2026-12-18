@@ -180,7 +180,7 @@ func TestVirtualPlacement_TCPRebalanceAfterPreferredCenterJoins(t *testing.T) {
 			vivid.WithActorSystemClusterCoordinationMembers(o.Members),
 			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{PreferredDataCenters: map[string]string{"worker": "east"}, RebalanceInterval: 40 * time.Millisecond}))
 	}
-	provider := vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) }))
+	provider := withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor { return new(snapshotWorker) }))
 	west := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"), provider)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"))
 	waitPlacementMembers(t, caller, west.Ref().GetAddress())
@@ -222,7 +222,7 @@ func TestVirtualPlacement_TCPRebalanceContinuesAfterActivationLoss(t *testing.T)
 			}))
 	}
 	var activated atomic.Int32
-	provider := vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	provider := withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 		activated.Add(1)
 		return new(snapshotWorker)
 	}))
@@ -357,7 +357,7 @@ func TestVirtualPlacement_TCPAutomaticActivationAndDrain(t *testing.T) {
 	control := publicVirtualSystem(t, address, testCoordinationOption(o))
 	waitCoordinationLeader(t, control)
 	var provided atomic.Int32
-	provider := vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	provider := withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 		provided.Add(1)
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			if _, ok := ctx.Message().(*Ref); ok {
@@ -402,7 +402,7 @@ func TestVirtualPlacement_TCPLateDiscoveryAndUnknownActivation(t *testing.T) {
 			control := publicVirtualSystem(t, address, testCoordinationOption(o))
 			waitCoordinationLeader(t, control)
 			var provided, business atomic.Int32
-			provider := vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+			provider := withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 				provided.Add(1)
 				return vivid.ActorFN(func(ctx vivid.ActorContext) {
 					if _, ok := ctx.Message().(*Ref); ok {

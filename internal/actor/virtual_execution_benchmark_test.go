@@ -61,7 +61,7 @@ func TestOwnedVirtual_ExecutionConditionDoesNotCacheAuthorization(t *testing.T) 
 	require.NoError(t, listener.Close())
 	options := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), address)
 	system := publicVirtualSystem(t, address, testCoordinationOption(options), testVirtualRoutingOption(virtualClusterTestOptions{}),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) })))
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) })))
 	waitCoordinationLeader(t, system)
 	result, err := system.Ask(system.Cluster().VirtualRef("worker", "one"), 1).Result()
 	require.NoError(t, err)
@@ -97,7 +97,7 @@ func BenchmarkVirtualActorRoundTripTCP(b *testing.B) {
 	routing := testVirtualRoutingOption(virtualClusterTestOptions{GroupID: options.GroupID, Members: options.Members,
 		FirstCandidates: map[string]string{"worker": addresses[1]}, GossipInterval: 200 * time.Millisecond})
 	owner := publicVirtualSystem(b, addresses[1], routing,
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				if _, ok := ctx.Message().(*Ref); ok {
 					ctx.Reply(ctx.Ref())

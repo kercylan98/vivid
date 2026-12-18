@@ -177,10 +177,8 @@ type ActorSystemOptions struct {
 	// SupervisionStrategy 指定 ActorSystem 默认的监督策略。
 	SupervisionStrategy SupervisionStrategy
 
-	// VirtualActorProviders 指定虚拟 Actor 的提供者。
-	//
-	// 其中 key 为虚拟 Actor 的种类，value 为 VirtualActorProvider。
-	VirtualActorProviders map[string]VirtualActorProvider
+	// VirtualActors 按逻辑种类保存类型化注册，由 WithActorSystemVirtualActor 配置。
+	VirtualActors map[string]VirtualActorRegistration
 
 	// VirtualActorOptions 配置虚拟 Actor 的激活并发、等待容量和空闲钝化。
 	VirtualActorOptions VirtualActorOptions
@@ -404,28 +402,6 @@ func WithActorSystemCodec(codec Codec) ActorSystemOption {
 			panic("ActorSystem Codec (WithActorSystemCodec) must not be nil: required for cross-network message serialization or register custom message readers/writers with WithActorSystemMessageRegister.")
 		}
 		opts.RemotingCodec = codec
-	}
-}
-
-// WithActorSystemVirtualActorProvider 返回一个 ActorSystemOption，用于配置虚拟 Actor 的提供者。
-//
-// 参数：
-//   - kind: 虚拟 Actor 的种类。
-//   - provider: 虚拟 Actor 的提供者。
-//
-// 如果 kind 已存在，将会发生 panic。
-func WithActorSystemVirtualActorProvider(kind string, provider VirtualActorProvider) ActorSystemOption {
-	return func(opts *ActorSystemOptions) {
-		if provider == nil {
-			return
-		}
-		if opts.VirtualActorProviders == nil {
-			opts.VirtualActorProviders = make(map[string]VirtualActorProvider)
-		}
-		if _, ok := opts.VirtualActorProviders[kind]; ok {
-			panic("virtual actor provider already exists for kind: " + kind)
-		}
-		opts.VirtualActorProviders[kind] = provider
 	}
 }
 

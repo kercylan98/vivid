@@ -91,7 +91,7 @@ func TestClusterBackup_PublicStartRestoresBusiness(t *testing.T) {
 	start := func(options *vivid.ActorSystemClusterOptions) vivid.PrimaryActorSystem {
 		system := bootstrap.NewActorSystem(vivid.WithActorSystemRemoting(options.CoordinationMembers[1]),
 			vivid.WithActorSystemClusterOptions(func(destination *vivid.ActorSystemClusterOptions) { *destination = *options }),
-			vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(backupStateWorker) })))
+			vivid.WithActorSystemVirtualActor(vivid.NewVirtualActorKind[string]("worker"), func(string) (vivid.Actor, error) { return new(backupStateWorker), nil }))
 		require.NoError(t, system.Start())
 		t.Cleanup(func() {
 			err := system.Stop(5 * time.Second)

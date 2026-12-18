@@ -35,20 +35,33 @@ type virtualDelivery struct {
 }
 
 type virtualActivation struct {
-	observation virtualObservation // 首次触发激活的值身份，后续排队请求不改写
-	key         virtualKey
-	provider    vivid.ActorProvider
-	mailbox     *virtualMailbox
-	queue       []virtualDelivery
-	creating    bool
-	ownership   *virtualOwnershipState
-	activating  []virtualRouteDelivery // 只等待初始化与归属复核，不持有业务消息
+	observation  virtualObservation // 首次触发激活的值身份，后续排队请求不改写
+	key          virtualKey
+	registration vivid.VirtualActorRegistration
+	mailbox      *virtualMailbox
+	queue        []virtualDelivery
+	creating     bool
+	ownership    *virtualOwnershipState
+	activating   []virtualRouteDelivery // 只等待初始化与归属复核，不持有业务消息
 }
 
-func newVirtualActivation(key virtualKey, provider vivid.VirtualActorProvider) *virtualActivation {
-	return &virtualActivation{key: key, provider: vivid.ActorProviderFN(func() vivid.Actor {
-		return provider.Provide(key.kind, key.name)
-	})}
+func newVirtualActivation(key virtualKey, registration vivid.VirtualActorRegistration) *virtualActivation {
+	return &virtualActivation{key: key, registration: registration}
+}
+
+// provide 在首次构造与重启中共用失败边界，保留 panic(error) 的原始原因。
+func (a *virtualActivation) provide() (actor vivid.Actor, err error) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			actor = nil
+			if cause, ok := failure.(error); ok {
+				err = fmt.Errorf("virtual actor provider panicked: %w", cause)
+			} else {
+				err = fmt.Errorf("virtual actor provider panicked (%T)", failure)
+			}
+		}
+	}()
+	return a.registration.Provide(a.key.name)
 }
 
 // virtualCoordinator 只协调本系统的逻辑身份与物理实例，不保存业务 ActorContext 供外部调用。
@@ -118,8 +131,8 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 	if key.kind == "" || key.name == "" {
 		return vivid.ErrorIllegalArgument.WithMessage("virtual actor kind and name are required")
 	}
-	provider := v.system.options.VirtualActorProviders[key.kind]
-	if provider == nil {
+	registration := v.system.options.VirtualActors[key.kind]
+	if registration == nil {
 		return vivid.ErrorVirtualActorProviderNotFound.WithMessage(key.kind)
 	}
 	v.mu.Lock()
@@ -147,7 +160,7 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 		if len(v.entries) >= v.options.ActivationLimit {
 			return vivid.ErrorVirtualActivationLimitReached
 		}
-		entry = newVirtualActivation(key, provider)
+		entry = newVirtualActivation(key, registration)
 		entry.observation = virtualObservation{delivery.trace, delivery.requestID, delivery.messageID}
 		v.entries[key] = entry
 		v.waiting = append(v.waiting, entry)
@@ -214,7 +227,11 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 			return
 		}
 	}
-	actor := entry.provider.Provide()
+	actor, err := entry.provide()
+	if err != nil {
+		err = vivid.ErrorActorSpawnFailed.With(err)
+		return
+	}
 	if actor == nil {
 		err = vivid.ErrorActorSpawnFailed.WithMessage("virtual actor provider returned nil")
 		return
@@ -241,10 +258,9 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 			}
 			return nil
 		}
-		// 业务固定选项仍生效；物理名称与重启 Provider 由虚拟激活统一管理。
+		// 业务固定选项仍生效；物理名称由激活管理，重启直接使用逻辑身份绑定的虚拟工厂。
 		initializer.options = append(initializer.options,
 			vivid.WithActorName(fmt.Sprintf("@virtual-%d", actorIncrementId.Add(1))),
-			vivid.WithActorProvider(entry.provider),
 		)
 		initializer.mailboxFactory = func(ctx *Context) vivid.Mailbox {
 			m := &virtualMailbox{coordinator: v, entry: entry, ctx: ctx, state: state, lastActivity: time.Now()}

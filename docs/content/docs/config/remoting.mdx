@@ -210,6 +210,34 @@ The first error is retained and subsequent reads/writes stop. Fields read before
 
 Do not modify input buffers while reading. Decoded strings and byte slices can be used independently. Reader reuses destination slice capacity; use a fresh destination or copy data to preserve old values. Writer.Bytes returns a view of its current buffer, which later writes may change. Reader/Writer instances are not safe for concurrent use.
 
+### Deterministic encoding and write budgets
+
+`NewWriter()` does not impose a deterministic map order. For repeatable output, enable deterministic encoding explicitly:
+
+```go
+writer := vivid.NewWriter(vivid.WriterOptions{
+    Deterministic: true,
+    Limits: vivid.EncodeLimits{
+        MaxDepth:    32,
+        MaxElements: 100_000,
+        MaxBytes:    1 << 20,
+    },
+})
+writer.Write(map[string]int64{"west": 2, "east": 1})
+if err := writer.Err(); err != nil {
+    return err
+}
+data := writer.Bytes()
+```
+
+Deterministic mode orders maps recursively by their encoded key bytes. This is not natural string or numeric order: string encodings include a length prefix, and signed integers retain their big-endian two's-complement representation. The field format is preserved, so the existing Reader needs no option or format change. Struct field layouts and all other input values must also match.
+
+For reflection-encoded map keys, including fields inside composite keys, NaNs return `ErrNonCanonicalMapKey` and floating-point negative zero is normalized to positive zero. Distinct keys with identical encoded bytes are also rejected. Custom MessageCodec implementations remain responsible for deterministic, unambiguous bytes themselves; the framework cannot prove those properties or reorder bytes a callback writes directly.
+
+`EncodeLimits` applies across all writes on one Writer: `MaxDepth` limits nesting; `MaxElements` counts map entries and slice/array elements cumulatively, excluding byte slices; `MaxBytes` limits encoded output bytes, including strings and byte slices. Match budget failures with `errors.Is(err, vivid.ErrEncodeLimit)`. The first error stops subsequent writes, and any bytes already written form an incomplete result that must be discarded. The output byte limit does not bound heap usage, custom-callback allocations, or total process memory.
+
+Zero limit fields are unlimited for ordinary Writers. Deterministic mode fills unspecified depth and element limits with 64 and `1 << 20` respectively; its output byte limit remains unlimited unless configured. Multiple `WriterOptions` values use the last one. Encoding options are local to that Writer; they do not enable deterministic encoding for all Remoting traffic.
+
 ### Decode resource budgets
 
 Reader limits decoding resources by default to constrain nesting and allocations from abnormal input:

@@ -18,7 +18,7 @@ func restartDiscoveryOwner(t *testing.T, n *raftRuntimeNetwork, previous *System
 	s := NewSystem(vivid.WithActorSystemRemoting(previous.options.RemotingBindAddress, previous.Ref().GetAddress()),
 		vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingReconnect(2, 20*time.Millisecond, 40*time.Millisecond, 2, false)),
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			providers.Add(1)
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				virtualReply(ctx)
@@ -162,10 +162,10 @@ func TestVirtualDiscovery_DoesNotAuthorizeCreation(t *testing.T) {
 	leader := n.leader(t, 1, 2, 3)
 	var providers atomic.Int32
 	owner, oc := newRoutedOwner(t, n, 4, make(chan routedObservation, 4), func(s *System, _ *virtualOwnershipClient) {
-		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			providers.Add(1)
 			return vivid.ActorFN(virtualReply)
-		})
+		}))
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
@@ -319,10 +319,10 @@ func TestVirtualDiscovery_LostReplyEndsWithinCallerBudget(t *testing.T) {
 	n.leader(t, 1, 2, 3)
 	var providers, discoveries atomic.Int32
 	_, oc := newRoutedOwner(t, n, 4, make(chan routedObservation, 4), func(s *System, _ *virtualOwnershipClient) {
-		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			providers.Add(1)
 			return vivid.ActorFN(virtualReply)
-		})
+		}))
 	})
 	held := make(chan struct{}, 1)
 	caller := newRemoteControlSystemAt(t, n, 5, func(p probeRequest) bool {

@@ -53,11 +53,11 @@ func TestVirtualActivation_TCPConcurrentColdRouteAndPassivation(t *testing.T) {
 	seen := make(chan routedObservation, 64)
 	var providers atomic.Int32
 	owner, ownerClient := newRoutedOwner(t, n, 4, seen, func(s *System, _ *virtualOwnershipClient) {
-		provider := s.options.VirtualActorProviders["worker"]
-		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		provider := s.options.VirtualActors["worker"]
+		s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualTestFactory(func(kind, name string) (vivid.Actor, error) {
 			providers.Add(1)
-			return provider.Provide(kind, name)
-		})
+			return provider.Provide(name)
+		}))
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
@@ -133,14 +133,18 @@ func TestVirtualActivation_ClaimIsNotReadyAndStopEndsWaiting(t *testing.T) {
 			}
 			defer unblock()
 			owner, oc := newRoutedOwner(t, n, 4, seen, func(s *System, _ *virtualOwnershipClient) {
-				provider := s.options.VirtualActorProviders["worker"]
-				s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+				provider := s.options.VirtualActors["worker"]
+				s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualTestFactory(func(kind, name string) (vivid.Actor, error) {
+					actor, err := provider.Provide(name)
+					if err != nil {
+						return nil, err
+					}
 					return vivid.NewPrelaunchActor(func(vivid.PrelaunchContext) error {
 						entered <- struct{}{}
 						<-release
 						return nil
-					}, provider.Provide(kind, name))
-				})
+					}, actor), nil
+				}))
 			})
 			caller := newRemoteControlSystemAt(t, n, 5, nil)
 			client := remoteOwnershipClient(t, caller, n)
@@ -187,8 +191,8 @@ func TestVirtualActivation_LostReadyDoesNotSendBusiness(t *testing.T) {
 	seen := make(chan routedObservation, 4)
 	var providers atomic.Int32
 	_, oc := newRoutedOwner(t, n, 4, seen, func(s *System, _ *virtualOwnershipClient) {
-		provider := s.options.VirtualActorProviders["worker"]
-		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor { providers.Add(1); return provider.Provide(kind, name) })
+		provider := s.options.VirtualActors["worker"]
+		s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualTestFactory(func(kind, name string) (vivid.Actor, error) { providers.Add(1); return provider.Provide(name) }))
 	})
 	require.NoError(t, oc.session.ensure(context.Background()))
 	var dropped atomic.Bool
@@ -239,8 +243,8 @@ func TestVirtualActivation_RejectsWrongIdentityAndNeverAdoptsExistingRecord(t *t
 	leader := n.leader(t, 1, 2, 3)
 	var providers atomic.Int32
 	_, oc := newRoutedOwner(t, n, 4, make(chan routedObservation, 4), func(s *System, _ *virtualOwnershipClient) {
-		provider := s.options.VirtualActorProviders["worker"]
-		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor { providers.Add(1); return provider.Provide(kind, name) })
+		provider := s.options.VirtualActors["worker"]
+		s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualTestFactory(func(kind, name string) (vivid.Actor, error) { providers.Add(1); return provider.Provide(name) }))
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
@@ -274,13 +278,17 @@ func TestVirtualActivation_FailedPrelaunchReleasesBeforeNewAttempt(t *testing.T)
 	n.leader(t, 1, 2, 3)
 	var providers atomic.Int32
 	owner, oc := newRoutedOwner(t, n, 4, make(chan routedObservation, 4), func(s *System, _ *virtualOwnershipClient) {
-		provider := s.options.VirtualActorProviders["worker"]
-		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
-			if providers.Add(1) == 1 {
-				return vivid.NewPrelaunchActor(func(vivid.PrelaunchContext) error { return context.Canceled }, provider.Provide(kind, name))
+		provider := s.options.VirtualActors["worker"]
+		s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualTestFactory(func(kind, name string) (vivid.Actor, error) {
+			actor, err := provider.Provide(name)
+			if err != nil {
+				return nil, err
 			}
-			return provider.Provide(kind, name)
-		})
+			if providers.Add(1) == 1 {
+				return vivid.NewPrelaunchActor(func(vivid.PrelaunchContext) error { return context.Canceled }, actor), nil
+			}
+			return actor, nil
+		}))
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
@@ -304,7 +312,7 @@ func TestVirtualActivation_MinorityClaimIsUnknownWithoutProvider(t *testing.T) {
 	leader := n.leader(t, 1, 2, 3)
 	var providers atomic.Int32
 	_, oc := newRoutedOwner(t, n, 4, make(chan routedObservation, 4), func(s *System, _ *virtualOwnershipClient) {
-		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor { providers.Add(1); return vivid.ActorFN(virtualReply) })
+		s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor { providers.Add(1); return vivid.ActorFN(virtualReply) }))
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
@@ -375,10 +383,14 @@ func TestVirtualActivation_PrelaunchLossCannotReportReady(t *testing.T) {
 		}
 	}()
 	owner, oc := newRoutedOwner(t, n, 4, make(chan routedObservation, 4), func(s *System, _ *virtualOwnershipClient) {
-		provider := s.options.VirtualActorProviders["worker"]
-		s.options.VirtualActorProviders["worker"] = vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
-			return vivid.NewPrelaunchActor(func(vivid.PrelaunchContext) error { entered <- struct{}{}; <-release; return nil }, provider.Provide(kind, name))
-		})
+		provider := s.options.VirtualActors["worker"]
+		s.options.VirtualActors["worker"] = virtualRegistrationForTest("worker", virtualTestFactory(func(kind, name string) (vivid.Actor, error) {
+			actor, err := provider.Provide(name)
+			if err != nil {
+				return nil, err
+			}
+			return vivid.NewPrelaunchActor(func(vivid.PrelaunchContext) error { entered <- struct{}{}; <-release; return nil }, actor), nil
+		}))
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)

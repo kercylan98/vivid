@@ -72,7 +72,7 @@ func (acceptanceLoadCodec) Decode(r *vivid.Reader) (any, error) {
 	}
 }
 
-func acceptanceLoadSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, options virtualClusterTestOptions, provider vivid.VirtualActorProvider) *System {
+func acceptanceLoadSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, options virtualClusterTestOptions, provider virtualTestFactory) *System {
 	t.Helper()
 	// 与 newFailoverSystem 使用相同 TCP 故障代理；业务 Codec 必须在启动前安装。
 	return newRemoteControlSystemAt(t, n, id, nil, func(s *System) {
@@ -80,7 +80,7 @@ func acceptanceLoadSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, option
 		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterGossipInterval(50 * time.Millisecond))(s.options)
 		s.options.RemotingCodec = acceptanceLoadCodec{}
 		if provider != nil {
-			s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": provider}
+			s.options.VirtualActors = map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", provider)}
 		}
 		s.virtualCoordinator.clusterError = s.initializeVirtualCluster()
 	})
@@ -260,7 +260,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 	n, members := newFailoverNetwork(t)
 	t.Logf("continuous load WAL paths: %v", n.paths)
 	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: time.Second, HeartbeatInterval: 150 * time.Millisecond, FailureTimeout: 750 * time.Millisecond}
-	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(acceptanceLoadActor) })
+	provider := virtualActorTestFactory(func(string, string) vivid.Actor { return new(acceptanceLoadActor) })
 	hosts := []*System{acceptanceLoadSystem(t, n, 4, options, provider), acceptanceLoadSystem(t, n, 5, options, provider)}
 	caller := acceptanceLoadSystem(t, n, 6, options, nil)
 	for _, host := range hosts {

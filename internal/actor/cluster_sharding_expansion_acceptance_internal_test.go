@@ -129,7 +129,7 @@ func TestClusterAcceptance_ShardingExpansion(t *testing.T) {
 	startReplica(1, true)
 	startReplica(2, true)
 	options := virtualClusterTestOptions{GroupID: "sharding-expansion", Members: members, Timeout: 2 * time.Second, HeartbeatInterval: 200 * time.Millisecond, FailureTimeout: 2 * time.Second}
-	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	provider := virtualActorTestFactory(func(string, string) vivid.Actor {
 		return &shardingMixActor{padding: strings.Repeat("s", report.StateBytes)}
 	})
 	business := func(id uint64, host bool, seed string) *System {
@@ -141,7 +141,7 @@ func TestClusterAcceptance_ShardingExpansion(t *testing.T) {
 			}
 			s.options.RemotingCodec = acceptanceLoadCodec{}
 			if host {
-				s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": provider}
+				s.options.VirtualActors = map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", provider)}
 			}
 			s.virtualCoordinator.clusterError = s.initializeVirtualCluster()
 			s.cluster.storeError = s.cluster.initializeStore()

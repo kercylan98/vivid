@@ -25,7 +25,7 @@ description: ActorSystemOptions 与系统级选项一览
 | **WithActorSystemRemotingDecodeLimits** | 单个接收信封的解码预算，通过 WithActorSystemRemotingOption 传入；默认 64 层、累计 1048576 个集合元素和 64 MiB 分配预算。详见 [远程通讯](/zh/docs/config/remoting) |
 | **WithActorSystemRemotingConnectionsPerAddress** | 通过 WithActorSystemRemotingOption 设置每地址业务连接数，默认 4，接受 1–16，双方需一致；另按需创建一条控制连接。详见[远程通讯](/zh/docs/config/remoting#连接与消息顺序) |
 | **WithActorSystemClusterOptions** | 配置并启用集群，需设置集群名称并启用 Remoting。详见 [集群](/zh/docs/cluster) |
-| **WithActorSystemVirtualActorProvider** | 按 kind 注册接收逻辑身份的 Provider。详见 [虚拟 Actor](/zh/docs/basics/virtual-actor) |
+| **WithActorSystemVirtualActor** | 注册 `NewVirtualActorKind` 描述符及返回 `(ActorType, error)` 的工厂，支持推断具体 Actor 类型；注册配置无效时由 Start 拒绝。详见[虚拟 Actor](/zh/docs/basics/virtual-actor#类型化业务键) |
 | **WithActorSystemVirtualActorOptions** | 配置本地虚拟 Actor 的空闲钝化、激活并发、等待容量和身份登记上限。详见 [虚拟 Actor](/zh/docs/basics/virtual-actor) |
 | **WithActorSystemOptions** | 一次性应用整份 ActorSystemOptions |
 

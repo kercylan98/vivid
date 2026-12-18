@@ -26,7 +26,7 @@ func observeActivation(ctx vivid.ActorContext, phase string) activationContextOb
 
 func TestVirtualActivationContext_LocalIdentityAndOrdinaryChildren(t *testing.T) {
 	launched := make(chan activationContextObservation, 4)
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch ctx.Message().(type) {
 			case *vivid.OnLaunch:
@@ -109,7 +109,7 @@ func TestVirtualActivationContext_TCPGenerationAndDelayedFencedWrite(t *testing.
 	owner := publicVirtualSystem(t, address, testCoordinationOption(o),
 		testVirtualRoutingOption(virtualClusterTestOptions{GossipInterval: 50 * time.Millisecond}),
 		vivid.WithActorSystemVirtualActorOptions(vivid.VirtualActorOptions{IdleTimeout: time.Hour}),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 			providers.Add(1)
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				switch ctx.Message().(type) {

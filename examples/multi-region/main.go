@@ -114,6 +114,7 @@ func homeRegion(kind, name string) string {
 }
 
 func newSystem(node int, addresses [3]string, path string, create bool) vivid.ActorSystem {
+	profiles := vivid.NewVirtualActorKind[string]("profile")
 	members := make(map[uint64]string, len(addresses))
 	for i, address := range addresses {
 		members[uint64(i+1)] = address
@@ -124,7 +125,9 @@ func newSystem(node int, addresses [3]string, path string, create bool) vivid.Ac
 			registry.RegisterMessage("profile-request", new(profileRequest))
 			registry.RegisterMessage("profile-response", new(profileResponse))
 		})),
-		vivid.WithActorSystemVirtualActorProvider("profile", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return &profileActor{region: regions[node-1]} })),
+		vivid.WithActorSystemVirtualActor(profiles, func(name string) (*profileActor, error) {
+			return &profileActor{region: regions[node-1]}, nil
+		}),
 		vivid.WithActorSystemClusterOptions(
 			vivid.WithActorSystemClusterName("multi-region-example"),
 			vivid.WithActorSystemClusterDataCenter(regions[node-1]),

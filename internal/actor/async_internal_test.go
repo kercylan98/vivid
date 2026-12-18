@@ -394,7 +394,7 @@ func TestAsync_VirtualIdleRetainsPendingAndBoundedContinuation(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	var launches atomic.Int32
-	s := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	s := newVirtualTestSystem(t, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.NewFixedOptionActor(vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch ctx.Message().(type) {
 			case *vivid.OnLaunch:
@@ -438,7 +438,7 @@ func TestAsync_VirtualOwnershipFencesCompletion(t *testing.T) {
 			return clusterstore.ErrVirtualOwnershipConflict
 		}
 		return nil
-	}, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	}, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.NewFixedOptionActor(vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch ctx.Message().(type) {
 			case asyncStart:

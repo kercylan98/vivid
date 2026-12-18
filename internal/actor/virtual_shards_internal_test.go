@@ -41,14 +41,14 @@ func TestVirtualSharding_TCPStatePartitionAndSessionIsolation(t *testing.T) {
 	n.leader(t, 1, 2, 3)
 	declaration.NodeID, declaration.Path, declaration.Create = 0, "", false
 	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: time.Second, HeartbeatInterval: 100 * time.Millisecond, FailureTimeout: 500 * time.Millisecond}
-	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(acceptanceLoadActor) })
+	provider := virtualActorTestFactory(func(string, string) vivid.Actor { return new(acceptanceLoadActor) })
 	business := func(id uint64, host bool) *System {
 		return newRemoteControlSystemAt(t, n, id, nil, func(s *System) {
 			testVirtualRoutingOption(options)(s.options)
 			vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterSharding(declaration), vivid.WithActorSystemClusterGossipInterval(50*time.Millisecond))(s.options)
 			s.options.RemotingCodec = acceptanceLoadCodec{}
 			if host {
-				s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": provider}
+				s.options.VirtualActors = map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", provider)}
 			}
 			s.virtualCoordinator.clusterError = s.initializeVirtualCluster()
 			s.cluster.storeError = s.cluster.initializeStore()

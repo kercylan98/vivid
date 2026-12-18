@@ -51,10 +51,10 @@ func newOwnershipClient(t *testing.T, n *raftRuntimeNetwork, leader uint64) *vir
 	return client
 }
 
-func newOwnedVirtualSystem(t *testing.T, backend virtualOwnershipBackend, timeout time.Duration, provider vivid.VirtualActorProvider, options vivid.VirtualActorOptions) *System {
+func newOwnedVirtualSystem(t *testing.T, backend virtualOwnershipBackend, timeout time.Duration, provider virtualTestFactory, options vivid.VirtualActorOptions) *System {
 	t.Helper()
 	system := NewSystem(vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false))),
-		vivid.WithActorSystemVirtualActorProvider("worker", provider), vivid.WithActorSystemVirtualActorOptions(options))
+		withVirtualActorForTest("worker", provider), vivid.WithActorSystemVirtualActorOptions(options))
 	require.NoError(t, system.virtualCoordinator.configureOwnership(backend, timeout))
 	require.NoError(t, system.Start())
 	t.Cleanup(func() {
@@ -69,11 +69,11 @@ func TestOwnedVirtual_CompetitionPassivationAndReactivation(t *testing.T) {
 	n := newRaftRuntimeNetwork(t, false, nil)
 	leader := n.leader(t, 1, 2, 3)
 	var aCalls, bCalls atomic.Int32
-	a := newOwnedVirtualSystem(t, newOwnershipClient(t, n, leader), time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	a := newOwnedVirtualSystem(t, newOwnershipClient(t, n, leader), time.Second, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		aCalls.Add(1)
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-	b := newOwnedVirtualSystem(t, newOwnershipClient(t, n, leader), time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	b := newOwnedVirtualSystem(t, newOwnershipClient(t, n, leader), time.Second, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		bCalls.Add(1)
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{})
@@ -124,7 +124,7 @@ func TestOwnedVirtual_FailedInitializationReleasesOwnership(t *testing.T) {
 	for _, failure := range []string{"nil", "panic", "prelaunch"} {
 		t.Run(failure, func(t *testing.T) {
 			var calls atomic.Int32
-			system := newOwnedVirtualSystem(t, newOwnershipClient(t, n, leader), time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+			system := newOwnedVirtualSystem(t, newOwnershipClient(t, n, leader), time.Second, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 				if calls.Add(1) == 1 {
 					switch failure {
 					case "nil":
@@ -190,7 +190,7 @@ func TestOwnedVirtual_RechecksBeforeProviderAndAfterPrelaunch(t *testing.T) {
 				},
 			}
 			var providers, launches atomic.Int32
-			system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+			system := newOwnedVirtualSystem(t, backend, time.Second, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 				providers.Add(1)
 				return vivid.NewPrelaunchActor(func(vivid.PrelaunchContext) error {
 					if stage == "prelaunch" {
@@ -241,7 +241,7 @@ func TestOwnedVirtual_UnknownClaimNeverCreatesActor(t *testing.T) {
 	client := newOwnershipClient(t, n, leader)
 	n.partition(leader)
 	var calls atomic.Int32
-	system := newOwnedVirtualSystem(t, client, 80*time.Millisecond, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	system := newOwnedVirtualSystem(t, client, 80*time.Millisecond, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		calls.Add(1)
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{})
@@ -277,7 +277,7 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 				return ownership, err
 			}
 			var calls atomic.Int32
-			system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+			system := newOwnedVirtualSystem(t, backend, time.Second, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 				calls.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{})
@@ -316,7 +316,7 @@ func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
 		return client.release(ctx, o)
 	}}
 	system := NewSystem(vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				if message, ok := ctx.Message().(*vivid.OnKilled); ok && message.Ref == ctx.Ref() {
 					close(cleanup)
@@ -402,7 +402,7 @@ func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
 				ownership = clusterstore.VirtualOwnership{}
 				return nil
 			}
-			system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+			system := newOwnedVirtualSystem(t, backend, time.Second, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 				providers.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
@@ -461,7 +461,7 @@ func TestOwnedVirtual_StopSharesReleaseBudgetAndConcurrency(t *testing.T) {
 		},
 	}
 	// 用可控后端验证队列调度，真实 CAS 与网络错误由其他用例覆盖。
-	system := newOwnedVirtualSystem(t, backend, 100*time.Millisecond, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	system := newOwnedVirtualSystem(t, backend, 100*time.Millisecond, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{ActivationConcurrency: concurrency, IdleTimeout: time.Hour})
 	for i := range count {
@@ -487,7 +487,7 @@ func TestOwnedVirtual_RestartValidatesOwnership(t *testing.T) {
 			defer unblock()
 			var providers atomic.Int32
 			launched := make(chan struct{}, 2)
-			system := newOwnedVirtualSystem(t, client, time.Second, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+			system := newOwnedVirtualSystem(t, client, time.Second, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 				generation := providers.Add(1)
 				return vivid.NewPrelaunchActor(func(vivid.PrelaunchContext) error {
 					if stage == "prelaunch" && generation == 2 {
