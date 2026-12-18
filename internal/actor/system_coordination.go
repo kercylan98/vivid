@@ -68,7 +68,8 @@ func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 			routes[o.NodeID] = ref
 		}
 		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{
-			Path: o.Path, Config: config,
+			Observation: s.observer,
+			Path:        o.Path, Config: config,
 			Create: o.Create, Routes: routes, HeartbeatInterval: o.HeartbeatInterval, ElectionMin: o.ElectionMin, ElectionMax: o.ElectionMax,
 		})
 		if err != nil {
@@ -229,7 +230,7 @@ func (s *System) initializeShardReplicas() error {
 			}
 			routes[config.NodeID] = ref
 		}
-		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Path: filepath.Join(o.Sharding.Path, "shard-"+strconv.Itoa(id)+".wal"), Config: config, Create: o.Sharding.Create, Routes: routes, Placement: clusterstore.NewShardPlacement(o, index)})
+		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Observation: s.observer, Path: filepath.Join(o.Sharding.Path, "shard-"+strconv.Itoa(id)+".wal"), Config: config, Create: o.Sharding.Create, Routes: routes, Placement: clusterstore.NewShardPlacement(o, index)})
 		if err != nil {
 			return err
 		}

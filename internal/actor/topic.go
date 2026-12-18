@@ -12,6 +12,7 @@ import (
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/serialization"
 	wire "github.com/kercylan98/vivid/internal/topic"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 const (
@@ -41,23 +42,28 @@ type topicBroker struct {
 	ingress        topicIngress
 }
 type topicSubscription struct {
-	broker  *topicBroker
-	name    string
-	owner   *eventStreamLifetime
-	options vivid.TopicSubscriptionOptions
-	queue   chan *topicEvent
-	done    chan struct{}
-	closed  bool
-	actor   bool
-	reading bool
-	pending map[*topicEvent]struct{}
-	bytes   int
+	pressureID                 string
+	pressureHead, pressureTail *topicEvent
+	broker                     *topicBroker
+	name                       string
+	owner                      *eventStreamLifetime
+	options                    vivid.TopicSubscriptionOptions
+	queue                      chan *topicEvent
+	done                       chan struct{}
+	closed                     bool
+	actor                      bool
+	reading                    bool
+	pending                    map[*topicEvent]struct{}
+	bytes                      int
 }
 type topicEvent struct {
-	sub     *topicSubscription
-	data    []byte
-	message vivid.Message
-	acked   chan struct{}
+	admittedAt                 time.Time
+	pressurePrev, pressureNext *topicEvent
+	sub                        *topicSubscription
+	data                       []byte
+	message                    vivid.Message
+	acked                      chan struct{}
+	observation                *channelObservation
 }
 
 func newTopicBroker(s *System) *topicBroker {
@@ -141,6 +147,10 @@ func (t *clusterTopic) subscribe(ref *Ref, options ...vivid.TopicSubscriptionOpt
 	sub.done = make(chan struct{})
 	sub.pending = make(map[*topicEvent]struct{})
 	b.subscriptions[sub] = struct{}{}
+	if b.system.observer.Enabled() {
+		sub.ensurePressureIDLocked()
+		sub.publishPressureLocked()
+	}
 	b.capacity += o.Capacity
 	if sub.owner != nil {
 		if b.owners[sub.owner] == nil {
@@ -176,15 +186,18 @@ func (s *topicSubscription) closeLocked() {
 		}
 	}
 	for event := range s.pending {
-		s.ackLocked(event)
+		s.releaseLocked(event, true)
 	}
 	for len(s.queue) > 0 {
 		<-s.queue
 	}
 	close(s.done)
+	if s.broker.system.observer != nil {
+		s.broker.system.observer.RemovePressure(observability.PressureTopicSubscription, s.pressureID)
+	}
 }
 
-func (s *topicSubscription) ackLocked(e *topicEvent) {
+func (s *topicSubscription) releaseLocked(e *topicEvent, discarded bool) {
 	if _, ok := s.pending[e]; !ok {
 		return
 	}
@@ -192,7 +205,13 @@ func (s *topicSubscription) ackLocked(e *topicEvent) {
 	s.bytes -= len(e.data)
 	s.broker.pending--
 	s.broker.bytes -= len(e.data)
+	s.pressureReleasedLocked(e)
 	close(e.acked)
+	if discarded {
+		e.observation.record(observability.KindTopic, observability.PhaseDiscard, observability.OutcomeDiscarded, observability.ReasonStopped, true)
+	} else {
+		e.observation.record(observability.KindTopic, observability.PhaseComplete, observability.OutcomeOK, observability.ReasonNone, true)
+	}
 	// 事件可在 Ack 后由业务继续持有，不修改其负载或 Message。
 }
 
@@ -200,7 +219,12 @@ func (e *topicEvent) Topic() string { return e.sub.name }
 
 func (e *topicEvent) Message() vivid.Message { return e.message }
 
-func (e *topicEvent) Ack() { b := e.sub.broker; b.mu.Lock(); e.sub.ackLocked(e); b.mu.Unlock() }
+func (e *topicEvent) Ack() {
+	b := e.sub.broker
+	b.mu.Lock()
+	e.sub.releaseLocked(e, false)
+	b.mu.Unlock()
+}
 
 func (e *topicEvent) valid() bool {
 	b := e.sub.broker
@@ -250,11 +274,14 @@ func (s *topicSubscription) next(ctx context.Context, actor bool) (vivid.TopicEv
 	}
 	message, err := b.decode(event.data)
 	if err != nil {
-		event.Ack()
+		b.mu.Lock()
+		s.releaseLocked(event, true)
+		b.mu.Unlock()
 		s.Close()
 		return nil, err
 	}
 	event.message = message
+	event.observation.record(observability.KindTopic, observability.PhaseReceive, observability.OutcomeOK, observability.ReasonNone, true)
 	return event, nil
 }
 
@@ -304,7 +331,7 @@ func (b *topicBroker) restartOwner(owner *eventStreamLifetime) {
 	defer b.mu.Unlock()
 	for sub := range b.owners[owner] {
 		for event := range sub.pending {
-			sub.ackLocked(event)
+			sub.releaseLocked(event, true)
 		}
 		for len(sub.queue) > 0 {
 			<-sub.queue
@@ -328,10 +355,27 @@ func (b *topicBroker) close() {
 // accept 在同一锁内核对所有本地订阅额度，节点内全部接纳或全部拒绝。
 // 发布负载已拥有独立编码字节，订阅者读取时分别解码，彼此不共享可变消息。
 func (b *topicBroker) accept(p *wire.Publish) *wire.Result {
+	return b.acceptObserved(p, b.system.observeChannel(nil))
+}
+func (b *topicBroker) acceptObserved(p *wire.Publish, observation *channelObservation) *wire.Result {
 	if p == nil {
 		return &wire.Result{Status: wire.Invalid}
 	}
 	r := &wire.Result{Cluster: p.Cluster, Instance: p.Instance, Topic: p.Topic, Status: wire.Accepted}
+	defer func() {
+		outcome, reason := observability.OutcomeOK, observability.ReasonNone
+		switch r.Status {
+		case wire.Overloaded:
+			outcome, reason = observability.OutcomeRejected, observability.ReasonCapacity
+		case wire.Stopped:
+			outcome, reason = observability.OutcomeRejected, observability.ReasonStopped
+		case wire.Stale:
+			outcome, reason = observability.OutcomeRejected, observability.ReasonUnavailable
+		case wire.Invalid:
+			outcome, reason = observability.OutcomeRejected, observability.ReasonOther
+		}
+		observation.record(observability.KindTopic, observability.PhaseAdmission, outcome, reason, true)
+	}()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
@@ -360,18 +404,31 @@ func (b *topicBroker) accept(p *wire.Publish) *wire.Result {
 		r.Status = wire.Overloaded
 		return r
 	}
+	var links [observability.MaxEventLinks]observability.TraceContext
+	var linked, totalLinked int
 	for sub := range b.subscriptions {
 		if sub.name != p.Topic {
 			continue
 		}
-		event := &topicEvent{sub: sub, data: p.Data, acked: make(chan struct{})}
+		event := &topicEvent{sub: sub, data: p.Data, acked: make(chan struct{}), observation: observation.child()}
+		if event.observation != nil && event.observation.trace.IsValid() {
+			if linked < len(links) {
+				links[linked] = event.observation.trace
+				linked++
+			}
+			totalLinked++
+		}
 		sub.pending[event] = struct{}{}
 		sub.bytes += len(p.Data)
 		b.pending++
 		b.bytes += len(p.Data)
+		sub.pressureAdmittedLocked(event)
 		sub.queue <- event
 	}
 	r.Subscribers = uint32(count)
+	if observation != nil {
+		observation.observer.Record(observability.Event{Context: observation.trace, MessageID: observation.messageID, RequestID: observation.requestID, Kind: observability.KindTopic, Phase: observability.PhaseRoute, Layer: "publisher", Outcome: observability.OutcomeOK, Links: links, LinkCount: uint8(linked), LinksDropped: uint32(totalLinked - linked)})
+	}
 	return r
 }
 
@@ -388,14 +445,27 @@ func (m *topicIngress) Enqueue(e vivid.Envelop) {
 	if !ok || p == nil || e.Sender() == nil || e.System() || e.Receiver() == nil || e.Receiver().GetAddress() != m.broker.system.Ref().GetAddress() || e.Receiver().GetPath() != wire.Path {
 		return
 	}
-	r := m.broker.accept(p)
+	r := m.broker.acceptObserved(p, m.broker.system.observeChannel(e))
 	m.broker.system.Tell(e.Sender(), r)
 }
 
-func (t *clusterTopic) Publish(ctx context.Context, message vivid.Message) (vivid.TopicPublishResult, error) {
-	var result vivid.TopicPublishResult
+func (t *clusterTopic) Publish(ctx context.Context, message vivid.Message) (result vivid.TopicPublishResult, err error) {
+	observation := t.broker.system.observeChannelParent(observability.TraceFromContext(ctx), nil)
+	defer func() {
+		outcome, reason := observationError(err)
+		if errors.Is(err, vivid.ErrorTopicOverloaded) {
+			outcome, reason = observability.OutcomeRejected, observability.ReasonCapacity
+		}
+		if errors.Is(err, vivid.ErrorTopicOutcomeUnknown) {
+			outcome = observability.OutcomeUnknown
+		}
+		observation.record(observability.KindTopic, observability.PhaseSend, outcome, reason, true)
+	}()
 	if ctx == nil || !wire.ValidName(t.name) {
 		return result, vivid.ErrorIllegalArgument
+	}
+	if observation != nil {
+		ctx = observability.ContextWithTrace(ctx, observation.trace)
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
@@ -429,7 +499,7 @@ func (t *clusterTopic) Publish(ctx context.Context, message vivid.Message) (vivi
 	stopBroker := context.AfterFunc(b.ctx, cancel)
 	defer func() { stop(); stopBroker(); cancel() }()
 	writer := serialization.GetWriter()
-	err := b.system.codec.Encode(writer, message)
+	err = b.system.codec.Encode(writer, message)
 	data := writer.Bytes()
 	serialization.PutWriter(writer)
 	if err != nil {
@@ -481,10 +551,10 @@ func (t *clusterTopic) Publish(ctx context.Context, message vivid.Message) (vivi
 				p := &wire.Publish{Cluster: b.system.options.ClusterOptions.Name, Instance: node.InstanceID, Topic: t.name, Data: data}
 				var response *wire.Result
 				if node.Address == b.system.Ref().GetAddress() {
-					response = b.accept(p)
+					response = b.acceptObserved(p, observation.child())
 				} else {
 					ref, _ := NewRef(node.Address, wire.Path)
-					request := b.system.Ask(ref, p, 0)
+					request := b.system.askObservedContext(ctx, ref, p, 0)
 					stop := context.AfterFunc(ctx, func() { request.Close(ctx.Err()) })
 					value, err := request.Result()
 					stop()

@@ -10,10 +10,17 @@ import (
 	"github.com/kercylan98/vivid/internal/clusterstore"
 	"github.com/kercylan98/vivid/internal/mailbox"
 	"github.com/kercylan98/vivid/internal/virtual"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"github.com/kercylan98/vivid/pkg/ves"
 )
 
 const virtualDeliveryPath = "/@virtual-delivery"
+
+type virtualObservationKey struct{}
+type virtualObservation struct {
+	trace                observability.TraceContext
+	requestID, messageID string
+}
 
 var errVirtualDeliveryUnknown = errors.New("virtual actor delivery admission is unknown")
 
@@ -39,7 +46,7 @@ func (c *virtualOwnershipClient) lookup(ctx context.Context, key virtualKey) (cl
 
 // deliver 只发送一次；回执丢失不能证明尚未入业务邮箱，调用方不得因此重新投递。
 // 明确的拒绝表示本次没有入队，后续可在原预算内重新查询；此处不缓存地址或自动重试。
-func (c *virtualOwnershipClient) deliver(ctx context.Context, ownership clusterstore.VirtualOwnership, sender vivid.ActorRef, message vivid.Message) (virtual.DeliveryStatus, error) {
+func (c *virtualOwnershipClient) deliver(ctx context.Context, ownership clusterstore.VirtualOwnership, sender vivid.ActorRef, message vivid.Message) (statusResult virtual.DeliveryStatus, resultErr error) {
 	if _, err := ownership.Release(); err != nil || sender == nil || sender.IsVirtual() {
 		return 0, vivid.ErrorIllegalArgument
 	}
@@ -52,6 +59,9 @@ func (c *virtualOwnershipClient) deliver(ctx context.Context, ownership clusters
 		defer cancel()
 	}
 	request := &virtual.RoutedDelivery{Group: c.control.group, Owner: ownership.Owner.InstanceID, Generation: ownership.Generation, Kind: ownership.Kind, Name: ownership.Name, Sender: sender.String(), Message: message}
+	if meta, ok := ctx.Value(virtualObservationKey{}).(virtualObservation); ok {
+		request.ObservationContextValue, request.ObservationRequest, request.ObservationMessage = meta.trace, meta.requestID, meta.messageID
+	}
 	if !request.Valid() {
 		return 0, virtual.ErrInvalidRoutedDelivery
 	}
@@ -59,7 +69,13 @@ func (c *virtualOwnershipClient) deliver(ctx context.Context, ownership clusters
 	if err != nil {
 		return 0, err
 	}
-	future := c.control.system.Ask(ref, request, 0)
+	started := virtualObservationStart(c.control.system.observer)
+	if !started.IsZero() {
+		defer func() {
+			recordVirtualObservation(c.control.system.observer, ctx, started, observability.PhaseAdmission, "virtual.delivery", statusResult, resultErr)
+		}()
+	}
+	future := c.control.system.askObservedContext(ctx, ref, request, 0)
 	stop := context.AfterFunc(ctx, func() { future.Close(ctx.Err()) })
 	defer stop()
 	result, err := future.Result()
@@ -197,7 +213,10 @@ func (v *virtualCoordinator) checkRoute(batch *virtualRouteBatch) {
 			if delivery.activation != nil {
 				batch.deliveries[index].generation = batch.state.value.Generation
 			} else {
-				envelope := mailbox.NewEnvelop(false, delivery.sender, batch.entry.mailbox.ctx.ref, delivery.request.Message)
+				var envelope vivid.Envelop = mailbox.NewEnvelop(false, delivery.sender, batch.entry.mailbox.ctx.ref, delivery.request.Message)
+				if v.system.observer != nil {
+					envelope = &observedEnvelop{Envelop: envelope, trace: delivery.request.ObservationContextValue, requestID: delivery.request.ObservationRequest, messageID: delivery.request.ObservationMessage}
+				}
 				if err := batch.entry.mailbox.enqueueLocked(mailbox.TransferReceived(delivery.received, envelope)); err != nil {
 					batch.deliveries[index].status = virtual.DeliveryOverloaded
 				}

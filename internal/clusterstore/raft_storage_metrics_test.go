@@ -11,6 +11,7 @@ import (
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/future"
 	"github.com/kercylan98/vivid/pkg/metrics"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"github.com/stretchr/testify/require"
 )
 
@@ -78,7 +79,11 @@ func TestRaftStorageMetrics_SlowSync(t *testing.T) {
 			driver.apply(base)
 			store := driver.store
 			collector := metrics.NewDefaultMetrics()
-			node.storage = newRaftStorageMetrics(storage, collector)
+			observer, err := observability.New(observability.Options{Mode: observability.Diagnostics})
+			require.NoError(t, err)
+			measuredStorage := newRaftStorageMetrics(storage, collector)
+			measuredStorage.observation = observer
+			node.storage = measuredStorage
 			gate := &storageSyncGate{journalFile: storage.journal.file, entered: make(chan struct{}), resume: make(chan struct{}), blockAt: tc.blockAt, failure: tc.failure}
 			storage.journal.file = gate
 			var release sync.Once
@@ -118,6 +123,7 @@ func TestRaftStorageMetrics_SlowSync(t *testing.T) {
 			require.True(t, exists)
 			require.EqualValues(t, tc.blockAt-1, duration.Count, "未结束调用不能提前记入耗时样本")
 			require.Zero(t, snapshot.CounterOrZero(metrics.CoordinationStorageFailedTotalCounter), "等待超时不等于存储已返回错误")
+			require.Len(t, observer.ReadEvents(observability.Query{}).Events, int(tc.blockAt-1), "刷盘完成前不能发布成功事件")
 			blockedFor := time.Since(blockedAt)
 			release.Do(func() { close(gate.resume) })
 			select {
@@ -147,6 +153,15 @@ func TestRaftStorageMetrics_SlowSync(t *testing.T) {
 			require.Zero(t, snapshot.GaugeOrZero(metrics.CoordinationStorageInProgressGauge))
 			duration, _ = snapshot.Histogram(metrics.CoordinationStorageDurationSecondsHistogram)
 			require.EqualValues(t, gate.count.Load(), duration.Count)
+			events := observer.ReadEvents(observability.Query{}).Events
+			require.Len(t, events, int(gate.count.Load()))
+			lastEvent := events[len(events)-1]
+			require.Equal(t, observability.PhasePersist, lastEvent.Phase)
+			if tc.failure != nil {
+				require.Equal(t, observability.OutcomeError, lastEvent.Outcome)
+			} else {
+				require.Equal(t, observability.OutcomeOK, lastEvent.Outcome)
+			}
 			require.GreaterOrEqual(t, duration.Max, blockedFor.Seconds())
 			if tc.failure != nil {
 				require.EqualValues(t, 1, snapshot.CounterOrZero(metrics.CoordinationStorageFailedTotalCounter))

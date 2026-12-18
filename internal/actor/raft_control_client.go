@@ -74,7 +74,7 @@ func (c *raftControlClient) askRef(ctx context.Context, ref vivid.ActorRef, node
 		return nil, err
 	}
 	request.Group, request.Node, request.Timeout = c.group, node, ownershipTimeout(ctx)
-	future := c.system.Ask(ref, request, 0)
+	future := c.system.askObservedContext(ctx, ref, request, 0)
 	stop := context.AfterFunc(ctx, func() { future.Close(ctx.Err()) })
 	defer stop()
 	result, err := future.Result()

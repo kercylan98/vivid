@@ -3,9 +3,11 @@ package virtual
 import (
 	"errors"
 	"reflect"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kercylan98/vivid/internal/serialization"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 var ErrInvalidRoutedDelivery = errors.New("invalid virtual actor routed delivery")
@@ -24,16 +26,42 @@ const (
 // RoutedDelivery 绑定一次归属观察；Sender 是业务发送方，外层信封发送方只接收准入回执。
 // 组、启动身份与代次用于路由校验，不是认证凭据。
 type RoutedDelivery struct {
-	Group      [32]byte
-	Owner      [16]byte
-	Generation uint64
-	Kind, Name string
-	Sender     string
-	Message    any
+	Group                   [32]byte
+	Owner                   [16]byte
+	Generation              uint64
+	Kind, Name              string
+	Sender                  string
+	Message                 any
+	ObservationContextValue observability.TraceContext
+	ObservationRequest      string
+	ObservationMessage      string
+}
+
+func (m *RoutedDelivery) ObservationContext() observability.TraceContext {
+	return m.ObservationContextValue
+}
+func (m *RoutedDelivery) ObservationRequestID() string { return m.ObservationRequest }
+func (m *RoutedDelivery) ObservationMessageID() string { return m.ObservationMessage }
+
+func validObservationID(s string) bool {
+	if len(s) > 256 || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *RoutedDelivery) validObservation() bool {
+	c := m.ObservationContextValue
+	return (c == observability.TraceContext{} || c.IsValid()) && c.Flags & ^byte(1) == 0 && validObservationID(m.ObservationRequest) && validObservationID(m.ObservationMessage)
 }
 
 func (m *RoutedDelivery) Valid() bool {
-	return m != nil && m.validHeader() && ValidDeliveryMessage(m.Message)
+	return m != nil && m.validHeader() && m.validObservation() && ValidDeliveryMessage(m.Message)
 }
 
 // ValidDeliveryMessage 统一本地与远程路由负载的检查，拒绝空指针和再次包装的投递。
@@ -65,7 +93,13 @@ func (c *RoutedDeliveryCodec) Encode(w *serialization.Writer, message any) error
 	if !m.Valid() {
 		return ErrInvalidRoutedDelivery
 	}
-	w.Write(uint8(1), m.Group, m.Owner, m.Generation, m.Kind, m.Name, m.Sender)
+	w.Write(uint8(2), m.Group, m.Owner, m.Generation, m.Kind, m.Name, m.Sender)
+	cx := m.ObservationContextValue
+	observed := cx != observability.TraceContext{} || m.ObservationRequest != "" || m.ObservationMessage != ""
+	w.Write(observed)
+	if observed {
+		w.Write(cx.TraceID, cx.SpanID, cx.ParentSpanID, cx.Flags, m.ObservationRequest, m.ObservationMessage)
+	}
 	return c.codec.Encode(w, m.Message)
 }
 
@@ -75,7 +109,20 @@ func (c *RoutedDeliveryCodec) Decode(r *serialization.Reader, message any) error
 	if err := r.Read(&version, &m.Group, &m.Owner, &m.Generation, &m.Kind, &m.Name, &m.Sender); err != nil {
 		return err
 	}
-	if version != 1 || !m.validHeader() {
+	if version != 2 || !m.validHeader() {
+		return ErrInvalidRoutedDelivery
+	}
+	cx := &m.ObservationContextValue
+	var observed bool
+	if err := r.Read(&observed); err != nil {
+		return err
+	}
+	if observed {
+		if err := r.Read(&cx.TraceID, &cx.SpanID, &cx.ParentSpanID, &cx.Flags, &m.ObservationRequest, &m.ObservationMessage); err != nil {
+			return err
+		}
+	}
+	if !m.validObservation() {
 		return ErrInvalidRoutedDelivery
 	}
 	var err error

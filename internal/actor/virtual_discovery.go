@@ -8,10 +8,11 @@ import (
 	"github.com/kercylan98/vivid/internal/clusterstore"
 	"github.com/kercylan98/vivid/internal/mailbox"
 	"github.com/kercylan98/vivid/internal/virtual"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 // discover 只取得联系线索，不缓存启动身份，也不因失败换入口或发起激活。
-func (c *virtualOwnershipClient) discover(ctx context.Context, address, kind string) (clusterstore.VirtualOwner, error) {
+func (c *virtualOwnershipClient) discover(ctx context.Context, address, kind string) (_ clusterstore.VirtualOwner, resultErr error) {
 	request := &virtual.DiscoveryRequest{Group: c.control.group, Kind: kind}
 	ref, err := NewRef(address, virtualDeliveryPath)
 	if err != nil || !request.Valid() {
@@ -25,7 +26,13 @@ func (c *virtualOwnershipClient) discover(ctx context.Context, address, kind str
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	future := c.control.system.Ask(ref, request, 0)
+	started := virtualObservationStart(c.control.system.observer)
+	if !started.IsZero() {
+		defer func() {
+			recordVirtualObservation(c.control.system.observer, ctx, started, observability.PhaseRoute, "virtual.discovery", 0, resultErr)
+		}()
+	}
+	future := c.control.system.askObservedContext(ctx, ref, request, 0)
 	stop := context.AfterFunc(ctx, func() { future.Close(ctx.Err()) })
 	defer stop()
 	result, err := future.Result()

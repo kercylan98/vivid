@@ -9,6 +9,7 @@ import (
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/scheduler"
 	"github.com/kercylan98/vivid/pkg/log"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"github.com/robfig/cron/v3"
 )
 
@@ -22,16 +23,20 @@ func newScheduler(ctx *Context) *Scheduler {
 }
 
 type Scheduler struct {
-	ctx    *Context
-	mu     sync.Mutex                // 协调登记、计时器与生命周期
-	closed bool                      // 当前生命周期结束后永久关闭登记
-	tasks  map[string]*scheduledTask // reference -> task
+	ctx      *Context
+	mu       sync.Mutex                // 协调登记、计时器与生命周期
+	closed   bool                      // 当前生命周期结束后永久关闭登记
+	tasks    map[string]*scheduledTask // reference -> task
+	pressure schedulerPressureHeap
 }
 
 type scheduledTask struct {
-	owner     atomic.Pointer[Scheduler] // 任务结束后解除对调度器及 Actor 上下文的引用
-	reference string
-	timer     *scheduler.Timer
+	owner         atomic.Pointer[Scheduler] // 任务结束后解除对调度器及 Actor 上下文的引用
+	reference     string
+	timer         *scheduler.Timer
+	observation   *operationObservation
+	due           time.Time // 仅启用观测时记录预期触发点，由调度登记锁保护。
+	pressureIndex int
 }
 
 func (t *scheduledTask) Reference() string { return t.reference }
@@ -78,6 +83,8 @@ func (s *Scheduler) clear() {
 		task.timer.Stop()
 		delete(s.tasks, reference)
 		task.release()
+		s.pressureTaskChanged(task)
+		s.ctx.observeOperation(task.observation, observability.KindScheduler, observability.PhaseCancel, observability.OutcomeCancelled, observability.ReasonCancelled, 0)
 	}
 	s.tasks = nil
 }
@@ -113,18 +120,40 @@ func (s *Scheduler) register(reference string) (*scheduledTask, error) {
 	if s.tasks == nil {
 		s.tasks = make(map[string]*scheduledTask)
 	}
-	task := &scheduledTask{reference: reference}
+	task := &scheduledTask{reference: reference, pressureIndex: -1}
+	task.observation = s.ctx.captureOperationObservation()
 	task.owner.Store(s)
 	return task, nil
 }
 
 // deliver 沿用普通 Tell 的路由与框架消息语义，用户行为仍在目标邮箱中执行。
-func (s *Scheduler) deliver(task *scheduledTask, receiver vivid.ActorRef, message vivid.Message) {
+func (s *Scheduler) deliver(task *scheduledTask, receiver vivid.ActorRef, message vivid.Message, due time.Time) {
+	var started time.Time
+	if task.observation != nil {
+		started = time.Now()
+		lateness := time.Duration(0)
+		if !due.IsZero() && started.After(due) {
+			lateness = started.Sub(due)
+		}
+		s.ctx.observeOperation(task.observation, observability.KindScheduler, observability.PhaseTrigger, observability.OutcomeOK, observability.ReasonNone, lateness)
+	}
 	defer func() {
 		if fault := recover(); fault != nil {
+			if task.observation != nil {
+				s.ctx.observeOperation(task.observation, observability.KindScheduler, observability.PhaseTrigger, observability.OutcomeError, observability.ReasonPanic, time.Since(started))
+			}
 			s.ctx.Logger().Error("scheduler delivery failed", log.String("reference", task.reference), log.Any("fault", fault))
 		}
 	}()
+	if task.observation != nil {
+		err := s.ctx.tellObserved(false, s.ctx.ref, receiver, message, task.observation.trace, task.observation.requestID, task.observation.messageID)
+		outcome, reason := observability.OutcomeOK, observability.ReasonNone
+		if err != nil {
+			outcome, reason = observability.OutcomeError, observability.ReasonOther
+		}
+		s.ctx.observeOperation(task.observation, observability.KindScheduler, observability.PhaseSend, outcome, reason, time.Since(started))
+		return
+	}
 	s.ctx.Tell(receiver, message)
 }
 
@@ -170,6 +199,11 @@ func (s *Scheduler) scheduleCron(receiver vivid.ActorRef, message vivid.Message,
 	}
 	task.timer = s.ctx.system.timers.AfterFunc(time.Until(next), func() { s.fireCron(task, receiver, message, plan, next) })
 	s.tasks[task.reference] = task
+	if task.observation != nil {
+		task.due = next
+		s.pressureTaskChanged(task)
+	}
+	s.ctx.observeOperation(task.observation, observability.KindScheduler, observability.PhaseSchedule, observability.OutcomeOK, observability.ReasonNone, 0)
 	return task, nil
 }
 
@@ -191,8 +225,12 @@ func (s *Scheduler) fireCron(task *scheduledTask, receiver vivid.ActorRef, messa
 		delete(s.tasks, task.reference)
 		task.release()
 	}
+	if task.observation != nil {
+		task.due = time.Time{}
+		s.pressureTaskChanged(task)
+	}
 	s.mu.Unlock()
-	s.deliver(task, receiver, message)
+	s.deliver(task, receiver, message, at)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tasks[task.reference] != task {
@@ -206,9 +244,14 @@ func (s *Scheduler) fireCron(task *scheduledTask, receiver vivid.ActorRef, messa
 	if !next.After(now) {
 		delete(s.tasks, task.reference)
 		task.release()
+		s.pressureTaskChanged(task)
 		return
 	}
 	task.timer = s.ctx.system.timers.AfterFunc(time.Until(next), func() { s.fireCron(task, receiver, message, plan, next) })
+	if task.observation != nil {
+		task.due = next
+		s.pressureTaskChanged(task)
+	}
 }
 
 func (s *Scheduler) Once(receiver vivid.ActorRef, delay time.Duration, message vivid.Message, options ...vivid.ScheduleOption) (vivid.ScheduledTask, error) {
@@ -232,6 +275,9 @@ func (s *Scheduler) scheduleTimer(receiver vivid.ActorRef, delay time.Duration, 
 	if err != nil {
 		return nil, err
 	}
+	if task.observation != nil {
+		task.due = time.Now().Add(max(delay, 0))
+	}
 	task.timer = s.ctx.system.timers.AfterFunc(delay, func() {
 		if loop {
 			s.fireLoop(task, receiver, message, delay)
@@ -240,6 +286,8 @@ func (s *Scheduler) scheduleTimer(receiver vivid.ActorRef, delay time.Duration, 
 		}
 	})
 	s.tasks[task.reference] = task
+	s.pressureTaskChanged(task)
+	s.ctx.observeOperation(task.observation, observability.KindScheduler, observability.PhaseSchedule, observability.OutcomeOK, observability.ReasonNone, 0)
 	return task, nil
 }
 
@@ -250,9 +298,11 @@ func (s *Scheduler) fireOnce(task *scheduledTask, receiver vivid.ActorRef, messa
 		return
 	}
 	delete(s.tasks, task.reference)
+	due := task.due
 	task.release()
+	s.pressureTaskChanged(task)
 	s.mu.Unlock()
-	s.deliver(task, receiver, message)
+	s.deliver(task, receiver, message, due)
 }
 
 func (s *Scheduler) fireLoop(task *scheduledTask, receiver vivid.ActorRef, message vivid.Message, interval time.Duration) {
@@ -261,11 +311,20 @@ func (s *Scheduler) fireLoop(task *scheduledTask, receiver vivid.ActorRef, messa
 		s.mu.Unlock()
 		return
 	}
+	due := task.due
+	if task.observation != nil {
+		task.due = time.Time{}
+		s.pressureTaskChanged(task)
+	}
 	s.mu.Unlock()
-	s.deliver(task, receiver, message)
+	s.deliver(task, receiver, message, due)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tasks[task.reference] == task {
+		if task.observation != nil {
+			task.due = time.Now().Add(interval)
+			s.pressureTaskChanged(task)
+		}
 		task.timer.Reset(interval)
 	}
 }
@@ -283,7 +342,9 @@ func (s *Scheduler) cancel(reference string, expected *scheduledTask) error {
 	task.timer.Stop()
 	delete(s.tasks, reference)
 	task.release()
+	s.pressureTaskChanged(task)
 	s.mu.Unlock()
+	s.ctx.observeOperation(task.observation, observability.KindScheduler, observability.PhaseCancel, observability.OutcomeCancelled, observability.ReasonCancelled, 0)
 	// 用户日志可重入调度器，应在清理完成并释放登记锁后调用。
 	s.ctx.Logger().Debug("scheduler cancel scheduled", log.String("ref", s.ctx.Ref().GetPath()), log.String("reference", reference))
 	return nil

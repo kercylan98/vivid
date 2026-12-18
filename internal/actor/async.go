@@ -12,6 +12,7 @@ import (
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/future"
 	"github.com/kercylan98/vivid/internal/mailbox"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 const asyncNodeCapacity = 32768
@@ -31,12 +32,14 @@ func supportsAsyncMailbox(m vivid.Mailbox) bool {
 }
 
 type actorAsync struct {
-	owner    *Context
-	epoch    uint64
-	mu       sync.Mutex
-	closed   bool
-	entries  map[*asyncEntry]struct{}
-	blocking int
+	owner                                            *Context
+	epoch                                            uint64
+	mu                                               sync.Mutex
+	closed                                           bool
+	entries                                          map[*asyncEntry]struct{}
+	blocking                                         int
+	pressureRunning, pressureReady                   int64
+	pressurePublishedRunning, pressurePublishedReady int64
 }
 type asyncEntry struct {
 	owner        *actorAsync
@@ -53,6 +56,7 @@ type asyncEntry struct {
 	timer        *time.Timer
 	future       *future.Future[vivid.Message]
 	reply        bool
+	observation  *operationObservation
 }
 type asyncCompletion struct{ entry *asyncEntry }
 
@@ -124,14 +128,23 @@ func (a *actorAsync) reserve(continuation vivid.AsyncContinuation, task, reply b
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &asyncEntry{owner: a, id: uuid.NewString(), continuation: continuation, done: make(chan struct{}), ctx: ctx, cancel: cancel, workerDone: !task, reply: reply}
+	e.observation = c.captureOperationObservation()
 	if c.envelop != nil {
 		e.sender = c.envelop.Sender()
 	}
 	a.entries[e] = struct{}{}
+	if task && e.observation != nil {
+		a.pressureRunning++
+	}
+	if e.observation != nil {
+		c.observationAsyncPending(1)
+		a.publishPressureLocked()
+	}
 	if !reply && c.options.AsyncNonReentrant {
 		a.blocking++
 		c.mailbox.(asyncMailbox).SetAsyncSuspended(true)
 	}
+	c.observeOperation(e.observation, observability.KindAsync, observability.PhaseAsyncWait, observability.OutcomePending, observability.ReasonNone, 0)
 	return e, nil
 }
 func (a *actorAsync) Request(recipient vivid.ActorRef, message vivid.Message, continuation vivid.AsyncContinuation, timeout ...time.Duration) (vivid.AsyncRequest, error) {
@@ -162,6 +175,9 @@ func (a *actorAsync) Task(timeout time.Duration, task vivid.AsyncTask, continuat
 		return nil, err
 	}
 	taskCtx, cancelTask := context.WithTimeout(e.ctx, timeout)
+	if e.observation != nil {
+		taskCtx = observability.ContextWithTrace(taskCtx, e.observation.trace)
+	}
 	// 以任务 context 的真实截止时间发布超时，任务自身也能区分截止与主动取消。
 	stopTimeout := context.AfterFunc(taskCtx, func() {
 		if errors.Is(taskCtx.Err(), context.DeadlineExceeded) {
@@ -237,6 +253,13 @@ func (e *asyncEntry) selectLocked(message vivid.Message, err error) bool {
 		return false
 	}
 	e.chosen = true
+	if e.observation != nil {
+		e.owner.pressureReady++
+		e.owner.publishPressureLocked()
+	}
+	if e.observation != nil {
+		e.observation.readyAt = time.Now()
+	}
 	e.result = vivid.AsyncResult{ID: e.id, Message: message, Error: err}
 	if e.timer != nil {
 		e.timer.Stop()
@@ -253,6 +276,9 @@ func (e *asyncEntry) releaseLocked() {
 	if _, exists := e.owner.entries[e]; exists {
 		delete(e.owner.entries, e)
 		e.owner.owner.system.asyncPending.Add(-1)
+		if e.observation != nil {
+			e.owner.owner.observationAsyncPending(-1)
+		}
 	}
 	e.continuation = nil
 	e.result.Message = nil
@@ -264,6 +290,10 @@ func (e *asyncEntry) consumeLocked() {
 		return
 	}
 	e.consumed = true
+	if e.observation != nil && e.chosen {
+		e.owner.pressureReady--
+		e.owner.publishPressureLocked()
+	}
 	if !e.reply && e.owner.owner.options.AsyncNonReentrant {
 		e.owner.blocking--
 		if e.owner.blocking == 0 {
@@ -285,11 +315,16 @@ func (e *asyncEntry) finish(message vivid.Message, err error) bool {
 		e.consumeLocked()
 	}
 	a.mu.Unlock()
+	e.observeResult(observability.PhaseAsyncReady, err)
 	if f != nil {
 		f.Close(err)
 	}
 	if queue {
-		a.owner.mailbox.Enqueue(mailbox.NewContinuation(a.owner.ref, a.owner.ref, &asyncCompletion{entry: e}))
+		envelop := mailbox.NewContinuation(a.owner.ref, a.owner.ref, &asyncCompletion{entry: e})
+		if e.observation != nil {
+			envelop = &operationEnvelop{Envelop: envelop, observation: e.observation}
+		}
+		a.owner.mailbox.Enqueue(envelop)
 	}
 	return true
 }
@@ -297,8 +332,12 @@ func (e *asyncEntry) workerExited() {
 	a := e.owner
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !e.workerDone && e.observation != nil {
+		a.pressureRunning--
+	}
 	e.workerDone = true
 	e.releaseLocked()
+	a.publishPressureLocked()
 }
 func (c *Context) onAsyncCompletion(completion *asyncCompletion) {
 	e := completion.entry
@@ -314,7 +353,13 @@ func (c *Context) onAsyncCompletion(completion *asyncCompletion) {
 	e.consumeLocked()
 	a.mu.Unlock()
 	if !valid || continuation == nil {
+		if e.observation != nil {
+			c.observeOperation(e.observation, observability.KindAsync, observability.PhaseDiscard, observability.OutcomeDiscarded, observability.ReasonStopped, 0)
+		}
 		return
+	}
+	if e.observation != nil {
+		c.observeOperation(e.observation, observability.KindAsync, observability.PhaseAsyncResume, observability.OutcomePending, observability.ReasonNone, time.Since(e.observation.readyAt))
 	}
 	// 原发送者只属于本次续接；不能读取随后普通消息的 Sender。
 	c.envelop = mailbox.NewEnvelop(false, sender, c.ref, result)
@@ -323,11 +368,14 @@ func (c *Context) onAsyncCompletion(completion *asyncCompletion) {
 func (e *asyncEntry) abandon(err error) {
 	a := e.owner
 	a.mu.Lock()
-	e.selectLocked(nil, err)
+	chosen := e.selectLocked(nil, err)
 	f := e.future
 	e.continuation = nil
 	e.consumeLocked()
 	a.mu.Unlock()
+	if chosen {
+		e.observeResult(observability.PhaseCancel, err)
+	}
 	if f != nil {
 		f.Close(err)
 	}
@@ -373,5 +421,9 @@ func (e *asyncEntry) replyWith(message vivid.Message, err error) error {
 	e.selectLocked(nil, err)
 	e.consumeLocked()
 	a.mu.Unlock()
+	e.observeResult(observability.PhaseReply, err)
+	if e.observation != nil {
+		return a.owner.system.Context.tellObserved(false, a.owner.ref, sender, message, e.observation.trace, e.observation.requestID, e.observation.messageID)
+	}
 	return a.owner.system.Context.tellWithSender(false, a.owner.ref, sender, message)
 }

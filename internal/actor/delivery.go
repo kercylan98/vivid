@@ -12,6 +12,7 @@ import (
 	wire "github.com/kercylan98/vivid/internal/delivery"
 	"github.com/kercylan98/vivid/internal/serialization"
 	"github.com/kercylan98/vivid/internal/topic"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 const deliverySessionTTL = time.Minute
@@ -32,16 +33,17 @@ type deliveryBroker struct {
 	ingress                                        deliveryIngress
 }
 type deliveryConsumer struct {
-	broker                 *deliveryBroker
-	name                   string
-	options                vivid.DeliveryConsumerOptions
-	sessions               map[string]*deliverySession
-	queue                  []*deliveryEvent
-	pending, bytes         int
-	notify, done           chan struct{}
-	owner                  *eventStreamLifetime
-	closed, reading, actor bool
-	restarting             bool
+	broker                     *deliveryBroker
+	name                       string
+	options                    vivid.DeliveryConsumerOptions
+	sessions                   map[string]*deliverySession
+	queue                      []*deliveryEvent
+	pending, bytes             int
+	notify, done               chan struct{}
+	owner                      *eventStreamLifetime
+	closed, reading, actor     bool
+	restarting                 bool
+	pressureHead, pressureTail *deliveryEvent
 }
 type deliverySession struct {
 	waiter       vivid.ActorRef
@@ -52,12 +54,16 @@ type deliverySession struct {
 	expires      time.Time
 }
 type deliveryEvent struct {
-	session            *deliverySession
-	sequence           uint64
-	data               []byte
-	message            vivid.Message
-	done               chan struct{}
-	confirmed, invalid bool
+	readAttempts               atomic.Uint64
+	session                    *deliverySession
+	sequence                   uint64
+	data                       []byte
+	message                    vivid.Message
+	done                       chan struct{}
+	confirmed, invalid         bool
+	observation                *channelObservation
+	admittedAt                 time.Time
+	pressurePrev, pressureNext *deliveryEvent
 }
 
 func newDeliveryBroker(s *System) *deliveryBroker {
@@ -130,6 +136,7 @@ func (b *deliveryBroker) consumer(name string, ref *Ref, options ...vivid.Delive
 		return nil, vivid.ErrorDeliveryOverloaded
 	}
 	b.consumers[name] = c
+	c.publishPressureLocked()
 	if ref != nil {
 		owner := b.system.consumerOwner(ref)
 		c.restarting = owner != nil && atomic.LoadInt32(&owner.state) != running
@@ -200,7 +207,7 @@ func (b *deliveryBroker) Producer(address, name string, options ...vivid.Deliver
 		if deadline, ok := ctx.Deadline(); ok {
 			timeout = time.Until(deadline)
 		}
-		future := b.system.Ask(target, r, timeout)
+		future := b.system.askObservedContext(ctx, target, r, timeout)
 		stop := context.AfterFunc(ctx, func() { future.Close(ctx.Err()) })
 		defer stop()
 		result, err := future.Result()
@@ -212,7 +219,7 @@ func (b *deliveryBroker) Producer(address, name string, options ...vivid.Deliver
 			return nil, wire.ErrInvalid
 		}
 		return response, nil
-	}, b.encode)
+	}, b.encode, b.system.observer)
 	if err != nil {
 		release()
 		return nil, err
@@ -264,6 +271,9 @@ func (c *deliveryConsumer) closeLocked() {
 	clear(c.queue)
 	c.queue = nil
 	close(c.done)
+	if c.broker.system.observer != nil {
+		c.broker.system.observer.RemovePressure(observability.PressureDeliveryConsumer, c.name)
+	}
 }
 func (b *deliveryBroker) closeOwner(owner *eventStreamLifetime) {
 	b.mu.Lock()
@@ -314,12 +324,14 @@ func (b *deliveryBroker) close() {
 }
 func (b *deliveryBroker) dropSession(s *deliverySession) {
 	if e := s.event; e != nil {
+		e.observation.record(observability.KindDelivery, observability.PhaseDiscard, observability.OutcomeDiscarded, observability.ReasonUnavailable, true)
 		e.invalid = true
 		c := s.consumer
 		c.pending--
 		c.bytes -= len(e.data)
 		b.pending--
 		b.loaded -= len(e.data)
+		c.pressureReleasedLocked(e)
 		close(e.done)
 		s.event = nil
 		// 清除尚未交付的队列项，过期会话不能挤占新会话的队列空间。
@@ -368,12 +380,14 @@ func (e *deliveryEvent) Confirm() error {
 		return vivid.ErrorDeliveryStale
 	}
 	e.confirmed = true
+	e.observation.record(observability.KindDelivery, observability.PhaseComplete, observability.OutcomeOK, observability.ReasonNone, true)
 	s.confirmed = e.sequence
 	s.event = nil
 	c.pending--
 	c.bytes -= len(e.data)
 	b.pending--
 	b.loaded -= len(e.data)
+	c.pressureReleasedLocked(e)
 	close(e.done)
 	waiter := s.waiter
 	s.waiter = nil
@@ -439,6 +453,10 @@ func (c *deliveryConsumer) next(ctx context.Context, actor bool) (vivid.Delivery
 			if invalid {
 				continue
 			}
+			event.observation.record(observability.KindDelivery, observability.PhaseReceive, observability.OutcomeOK, observability.ReasonNone, true)
+			if event.observation != nil {
+				event.observation.recordAttempt(observability.KindDelivery, observability.PhaseReceive, event.readAttempts.Add(1))
+			}
 			return event, nil
 		}
 		select {
@@ -488,6 +506,9 @@ func (c *deliveryConsumer) forward(ref *Ref) {
 // accept 是无额外邮箱积压的有界协议入口，业务回调始终在锁外运行。
 func (b *deliveryBroker) accept(p *wire.Request) *wire.Response { return b.acceptFrom(p, nil) }
 func (b *deliveryBroker) acceptFrom(p *wire.Request, waiter vivid.ActorRef) *wire.Response {
+	return b.acceptObserved(p, waiter, b.system.observeChannel(nil))
+}
+func (b *deliveryBroker) acceptObserved(p *wire.Request, waiter vivid.ActorRef, observation *channelObservation) *wire.Response {
 	r := &wire.Response{Code: wire.Invalid}
 	if p == nil {
 		return r
@@ -495,8 +516,33 @@ func (b *deliveryBroker) acceptFrom(p *wire.Request, waiter vivid.ActorRef) *wir
 	r.Consumer = p.Consumer
 	r.Producer = p.Producer
 	r.Sequence = p.Sequence
+	defer func() {
+		if p.Op != wire.Push {
+			return
+		}
+		outcome, reason := observability.OutcomeRejected, observability.ReasonOther
+		switch r.Code {
+		case wire.Busy:
+			reason = observability.ReasonCapacity
+		case wire.Missing:
+			reason = observability.ReasonNotFound
+		case wire.Closed:
+			reason = observability.ReasonStopped
+		case wire.Stale:
+			reason = observability.ReasonUnavailable
+		case wire.Invalid:
+		default:
+			return
+		}
+		observation.record(observability.KindDelivery, observability.PhaseReject, outcome, reason, false)
+	}()
 	if !p.Valid() {
 		return r
+	}
+	if observation != nil {
+		captured := *observation
+		captured.messageID = fmt.Sprintf("%s/%d", p.Producer, p.Sequence)
+		observation = &captured
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -574,12 +620,14 @@ func (b *deliveryBroker) acceptFrom(p *wire.Request, waiter vivid.ActorRef) *wir
 		r.Code = wire.Busy
 		return r
 	}
-	event := &deliveryEvent{session: s, sequence: p.Sequence, data: p.Data, done: make(chan struct{})}
+	event := &deliveryEvent{session: s, sequence: p.Sequence, data: p.Data, done: make(chan struct{}), observation: observation}
+	observation.record(observability.KindDelivery, observability.PhaseAdmission, observability.OutcomeOK, observability.ReasonNone, false)
 	s.event = event
 	c.pending++
 	c.bytes += len(p.Data)
 	b.pending++
 	b.loaded += len(p.Data)
+	c.pressureAdmittedLocked(event)
 	c.queue = append(c.queue, event)
 	select {
 	case c.notify <- struct{}{}:
@@ -604,7 +652,7 @@ func (m *deliveryIngress) Enqueue(e vivid.Envelop) {
 	if !ok || p == nil || e.Sender() == nil || e.System() || e.Receiver() == nil || e.Receiver().GetAddress() != m.broker.system.Ref().GetAddress() || e.Receiver().GetPath() != wire.Path {
 		return
 	}
-	if response := m.broker.acceptFrom(p, e.Sender()); response != nil {
+	if response := m.broker.acceptObserved(p, e.Sender(), m.broker.system.observeChannel(e)); response != nil {
 		m.broker.system.Tell(e.Sender(), response)
 	}
 }

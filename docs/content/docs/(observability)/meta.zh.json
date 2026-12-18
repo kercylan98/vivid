@@ -1,6 +1,7 @@
 {
   "title": "测试与观测",
   "pages": [
+    "../runtime-observation",
     "../testing",
     "../config/metrics",
     "../benchmarks",

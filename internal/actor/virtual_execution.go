@@ -12,6 +12,7 @@ import (
 	"github.com/kercylan98/vivid/internal/clusterstore"
 	"github.com/kercylan98/vivid/internal/mailbox"
 	"github.com/kercylan98/vivid/internal/messages"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"github.com/kercylan98/vivid/pkg/ves"
 )
 
@@ -39,12 +40,25 @@ func (m *virtualMailbox) validateExecution(ctx context.Context, state *virtualOw
 
 // allowExecution 在邮箱消费时复核固定代次，物理引用、自投递和旧队列不能复用入队授权。
 // 查询与业务回调并非原子操作；收尾和已运行回调的外部写入仍须由业务存储校验代次。
-func (m *virtualMailbox) allowExecution(envelope vivid.Envelop) bool {
+func (m *virtualMailbox) allowExecution(envelope vivid.Envelop) (allowed bool) {
 	switch envelope.Message().(type) {
 	case *vivid.OnKill, *vivid.OnKilled, *phaseKill, *supervisionContext,
 		*messages.NoneArgsCommandMessage, *messages.PingMessage, *messages.WatchMessage, *messages.UnwatchMessage:
 		// 保留框架控制和终止链，失去多数派时也必须能够收尾。
 		return true
+	}
+	if m.ctx.observation != nil {
+		started := time.Now()
+		m.ctx.observationStage("ownership")
+		defer func() {
+			outcome, reason := observability.OutcomeOK, observability.ReasonNone
+			if !allowed {
+				outcome, reason = observability.OutcomeRejected, observability.ReasonOwnership
+				m.ctx.MarkObservation(outcome, reason)
+			}
+			m.ctx.observeStage(observability.KindVirtual, observability.PhaseOwnership, outcome, reason, time.Since(started))
+			m.ctx.observationStage("handling")
+		}()
 	}
 	_, launch := envelope.Message().(*vivid.OnLaunch)
 	_, restart := envelope.Message().(*RestartMessage)

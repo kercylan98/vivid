@@ -9,6 +9,7 @@ import (
 	"github.com/kercylan98/vivid/internal/clusterstore"
 	"github.com/kercylan98/vivid/internal/mailbox"
 	"github.com/kercylan98/vivid/internal/virtual"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 var (
@@ -22,7 +23,7 @@ type virtualActivationBackend interface {
 }
 
 // activate 只请求初始化与就绪，不发送业务消息；回执未知时不换候选或重试认领。
-func (c *virtualOwnershipClient) activate(ctx context.Context, key virtualKey, target clusterstore.VirtualOwner, generation uint64) (clusterstore.VirtualOwnership, error) {
+func (c *virtualOwnershipClient) activate(ctx context.Context, key virtualKey, target clusterstore.VirtualOwner, generation uint64) (_ clusterstore.VirtualOwnership, resultErr error) {
 	if _, err := clusterstore.ClaimVirtualOwnership(key.kind, key.name, target, 0); err != nil {
 		return clusterstore.VirtualOwnership{}, err
 	}
@@ -46,7 +47,13 @@ func (c *virtualOwnershipClient) activate(ctx context.Context, key virtualKey, t
 		return clusterstore.VirtualOwnership{}, vivid.ErrorActorSystemStopped
 	}
 	request := &virtual.ActivationRequest{Group: c.control.group, Owner: target.InstanceID, Generation: generation, Kind: key.kind, Name: key.name, Timeout: ownershipTimeout(ctx)}
-	future := c.control.system.Ask(ref, request, 0)
+	started := virtualObservationStart(c.control.system.observer)
+	if !started.IsZero() {
+		defer func() {
+			recordVirtualObservation(c.control.system.observer, ctx, started, observability.PhaseActivate, "virtual.activation", 0, resultErr)
+		}()
+	}
+	future := c.control.system.askObservedContext(ctx, ref, request, 0)
 	stop := context.AfterFunc(ctx, func() { future.Close(ctx.Err()) })
 	defer stop()
 	result, err := future.Result()
@@ -127,6 +134,8 @@ func (m *virtualIngressMailbox) activate(envelope vivid.Envelop, request *virtua
 	default:
 		if entry == nil {
 			entry = newVirtualActivation(key, provider)
+			trace, requestID, messageID := envelopObservation(envelope)
+			entry.observation = virtualObservation{trace, requestID, messageID}
 			v.entries[key] = entry
 			v.waiting = append(v.waiting, entry)
 		}

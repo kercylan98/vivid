@@ -71,6 +71,7 @@ type raftRequestStatistics struct {
 }
 
 func (a *RaftActor) observeRequest(write bool, control RaftControlOperation, err error, conflict bool, started ...time.Time) {
+	defer a.recordRuntimeRequest(write, err, conflict, started...)
 	statistics := &a.requestStatistics
 	statistics.mu.Lock()
 	defer statistics.mu.Unlock()

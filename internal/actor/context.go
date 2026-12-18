@@ -17,6 +17,7 @@ import (
 	"github.com/kercylan98/vivid/internal/remoting"
 	"github.com/kercylan98/vivid/pkg/log"
 	"github.com/kercylan98/vivid/pkg/metrics"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"github.com/kercylan98/vivid/pkg/ves"
 )
 
@@ -111,6 +112,7 @@ type Context struct {
 	scheduler     atomic.Pointer[Scheduler]          // 当前生命周期的调度器
 	phaseKill     *phaseKill                         // 多阶段终止流程
 	requestEpoch  atomic.Uint64                      // 请求生命周期，奇数表示收尾结束，登记与切换由 futureLock 协调
+	observation   *actorObservation                  // 可选观测状态放在末尾，保持原有热字段布局
 }
 
 func (c *Context) WithPhaseKill(completed <-chan struct{}, timeout time.Duration, behavior vivid.Behavior) error {
@@ -128,6 +130,10 @@ func (c *Context) WithPhaseKill(completed <-chan struct{}, timeout time.Duration
 }
 
 func (c *Context) Stash() {
+	if c.observation != nil {
+		c.stash = append(c.stash, compactObservationEnvelop(c.envelop))
+		return
+	}
 	c.stash = append(c.stash, c.envelop)
 }
 
@@ -247,10 +253,18 @@ func (c *Context) Sender() vivid.ActorRef {
 }
 
 func (c *Context) Reply(message vivid.Message) {
+	c.observeStage(observability.KindMessage, observability.PhaseReply, observability.OutcomeOK, observability.ReasonNone, 0)
 	c.Tell(c.envelop.Sender(), message)
 }
 
 func (c *Context) TellSelf(message vivid.Message) {
+	if c.observation != nil && !c.observation.metricsOnly {
+		c.tell(false, c.ref, message)
+		return
+	}
+	if c.observation != nil {
+		c.recordMetricMessage(observability.PhaseSend)
+	}
 	if m, ok := c.mailbox.(*mailbox.UnboundedMailbox); ok {
 		ref := c.ref.(*Ref)
 		mailbox.EnqueueMessage(m, ref, ref, message)
@@ -260,6 +274,10 @@ func (c *Context) TellSelf(message vivid.Message) {
 }
 
 func (c *Context) Tell(recipient vivid.ActorRef, message vivid.Message) {
+	if c.observation != nil && !c.observation.metricsOnly && recipient != nil {
+		c.tell(false, recipient, message)
+		return
+	}
 	if recipient == nil {
 		c.system.mailbox.Enqueue(mailbox.NewEnvelop(false, c.ref, recipient, message))
 		return
@@ -270,6 +288,9 @@ func (c *Context) Tell(recipient vivid.ActorRef, message vivid.Message) {
 		if cached := ref.cache.Load(); cached != nil {
 			if m := cached.local; m != nil {
 				if _, ok := message.(*vivid.OnKill); !ok {
+					if c.observation != nil {
+						c.recordMetricMessage(observability.PhaseSend)
+					}
 					mailbox.EnqueueMessage(m, sender, ref, message)
 					return
 				}
@@ -302,6 +323,13 @@ func (c *Context) enqueueToMailbox(recipient vivid.ActorRef, envelop vivid.Envel
 }
 
 func (c *Context) tellWithSender(system bool, sender vivid.ActorRef, recipient vivid.ActorRef, message vivid.Message) (err error) {
+	if c.observation != nil && !c.observation.metricsOnly {
+		trace, requestID, messageID := c.observationMetadata()
+		return c.tellObserved(system, sender, recipient, message, trace, requestID, messageID)
+	}
+	if c.observation != nil {
+		c.recordMetricMessage(observability.PhaseSend)
+	}
 	if !recipient.IsVirtual() {
 		if _, ok := message.(*vivid.OnKill); ok {
 			c.system.markActorAsClosing(recipient)
@@ -331,6 +359,10 @@ func (c *Context) ask(system bool, recipient vivid.ActorRef, message vivid.Messa
 }
 
 func (c *Context) askWithSender(system bool, sender vivid.ActorRef, recipient vivid.ActorRef, message vivid.Message, timeout ...time.Duration) vivid.Future[vivid.Message] {
+	return c.askWithSenderObservation(system, sender, recipient, message, c.observationTrace(), timeout...)
+}
+
+func (c *Context) askWithSenderObservation(system bool, sender vivid.ActorRef, recipient vivid.ActorRef, message vivid.Message, parent observability.TraceContext, timeout ...time.Duration) vivid.Future[vivid.Message] {
 	if c.system.requestsStopped() {
 		return future.NewFutureFail[vivid.Message](vivid.ErrorActorSystemStopped)
 	}
@@ -355,12 +387,23 @@ func (c *Context) askWithSender(system bool, sender vivid.ActorRef, recipient vi
 
 	// Context 本身被构建后，其 ref 一定是有效的，此处错误可忽略。
 	agentRef, _ := NewAgentRef(sender.(*Ref))
-	futureIns := future.NewFuture[vivid.Message](c, askTimeout, func() {
+	// Future 的后台转发与实际 Ask 共用一条新链；系统入口没有可借用的当前身份。
+	if c.observation != nil && c.system.observer.Mode() >= observability.Diagnostics && !parent.IsValid() {
+		parent = c.system.observer.NewContext(parent)
+	}
+	futureIns := future.NewFuture[vivid.Message](c.captureMessageSender(parent, "", ""), askTimeout, func() {
 		c.system.removeFuture(agentRef)
 	})
 	if err := c.system.appendFuture(agentRef, futureIns, owner, generation); err != nil {
 		futureIns.Close(err)
 		return futureIns
+	}
+	if c.observation != nil && !c.observation.metricsOnly {
+		c.askObserved(system, agentRef.ref, recipient, message, parent, futureIns)
+		return futureIns
+	}
+	if c.observation != nil {
+		c.observeMetricFuture(futureIns)
 	}
 
 	if recipient.IsVirtual() {
@@ -387,7 +430,11 @@ func (c *Context) Entrust(timeout time.Duration, task vivid.EntrustTask) vivid.F
 
 	// 视为需要等待的 Future，避免 Future 还未结束 Actor 先关闭了
 	agentRef, _ := NewAgentRef(c.ref.(*Ref))
-	futureIns := future.NewFuture[vivid.Message](c, timeout, func() {
+	parent := observability.TraceContext{}
+	if c.parent != nil {
+		parent = c.observationTrace()
+	}
+	futureIns := future.NewFuture[vivid.Message](c.captureMessageSender(parent, "", ""), timeout, func() {
 		c.system.removeFuture(agentRef)
 	})
 	if err := c.system.appendFuture(agentRef, futureIns, c, generation); err != nil {
@@ -417,29 +464,34 @@ func (c *Context) Entrust(timeout time.Duration, task vivid.EntrustTask) vivid.F
 }
 
 func (c *Context) PipeTo(recipient vivid.ActorRef, message vivid.Message, forwarders vivid.ActorRefs, timeout ...time.Duration) string {
+	trace, requestID, messageID := c.observationMetadata()
+	return c.pipeTo(recipient, message, forwarders, trace, requestID, messageID, timeout...)
+}
+
+func (c *Context) pipeTo(recipient vivid.ActorRef, message vivid.Message, forwarders vivid.ActorRefs, trace observability.TraceContext, requestID, messageID string, timeout ...time.Duration) string {
 	pipeId := uuid.NewString()
-	pipeFuture := c.ask(false, recipient, message, timeout...)
+	if c.observation != nil && c.system.observer.Mode() >= observability.Diagnostics && !trace.IsValid() {
+		trace = c.system.observer.NewContext(trace)
+	}
+	pipeFuture := c.askWithSenderObservation(false, c.ref, recipient, message, trace, timeout...)
 
 	// 这种情况下虽然不会有任何目标收到消息，但是可以促使 recipient 执行任务
 	if len(forwarders) == 0 {
 		return pipeId
 	}
 
-	go func(c *Context, pipeId string, future vivid.Future[vivid.Message]) {
+	sender := c.captureMessageSender(trace, requestID, messageID)
+	go func(pipeId string, future vivid.Future[vivid.Message]) {
 		var pipeResult = &vivid.PipeResult{
 			Id: pipeId,
 		}
 
 		pipeResult.Message, pipeResult.Error = future.Result()
 		for _, forwarder := range forwarders {
-			if forwarder.Equals(c.ref) {
-				c.TellSelf(pipeResult)
-				continue
-			}
-			c.tell(false, forwarder, pipeResult)
+			sender.Tell(forwarder, pipeResult)
 		}
 
-	}(c, pipeId, pipeFuture)
+	}(pipeId, pipeFuture)
 	return pipeId
 }
 
@@ -452,6 +504,13 @@ func (c *Context) Available() bool {
 }
 
 func (c *Context) HandleEnvelop(envelop vivid.Envelop) {
+	if c.observation != nil {
+		c.observeLateReply(envelop)
+	}
+	if c.observation != nil && !c.observation.queueKnown {
+		c.observation.Started(envelop)
+		defer c.observation.Finished(envelop)
+	}
 	if mailbox.IsReceived(envelop) {
 		defer mailbox.ReleaseReceived(envelop)
 	}
@@ -479,6 +538,7 @@ func (c *Context) HandleEnvelop(envelop vivid.Envelop) {
 		if remoting.FailOutboundMessage(envelop.Message()) {
 			return
 		}
+		c.observeDiscard(envelop)
 		if _, ok := envelop.Message().(ves.DeathLetterEvent); ok {
 			// 避免在已终止阶段将死信再次投递给自己，形成无限递归的死信风暴。
 			return
@@ -550,8 +610,16 @@ func (c *Context) onPhaseKill(message *phaseKill) {
 }
 
 func (c *Context) executeBehaviorWithRecovery(behavior vivid.Behavior) {
+	if c.observation != nil && c.observation.metricsOnly {
+		started := time.Now()
+		c.observation.metrics.handlerStart.Record(0)
+		defer c.finishMetricBehavior(started)
+	} else if c.observation != nil {
+		defer c.beginBehaviorObservation()()
+	}
 	defer func() {
 		if r := recover(); r != nil {
+			c.observePanic()
 			switch m := c.Message().(type) {
 			case *vivid.OnKill:
 				// 此刻已经在停止流程中，记录日志并且继续执行停止流程，不再触发监管策略
@@ -576,6 +644,7 @@ func (c *Context) onCommand(message *messages.NoneArgsCommandMessage) {
 	switch message.Command {
 	case messages.CommandPauseMailbox:
 		c.mailbox.Pause()
+		c.observationPaused(true)
 		// 通知事件流
 		c.EventStream().Publish(c, ves.ActorMailboxPausedEvent{
 			ActorRef: c.ref,
@@ -583,6 +652,7 @@ func (c *Context) onCommand(message *messages.NoneArgsCommandMessage) {
 		})
 	case messages.CommandResumeMailbox:
 		c.mailbox.Resume()
+		c.observationPaused(false)
 		// 通知事件流
 		c.EventStream().Publish(c, ves.ActorMailboxResumedEvent{
 			ActorRef: c.ref,
@@ -689,6 +759,7 @@ func (c *Context) onRestart(message *RestartMessage, behavior vivid.Behavior) {
 	// 标记正在重启
 	atomic.StoreInt32(&c.state, killing) // 取代上方 CAS 注释
 	c.restarting = message
+	c.observeStage(observability.KindActor, observability.PhaseRestart, observability.OutcomePending, observability.ReasonNone, 0)
 	c.system.topics.restartOwner(c.ref.(*Ref).events)
 	c.system.deliveries.restartOwner(c.ref.(*Ref).events)
 	c.Logger().Debug("receive restart", log.String("path", c.ref.GetPath()), log.String("reason", message.Reason), log.Any("fault", message.Fault), log.String("stack", string(message.Stack)))
@@ -729,6 +800,7 @@ func (c *Context) onKill(message *vivid.OnKill, behavior vivid.Behavior) {
 	if !atomic.CompareAndSwapInt32(&c.state, previous, killing) {
 		return
 	}
+	c.observeStage(observability.KindActor, observability.PhaseStop, observability.OutcomePending, observability.ReasonNone, 0)
 	c.doKill(message, behavior)
 }
 
@@ -897,6 +969,7 @@ func (c *Context) hasChildren() bool {
 func (c *Context) failed(fault vivid.Message) {
 	// 记录第一现场，且挂起当前 Actor 的消息处理并且向父级 Actor 发送监督上下文以触发父级 Actor 的监督策略
 	c.mailbox.Pause()
+	c.observationPaused(true)
 	supervisionContext := newSupervisionContext(c.ref, fault)
 	c.Logger().Error("supervision: actor failed", log.String("id", supervisionContext.ID()), log.String("path", c.ref.GetPath()), log.String("fault_type", fmt.Sprintf("%T", fault)), log.Any("fault", fault), log.Stack("stack", supervisionContext.FaultStack()))
 
@@ -960,6 +1033,12 @@ func (c *Context) Unwatch(ref vivid.ActorRef) {
 }
 
 func (c *Context) onLaunch(_ *vivid.OnLaunch, behavior vivid.Behavior) {
+	if c.observation != nil {
+		defer func() {
+			outcome, reason := c.observationOutcome()
+			c.observeStage(observability.KindActor, observability.PhaseSpawn, outcome, reason, time.Since(c.launchTime))
+		}()
+	}
 	c.executeBehaviorWithRecovery(behavior)
 	// 通知事件流
 	c.EventStream().Publish(c, ves.ActorLaunchedEvent{

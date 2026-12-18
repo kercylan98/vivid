@@ -1,9 +1,12 @@
 package remoting
 
 import (
+	"time"
+
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/serialization"
 	"github.com/kercylan98/vivid/pkg/metrics"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 var (
@@ -29,13 +32,17 @@ type endpointWriterFailed struct {
 	completed     int // 已处理前缀包含跳过的失效项；失败帧仍可能部分到达远端。
 }
 
-func newEndpointWriter(associationID uint64, session *session, codec *serialization.VividCodec, parentRef vivid.ActorRef) *endpointWriter {
-	return &endpointWriter{
+func newEndpointWriter(associationID uint64, session *session, codec *serialization.VividCodec, parentRef vivid.ActorRef, observers ...*observability.Observer) *endpointWriter {
+	writer := &endpointWriter{
 		associationID: associationID,
 		session:       session,
 		codec:         codec,
 		parentRef:     parentRef,
 	}
+	if len(observers) > 0 {
+		writer.observation = observers[0]
+	}
+	return writer
 }
 
 type endpointWriter struct {
@@ -43,6 +50,7 @@ type endpointWriter struct {
 	session       *session
 	codec         *serialization.VividCodec
 	parentRef     vivid.ActorRef
+	observation   *observability.Observer
 }
 
 func (e *endpointWriter) OnReceive(ctx vivid.ActorContext) {
@@ -92,17 +100,38 @@ func (e *endpointWriter) writeEnvelop(ctx vivid.ActorContext, envelop vivid.Enve
 		return 0, false, nil
 	}
 	defer endOutboundWrite(envelop)
+	var started time.Time
+	metadata := observationMetadata{}
+	if e.observation.Enabled() {
+		started = time.Now()
+		metadata = envelopObservation(envelop)
+	}
 	data, err := encodeEnvelop(e.codec, envelop)
+	var control []byte
+	if err == nil {
+		control, err = encodeObservation(metadata)
+	}
 	if err != nil {
+		recordRemoting(e.observation, metadata, e.session.address, observability.PhaseEncode, observability.OutcomeError, observability.ReasonCodec, started)
 		return 0, true, err
 	}
 	if len(data) > maxFrameDataLen {
+		recordRemoting(e.observation, metadata, e.session.address, observability.PhaseEncode, observability.OutcomeRejected, observability.ReasonCapacity, started)
 		return 0, true, errFrameTooLarge
 	}
-	if err := e.session.WriteFrame(NewDataFrame(data)); err != nil {
+	recordRemoting(e.observation, metadata, e.session.address, observability.PhaseEncode, observability.OutcomeOK, observability.ReasonNone, started)
+	if e.observation.Enabled() {
+		started = time.Now()
+	}
+	frame := NewDataFrame(data)
+	frame.ControlData = control
+	observeOutboundEncoded(envelop, len(data)+len(control))
+	if err := e.session.WriteFrame(frame); err != nil {
+		recordRemoting(e.observation, metadata, e.session.address, observability.PhaseWrite, observability.OutcomeUnknown, observability.ReasonTransport, started)
 		return 0, false, err
 	}
-	size := frameHeaderSize + len(data)
+	recordRemoting(e.observation, metadata, e.session.address, observability.PhaseWrite, observability.OutcomeOK, observability.ReasonNone, started)
+	size := frameHeaderSize + len(control) + len(data)
 	ctx.Metrics().Counter(metrics.RemotingBytesSentTotalCounter).Add(uint64(size))
 	ctx.Metrics().Counter(metrics.RemotingEnvelopSentTotalCounter).Inc()
 	ctx.Metrics().Histogram(metrics.RemotingEnvelopSizeBytesHistogram).Observe(float64(len(data)))

@@ -25,7 +25,7 @@ func (h *Handshake) Send(conn net.Conn) (err error) {
 	}
 	defer func() { err = errors.Join(err, conn.SetWriteDeadline(time.Time{})) }()
 	frame := NewHandshakeFrame(h.AdvertiseAddr)
-	frame.ControlData = []byte{2, h.Channel, uint8(businessChannels(int(h.Channels)))}
+	frame.ControlData = []byte{3, h.Channel, uint8(businessChannels(int(h.Channels)))}
 	_, err = frame.WriteTo(conn)
 	return
 }
@@ -51,7 +51,7 @@ func (h *Handshake) Wait(conn net.Conn) (err error) {
 	if frame.Type != FrameCtrlHandshake {
 		return errExpectedHandshakeFrame
 	}
-	if len(frame.ControlData) != 3 || frame.ControlData[0] != 2 || frame.ControlData[2] < 1 || frame.ControlData[2] > maxBusinessChannels ||
+	if len(frame.ControlData) != 3 || frame.ControlData[0] != 3 || frame.ControlData[2] < 1 || frame.ControlData[2] > maxBusinessChannels ||
 		(frame.ControlData[1] != controlChannel && frame.ControlData[1] >= frame.ControlData[2]) {
 		return vivid.ErrorRemotingHandshake.WithMessage("invalid remoting channel declaration")
 	}

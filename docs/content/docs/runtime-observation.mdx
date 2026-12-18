@@ -1,0 +1,178 @@
+---
+title: Runtime observation
+description: Inspect message progress, Actor state, bounded diagnostics, and export measured stages without a Console dependency
+---
+
+`pkg/observability` collects facts from the runtime. It does not require Console, a gateway, or an external collector. The observer stores bounded value records and exposes independent snapshots; inspecting a blocked Actor does not send a request to its mailbox.
+
+## Enable observation
+
+```go
+observer, err := observability.New(observability.Options{
+    Mode: observability.Diagnostics,
+})
+if err != nil {
+    return err
+}
+system := bootstrap.NewActorSystem(vivid.WithActorSystemObserver(observer))
+if err := system.Start(); err != nil {
+    return err
+}
+```
+
+Import the root `vivid` package, `pkg/bootstrap`, and `pkg/observability`. Create one observer for one system lifetime. Stop the system before closing the observer, so shutdown records can still be collected. `Flush(ctx)` and `Close(ctx)` have the caller's deadline; an exporter that ignores cancellation can occupy its bounded worker but must not block the business Actor.
+
+| Mode | Data |
+|---|---|
+| `Off` | No new observation records. |
+| `Metrics` | Fixed-category counters and duration buckets; no event history, Actor snapshots, or request summaries. |
+| `Diagnostics` | Metrics, bounded Actor/request snapshots, and recent stage records. |
+| `Trace` | Metrics and diagnostics with trace sampling configured by `SampleRate`. |
+
+Diagnostics retains observed events within its budgets and TTL. Trace sampling is explicit: ordinary unsampled stages update a bounded request summary marked `NotSampled`. Important failures can still be retained in the reserved error history and appear as `Available`; `Coverage.UnsampledErrors` reports this exception. Their sampling flag stays off, so the OTel adapter does not generate sampled spans for them. Unsampled records, evicted history, disabled collection, and missing observations have different meanings; inspect `Availability` and `Coverage`, not only an empty result.
+
+## Read local evidence
+
+```go
+snapshot := observer.SnapshotSystem()
+events := observer.ReadEvents(observability.Query{Limit: 64})
+requests := observer.FindRequests(observability.Query{
+    RequestID: requestID,
+    Limit:     16,
+})
+actor, availability := observer.InspectActor(actorInstanceID)
+_ = snapshot
+_ = events
+_ = requests
+_ = actor
+_ = availability
+```
+
+An Actor path may be reused. Use the recorded Actor instance identity and lifecycle epoch to distinguish restarts and replacements. Event cursors are sequences within the observer's system instance; they are not a cluster-wide order. Every page reports whether results were truncated and includes collection coverage.
+
+`ReadEvents` and `FindRequests` return up to 256 items per page and scan up to 4096 entries per call. Set `Limit` and `ScanLimit` to request smaller budgets. Continue from `NextCursor` when `Truncated` is true, even if a filtered page is empty; `Scanned` reports the work performed. Actor and request indexes each support at most 4096 retained summaries. Query results are local published evidence, not a cross-node consistent snapshot or an execution permission.
+
+`WriteJSON(writer)` writes a snapshot for an application's own diagnostic endpoint or local file. It does not register an HTTP handler or open a file. A runnable example is available at `examples/observability`:
+
+```sh
+go run ./examples/observability
+```
+
+## Interpret stages
+
+Queue admission, handler return, reply receipt, and business success are separate facts. A handler that returns may have deferred its reply. A timed-out caller may correspond to a handler that is still running; a late reply does not change the original timeout into success. A local send record does not prove remote receipt.
+
+Durations are measured on the node that observed the stage. Do not subtract timestamps on different machines to claim one-way network latency. Nested or concurrent stages overlap, so adding stage durations does not reconstruct a request's total duration. A long-running handler is evidence of work that has not returned, not proof of a deadlock.
+
+Topic subscription-layer admission records node-local acceptance. Its `complete` means the subscriber explicitly called `Ack`; shutdown and restart releases are `discard`. Publisher results report node acceptance, not subscriber handling. For reliable delivery, producer-layer admission means local queue acceptance and consumer-layer admission means a newly accepted `Push`. Consumer-layer `complete` means an explicit `Confirm`; producer-layer `complete` reports observed confirmation or an unknown result when an unconfirmed producer stops. Cancelling a receipt wait does not remove the queued message. Neither acknowledgement proves a separate business transaction committed.
+
+The remoting envelope uses protocol version 3 for observation identities. Upgrade communicating peers together; mixed protocol versions are rejected during negotiation.
+
+The observer records safe type names, stage and reason codes, and correlation identifiers. It does not stringify or serialize message payloads. Custom mailbox and routing implementations can lack specific observation points; an unknown queue depth is not zero.
+
+## Pressure, type names, and log correlation
+
+`Async.Pending`, `Running`, and `Ready` aggregate all epochs of one Context that still retain capacity. `Capacity` remains the admission limit of the current epoch. After a restart, old tasks can make aggregate `Pending` exceed `Capacity` without over-admitting the new epoch.
+
+```go
+actors := observer.FindActors(observability.ActorQuery{Limit: 64})
+next := observer.FindActors(observability.ActorQuery{After: actors.NextCursor, Limit: 64})
+hot := observer.TopActors(observability.HotspotQuery{By: observability.HotspotProcessing, Limit: 10})
+pressure := observer.FindPressures(observability.PressureQuery{
+    Component: observability.PressureRemotingOutbound, Limit: 32,
+})
+_ = next
+_ = hot
+_ = pressure
+```
+
+`FindActors` and `FindPressures` each scan at most 4096 retained entries and return at most 256 per page. Pass `NextCursor` unchanged as `After`. `TopActors` supports pending, processing duration, and async occupancy rankings, returning at most 100 retained Actors. Check row availability, `Unknown`, and coverage; evicted Actors are absent from rankings.
+
+`ActorSnapshot.Mailbox` separates ordinary, system, and continuation queues. Each states whether capacity and oldest admission are known. `Async` separates pending/capacity from optional running/ready knowledge. `Scheduler` reports tasks and an observed earliest due time. `PauseReasons` keeps mailbox pause and async suspension independent; an arbitrary `Pause()` cannot be attributed to business code or supervision. `RecentErrors` retains at most four safe facts.
+
+Component pressure has independent knowledge flags for items/bytes, capacities, encoded subsets, and oldest admission. Outbound item count may be known while unencoded bytes remain unknown. `AgeOrigin=restored` starts at the observed outbox load, not admission before restart. Idle published data can become `Stale`. `MaxPressures` defaults to and cannot exceed 4096; eviction and invalid publication have coverage counters. Unknown, stale, and unsupported values must not be displayed as zero or healthy.
+
+| Boundary | Actual evidence | Limit |
+|---|---|---|
+| Built-in mailbox | Three queue counts, observed ordinary limit, handler/queue stages | Oldest age can be unknown; custom capabilities are explicit. |
+| Async / scheduler | Admission, selected result, continuation, cancellation, due lateness | Task return is not business success. |
+| Remoting | Encode/write/receive/admission, encoded queue pressure | Write does not prove remote processing; unencoded bytes can be unknown. |
+| Topic / delivery | Node/queue acceptance, acknowledgement, discard/recovery | Wait cancellation does not retract work or reconstruct lost traces. |
+| Virtual / storage | Actual route/ownership/state-save and local WAL/apply facts | Observation does not authorize ownership or complete missing traces. |
+
+Optional classifiers receive only a `reflect.Type`, never a payload, and do not add metric labels:
+
+```go
+observer, err := observability.New(observability.Options{
+    Mode: observability.Diagnostics,
+    Classifiers: observability.TypeClassifiers{
+        Message: func(t reflect.Type) string { return t.String() },
+    },
+})
+```
+
+Import `reflect`; keep callbacks fast and safe for concurrent use. `ClassifierStats()` reports bounded-cache coverage and failures. In an Actor callback, explicitly add correlation fields to standard `slog` or Vivid logging:
+
+```go
+fields := observability.LogFields(ctx.Observation())
+slog.Default().Info("operation accepted", fields...)
+ctx.Logger().With(fields...).Info("operation accepted")
+```
+
+Import `log/slog` for the first call. The framework does not replace application loggers or log payloads automatically.
+
+## Prometheus
+
+The observation adapter is separate from the existing [`pkg/metrics` exporter](/docs/config/metrics). Mount it in your existing server:
+
+```go
+handler, err := observationprometheus.NewHandler(observer)
+if err != nil {
+    return err
+}
+mux.Handle("/runtime-metrics", handler)
+```
+
+Import `observationprometheus "github.com/kercylan98/vivid/pkg/observability/prometheus"`. No listener or global collector is created. `vivid_observation_events_total` uses fixed kind, phase, outcome, reason, and layer dimensions; Actor paths and request identifiers are not metric labels. Layer distinguishes mailbox work from handler work and other measured boundaries. Unknown layer values collapse to `other`; do not combine overlapping layers to infer business throughput or total latency.
+
+`vivid_observation_duration_seconds` exports measured bucket counts as a Prometheus histogram. Buckets are recorded at observation time, not reconstructed from retained trace samples. Coverage counters report sampled-out, evicted, dropped, and failed-export records. The amount of recorded history does not determine the metric count.
+
+## OpenTelemetry
+
+Pass a tracer from the provider managed by your application:
+
+```go
+exporter, err := observationotel.NewExporter(tracer)
+if err != nil {
+    return err
+}
+observer, err := observability.New(observability.Options{
+    Mode:       observability.Trace,
+    SampleRate: 0.01,
+    Exporters:  []observability.Exporter{exporter},
+})
+```
+
+Import `observationotel "github.com/kercylan98/vivid/pkg/observability/otel"`. The adapter does not select a global provider, create an SDK, start an exporter, or shut down the application's tracer provider. The observer calls it from a bounded background export worker.
+
+Each sampled record becomes a stage span whose parent is the source observation context. The tracer assigns its own span ID. `vivid.source.span_id` preserves the recorded source ID; this export is not an exact reconstruction of the original span tree and does not fill in unobserved intervals. A zero-duration record is an instant fact. A normal handler return does not set OTel business success.
+
+`observationotel.FromContext(ctx)` reads an existing OTel context. `observationotel.ContextWithTrace(ctx, source)` places a Vivid identity in an OTel context for explicitly associated external work. These helpers do not change deadlines or cancellation, and they do not propagate arbitrary baggage or message payloads.
+
+## Resource limits and failure
+
+An event can carry a bounded `AttemptID` separately from logical `MessageID`, and up to four actual contexts in `Links` with `LinkCount`. `LinksDropped` reports additional associations omitted at the publisher boundary. The OTel adapter preserves attempts and omitted-link counts and maps actual links to span links; it does not synthesize missing associations or interpret a link as completion.
+
+`MaxBytes` applies separately to retained event rings and the export queue. An in-flight export batch of at most 64 records and the bounded indexes are additional allocations; this is not a combined 8 MiB or process-memory limit. Events are bounded by field limits and retention budget rather than a universal 1 KiB encoded-record limit. `Coverage.TruncatedStrings` counts display-field truncations; identity fields are rejected on overflow instead. Pressure gauges aggregate fixed component categories and report known, unknown, and stale source counts; partial coverage is not total system capacity. `UnsampledErrors` and oldest-history age are exported separately. Stale pressure describes an old publication, not an active failure; no heartbeat is added to refresh idle data.
+
+`FindPressures` copies and sorts up to 4096 retained pressure values before applying pagination. Its `ScanLimit` and `Scanned` describe only the following filter scan, not all copying or sorting work. A smaller scan budget does not reduce that bounded initial copy.
+
+For external text boundaries, `observationotel.ExtractText(parent, traceparent, tracestate)` returns a context and validation error; `observationotel.InjectText(ctx)` returns the two header values. The bridge uses the OTel W3C propagator and caps each input header at 512 bytes. Invalid or oversized `tracestate` is ignored while a valid `traceparent` remains usable. Vendor state stays in the application context, outside the fixed Vivid identity and internal remoting header. Changing trace identity drops unrelated vendor state. Deadlines and cancellation are preserved.
+
+Configure `MaxEvents`, `MaxBytes`, `MaxActors`, `MaxRequests`, `MaxSeries`, `MaxStringBytes`, `TTL`, and `ExportQueue` before construction. Zero values select bounded defaults; invalid limits fail construction. The byte budget describes retained observation records, not total Go heap or application memory.
+
+Correlation identities and query paths have an independent 1024-byte limit. They are never shortened to the display-string budget: oversized records are dropped with coverage reported, and oversized identity queries return `Unsupported`.
+
+History can be evicted, expire, or be dropped under pressure. Exporter failures do not retry business messages. Increasing observation limits does not change mailbox admission or the execution contract. Persisted audit trails, automatic failure recovery, payload logging, and business idempotency remain separate concerns.
+
+Observation timing includes its measurement boundary and runtime contention; these APIs do not provide a guaranteed overhead or capacity target. Validate the selected mode and sampling rate against your application's workload. Custom components expose only the stages they actually publish, and telemetry is never a basis for ownership, authorization, or safe failover.

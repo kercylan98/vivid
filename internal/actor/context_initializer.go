@@ -66,6 +66,7 @@ func (i *contextInitializer) initRef() error {
 		return vivid.ErrorRefInvalidPath.With(joinPathErr).With(newRefErr)
 	}
 	i.ctx.ref = ref
+	i.ctx.initObservation()
 	ref.events = &eventStreamLifetime{scope: i.ctx.system.eventStreamScope}
 	if i.ctx.parent != nil {
 		return i.ctx.system.reserveActorContext(i.ctx)
@@ -87,6 +88,13 @@ func (c *Context) rollbackInitialization() {
 	}
 	// 名称保留到清理结束，失败回调持有的上下文也不能再次登记请求。
 	atomic.StoreInt32(&c.state, killed)
+	if c.observation != nil {
+		c.observation.mu.Lock()
+		c.observation.snapshot.Lifecycle = "stopped"
+		c.observation.snapshot.Stage = "initialization_failed"
+		c.observation.publishLocked()
+		c.observation.mu.Unlock()
+	}
 	system.closeContextRequests(c)
 	c.closeEventStream()
 	c.scheduler.Load().close()
@@ -118,6 +126,7 @@ func (i *contextInitializer) initMailbox() error {
 	} else {
 		i.ctx.mailbox = i.ctx.defaultMailbox(i.ctx)
 	}
+	i.ctx.attachObservation()
 	return nil
 }
 

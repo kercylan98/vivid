@@ -127,6 +127,9 @@ func (v *virtualCoordinator) dispatchCluster(delivery virtualDelivery) error {
 		}()
 		ctx, cancel := context.WithDeadline(c.ctx, deadline)
 		defer cancel()
+		if v.system.observer != nil {
+			ctx = virtualObservationContext(ctx, virtualObservation{delivery.trace, delivery.requestID, delivery.messageID})
+		}
 		if delivery.request != nil {
 			if delivery.request.IsCompleted() {
 				return

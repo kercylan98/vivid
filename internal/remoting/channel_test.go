@@ -141,7 +141,7 @@ func TestChannel_HandshakeDeclarations(t *testing.T) {
 			})
 		}
 	}
-	for i, declaration := range [][]byte{nil, {2}, {2, 0}, {1, 0, 4}, {2, 0, 0}, {2, 0, 17}, {2, 4, 4}, {2, 17, 16}, {2, 0, 4, 0}} {
+	for i, declaration := range [][]byte{nil, {3}, {3, 0}, {2, 0, 4}, {3, 0, 0}, {3, 0, 17}, {3, 4, 4}, {3, 17, 16}, {3, 0, 4, 0}} {
 		t.Run(fmt.Sprintf("invalid-%d", i), func(t *testing.T) {
 			conn, peer := net.Pipe()
 			defer conn.Close()

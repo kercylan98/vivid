@@ -5,6 +5,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/mailbox"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"path"
 	"strings"
 	"sync/atomic"
@@ -23,6 +24,11 @@ func (c *Context) rejectMailbox(e vivid.Envelop) {
 	c.rejectMailboxWith(e, vivid.ErrorMailboxOverloaded)
 }
 func (c *Context) rejectMailboxWith(e vivid.Envelop, err error) {
+	if c.observation != nil {
+		trace, requestID, messageID := envelopObservation(e)
+		outcome, reason := observationError(err)
+		c.observeCaptured(trace, requestID, messageID, observability.KindMessage, observability.PhaseReject, outcome, reason, 0)
+	}
 	defer mailbox.ReleaseReceived(e)
 	if sender := e.Sender(); sender != nil {
 		name := path.Base(sender.GetPath())
@@ -38,6 +44,11 @@ func (c *Context) rejectMailboxWith(e vivid.Envelop, err error) {
 // RejectRemoteEnvelop 将接收端明确拒绝反馈给框架请求；普通 Tell 保留死信语义。
 func (s *System) RejectRemoteEnvelop(e vivid.Envelop, err error) { s.Context.rejectMailboxWith(e, err) }
 func (c *Context) TryTell(recipient vivid.ActorRef, message vivid.Message) error {
+	trace, requestID, _ := c.observationMetadata()
+	return c.tryTellWithObservation(recipient, message, trace, requestID)
+}
+
+func (c *Context) tryTellWithObservation(recipient vivid.ActorRef, message vivid.Message, trace observability.TraceContext, requestID string) error {
 	if c.system.requestsStopped() {
 		return vivid.ErrorActorSystemStopped
 	}
@@ -57,7 +68,10 @@ func (c *Context) TryTell(recipient vivid.ActorRef, message vivid.Message) error
 	if _, ok := message.(*vivid.OnKill); ok {
 		c.system.markActorAsClosing(recipient)
 	}
-	e := mailbox.NewEnvelop(false, c.ref, recipient, message)
+	var e vivid.Envelop = mailbox.NewEnvelop(false, c.ref, recipient, message)
+	if c.observation != nil {
+		e = c.newObservedEnvelop(false, c.ref, recipient, message, trace, requestID)
+	}
 	switch m := target.mailbox.(type) {
 	case vivid.AdmissionMailbox:
 		return m.TryEnqueue(e)
@@ -71,6 +85,19 @@ func (c *Context) TryTell(recipient vivid.ActorRef, message vivid.Message) error
 
 // forwardConsumer 在普通邮箱满时持有当前有界事件，不生成新的中间队列。
 func (s *System) forwardConsumer(ref vivid.ActorRef, event vivid.Message, closed, invalid <-chan struct{}) bool {
+	// 通道后台任务只使用已接纳事件的身份，不能读取根 Actor 当前消息。
+	var observation *channelObservation
+	switch message := event.(type) {
+	case *topicEvent:
+		observation = message.observation
+	case *deliveryEvent:
+		observation = message.observation
+	}
+	var trace observability.TraceContext
+	var requestID, messageID string
+	if observation != nil {
+		trace, requestID, messageID = observation.trace, observation.requestID, observation.messageID
+	}
 	for {
 		select {
 		case <-closed:
@@ -79,12 +106,16 @@ func (s *System) forwardConsumer(ref vivid.ActorRef, event vivid.Message, closed
 			return false
 		default:
 		}
-		err := s.TryTell(ref, event)
+		err := s.tryTellWithObservation(ref, event, trace, requestID)
 		if err == nil {
 			return true
 		}
 		if errors.Is(err, vivid.ErrorMailboxAdmissionUnsupported) {
-			s.Tell(ref, event)
+			if s.observer != nil {
+				_ = s.Context.tellObserved(false, s.ref, ref, event, trace, requestID, messageID)
+			} else {
+				s.Tell(ref, event)
+			}
 			return true
 		}
 		// 重启沿用原登记；收尾期间等待其恢复或最终关闭，不把暂时不可处理当成实例死亡。
@@ -126,6 +157,10 @@ func (s *System) consumerOwner(ref vivid.ActorRef) *Context {
 }
 
 func (s *System) TryTell(recipient vivid.ActorRef, message vivid.Message) error {
+	return s.tryTellWithObservation(recipient, message, observability.TraceContext{}, "")
+}
+
+func (s *System) tryTellWithObservation(recipient vivid.ActorRef, message vivid.Message, trace observability.TraceContext, requestID string) error {
 	s.statusLock.Lock()
 	status := s.status
 	s.statusLock.Unlock()
@@ -135,5 +170,5 @@ func (s *System) TryTell(recipient vivid.ActorRef, message vivid.Message) error 
 	if status == stopping || status == stop {
 		return vivid.ErrorActorSystemStopped
 	}
-	return s.Context.TryTell(recipient, message)
+	return s.Context.tryTellWithObservation(recipient, message, trace, requestID)
 }

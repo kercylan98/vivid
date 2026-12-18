@@ -91,6 +91,9 @@ type raftActorOperations struct {
 }
 
 func (a *RaftActor) OnReceive(ctx vivid.ActorContext) {
+	if a.opts.Observation.Enabled() {
+		defer a.publishQueuePressure()
+	}
 	message := ctx.Message()
 	q := a.operations
 	// 空闲读取不写 WAL，直接沿用消息线程，避免经过排队路径增加调用栈与切换。

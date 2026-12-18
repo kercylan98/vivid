@@ -16,6 +16,8 @@ type BoundedMailbox struct {
 }
 type admittedEnvelop struct{ vivid.Envelop }
 
+func (e *admittedEnvelop) UnwrapEnvelop() vivid.Envelop { return e.Envelop }
+
 func NewBoundedMailbox(capacity int, handler vivid.EnvelopHandler, reject func(vivid.Envelop)) *BoundedMailbox {
 	if capacity < 1 {
 		panic(vivid.ErrorIllegalArgument)
@@ -59,5 +61,38 @@ func (m *BoundedMailbox) HandleEnvelop(e vivid.Envelop) {
 		m.handler.HandleEnvelop(admitted.Envelop)
 		return
 	}
+	if replacement, ok := consumeAdmission(e, 0); ok {
+		defer m.pending.Add(-1)
+		m.handler.HandleEnvelop(replacement)
+		return
+	}
+	for wrapped, depth := unwrapEnvelop(e), 1; wrapped != nil && depth < maxEnvelopLayers; wrapped, depth = unwrapEnvelop(wrapped), depth+1 {
+		if _, ok := wrapped.(*admittedEnvelop); ok {
+			defer m.pending.Add(-1)
+			break
+		}
+	}
 	m.handler.HandleEnvelop(e)
+}
+
+// 消费过的准入标记不交给 Stash；复制可重建的观测包装，避免重复暂存增长代理链。
+func consumeAdmission(e vivid.Envelop, depth int) (vivid.Envelop, bool) {
+	if depth >= maxEnvelopLayers || e == nil {
+		return e, false
+	}
+	if admitted, ok := e.(*admittedEnvelop); ok {
+		return admitted.Envelop, true
+	}
+	wrapped, ok := e.(interface {
+		UnwrapEnvelop() vivid.Envelop
+		WithEnvelop(vivid.Envelop) vivid.Envelop
+	})
+	if !ok {
+		return e, false
+	}
+	inner, found := consumeAdmission(wrapped.UnwrapEnvelop(), depth+1)
+	if !found {
+		return e, false
+	}
+	return wrapped.WithEnvelop(inner), true
 }

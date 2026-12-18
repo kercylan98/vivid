@@ -8,6 +8,7 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 type clusterStore struct {
@@ -113,7 +114,13 @@ func (s *clusterStore) begin(ctx context.Context, slots chan struct{}) (context.
 	return ctx, func() { stop(); cancel(); <-slots }, nil
 }
 
-func (s *clusterStore) Get(ctx context.Context, key string) (vivid.ClusterStoreRecord, error) {
+func (s *clusterStore) Get(ctx context.Context, key string) (_ vivid.ClusterStoreRecord, resultErr error) {
+	ctx, trace, started := beginStoreObservation(s.cluster.system.observer, ctx)
+	if !started.IsZero() {
+		defer func() {
+			recordStoreObservation(s.cluster.system.observer, trace, started, observability.KindStore, observability.PhaseComplete, "store.get", resultErr)
+		}()
+	}
 	encoded, err := clusterstore.BusinessKey(s.namespace, key)
 	if err != nil {
 		return vivid.ClusterStoreRecord{}, vivid.ErrorIllegalArgument.With(err)
@@ -158,7 +165,13 @@ func (s *clusterStore) Delete(ctx context.Context, key string, revision vivid.Cl
 	return err
 }
 
-func (s *clusterStore) write(ctx context.Context, key string, revision vivid.ClusterStoreRevision, value []byte, remove bool) (vivid.ClusterStoreRevision, error) {
+func (s *clusterStore) write(ctx context.Context, key string, revision vivid.ClusterStoreRevision, value []byte, remove bool) (_ vivid.ClusterStoreRevision, resultErr error) {
+	ctx, trace, started := beginStoreObservation(s.cluster.system.observer, ctx)
+	if !started.IsZero() {
+		defer func() {
+			recordStoreObservation(s.cluster.system.observer, trace, started, observability.KindStore, observability.PhaseComplete, "store.write", resultErr)
+		}()
+	}
 	encoded, err := clusterstore.BusinessKey(s.namespace, key)
 	if err != nil || len(value) > 1<<20 {
 		return vivid.ClusterStoreRevision{}, vivid.ErrorIllegalArgument.With(err)

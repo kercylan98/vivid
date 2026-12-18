@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"math"
 	"time"
+
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 // ActorSystemRemotingOption 定义一个用来配置 ActorSystemRemotingOptions 的函数签名。
@@ -40,6 +42,8 @@ func NewActorSystemRemotingOptions(opts ...ActorSystemRemotingOption) ActorSyste
 // ActorSystemRemotingOptions 封装了 ActorSystem 远程通信组件在运行时的选项参数。
 // 新增远程相关的可扩展参数时，建议集中在本结构体内按需扩展，以实现更好的向前兼容和配置集中管理。
 type ActorSystemRemotingOptions struct {
+	// Observation 由系统观测配置注入，不持有外部导出回调。
+	Observation *observability.Observer
 	// ConnectionsPerAddress 每个远程节点的业务物理通道数，默认 4，最多 16；双方配置须一致。
 	// 控制通信另有一条按需连接；启动后不可修改，同一发送方与目标路径对稳定分流。
 	ConnectionsPerAddress int

@@ -181,7 +181,7 @@ try {
         switch ($Mode) {
             'Checkptr' {
                 $goArguments += '-gcflags=all=-d=checkptr=2'
-                $packages = @('.', './internal/remoting', './internal/gossip/...', './internal/clusterstore', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/future', './pkg/testkit', './pkg/metrics/...')
+                $packages = @('.', './internal/remoting', './internal/gossip/...', './internal/clusterstore', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/future', './pkg/testkit', './pkg/metrics/...', './pkg/observability/...')
             }
             'Race' { $goArguments += '-race' }
             'Acceptance' {

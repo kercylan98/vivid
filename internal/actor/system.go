@@ -20,6 +20,7 @@ import (
 	"github.com/kercylan98/vivid/internal/virtual"
 	"github.com/kercylan98/vivid/pkg/log"
 	"github.com/kercylan98/vivid/pkg/metrics"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"github.com/kercylan98/vivid/pkg/ves"
 )
 
@@ -59,6 +60,10 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 	}
 
 	system.cluster.system = system
+	if opts.Observation.Enabled() {
+		system.observer = opts.Observation
+	}
+	opts.RemotingOptions.Observation = system.observer
 	system.topics = newTopicBroker(system)
 	system.deliveries = newDeliveryBroker(system)
 	system.options.Context, system.cancel = context.WithCancel(system.options.Context)
@@ -73,6 +78,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 }
 
 type System struct {
+	observer               *observability.Observer
 	asyncPending           atomic.Int64 // 节点总异步额度，包含未退出任务
 	deliveries             *deliveryBroker
 	topics                 *topicBroker                                      // 系统管理的有界业务主题
@@ -732,11 +738,15 @@ func isRemoteMailbox(m vivid.Mailbox) bool {
 }
 
 func (s *System) TellWithSender(sender vivid.ActorRef, recipient vivid.ActorRef, message vivid.Message) {
+	if s.observer != nil {
+		_ = s.Context.tellObserved(false, sender, recipient, message, observability.TraceContext{}, "", "")
+		return
+	}
 	s.tellWithSender(false, sender, recipient, message)
 }
 
 func (s *System) AskWithSender(sender vivid.ActorRef, recipient vivid.ActorRef, message vivid.Message, timeout ...time.Duration) vivid.Future[vivid.Message] {
-	return s.askWithSender(false, sender, recipient, message, timeout...)
+	return s.askWithSenderObservation(false, sender, recipient, message, observability.TraceContext{}, timeout...)
 }
 
 func (s *System) virtualRef(kind string, name string) vivid.ActorRef {

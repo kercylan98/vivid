@@ -5,6 +5,7 @@ import (
 
 	"github.com/kercylan98/vivid/pkg/log"
 	"github.com/kercylan98/vivid/pkg/metrics"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 // EntrustTask 定义了可在 ActorContext 中托管执行的异步任务接口。
@@ -31,6 +32,11 @@ func (fn EntrustTaskFN) Run() (Message, error) {
 type ActorContext interface {
 	actorBasic
 	actorRace
+
+	// Observation 返回当前处理阶段的观测身份，不代表授权或业务执行确认。
+	Observation() observability.TraceContext
+	// MarkObservation 标记当前处理结果，只保存有界原因码，不保留业务错误文本。
+	MarkObservation(observability.Outcome, observability.Reason)
 
 	// Async 返回绑定当前生命周期的有界异步入口。
 	Async() ActorAsync
