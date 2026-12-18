@@ -25,6 +25,7 @@ param(
     [ValidateRange(1, 1024)] [int] $ShardingMixOperations = 8,
     [ValidateRange(1, 134217728)] [int] $ShardingMixCapacityBytes = 16777216,
     [ValidateRange(15, 1800)] [int] $ExpansionSeconds = 60,
+    [string] $TempDirectory = '',
     [string] $OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ('vivid-validation-' + [guid]::NewGuid()))
 )
 
@@ -40,6 +41,7 @@ $summary = [ordered]@{
     mode = $Mode; status = 'failed'; startedUtc = [DateTime]::UtcNow.ToString('o')
     commit = $null; dirty = $null; sourceSHA256 = $null; sourceChangedDuringRun = $null
     toolchain = $null; goos = $null; goarch = $null; cgoEnabled = $null
+    goTempDir = $null; osTempDir = $null; goCache = $null
     seed = $Seed; storageSeed = $(if ($Seed -eq 'off') { '24301' } else { $Seed }); count = $Count
     packageParallelism = $PackageParallelism; maxProcs = $MaxProcs
     timeoutMinutes = $TimeoutMinutes; storageRounds = $StorageRounds
@@ -91,7 +93,7 @@ function Get-SourceManifest {
 $exitCode = 1
 $previousDirectory = Get-Location
 $savedEnvironment = @{}
-foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'VIVID_STORAGE_ACCEPTANCE_ROUNDS', 'VIVID_STORAGE_ACCEPTANCE_SEED',
+foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'GOTMPDIR', 'VIVID_STORAGE_ACCEPTANCE_ROUNDS', 'VIVID_STORAGE_ACCEPTANCE_SEED',
     'VIVID_LOAD_ACCEPTANCE_DURATION', 'VIVID_LOAD_ACCEPTANCE_ACTORS', 'VIVID_LOAD_ACCEPTANCE_WORKERS', 'VIVID_LOAD_ACCEPTANCE_SEED',
     'VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE', 'VIVID_MULTIREGION_ACCEPTANCE', 'VIVID_MULTIREGION_DELAY_MS',
     'VIVID_STORAGE_MIX_ACCEPTANCE', 'VIVID_STORAGE_MIX_RECORDS', 'VIVID_STORAGE_MIX_VALUE_BYTES',
@@ -105,6 +107,14 @@ foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'VIVID_STORAGE_ACCEPTANCE_ROUND
 
 try {
     Set-Location $repo
+    # Go 1.27 的 t.TempDir 优先使用 GOTMPDIR；TEMP/TMP 不能覆盖它，构建与实盘 WAL 须明确使用同一根目录。
+    if ([string]::IsNullOrWhiteSpace($TempDirectory)) {
+        $TempDirectory = $env:GOTMPDIR
+        if ([string]::IsNullOrWhiteSpace($TempDirectory)) { $TempDirectory = [IO.Path]::GetTempPath() }
+    }
+    $TempDirectory = [IO.Path]::GetFullPath($TempDirectory)
+    New-Item -ItemType Directory -Force -Path $TempDirectory | Out-Null
+    $env:GOTMPDIR = $TempDirectory
     # 显式入口之外始终禁用地域演练，避免继承调用方环境而隐式增加运行成本。
     Remove-Item Env:VIVID_MULTIREGION_ACCEPTANCE -ErrorAction SilentlyContinue
     Remove-Item Env:VIVID_STORAGE_MIX_ACCEPTANCE -ErrorAction SilentlyContinue
@@ -166,11 +176,14 @@ try {
     if ($LASTEXITCODE -ne 0 -or $summary.toolchain -notmatch '^go version go1\.27(?:\.|\s)') {
         throw "需要 Go 1.27 本地工具链，实际为：$($summary.toolchain)。不会降级到其他 Go 版本。"
     }
-    $goEnvironment = (& go env -json GOOS GOARCH CGO_ENABLED | Out-String) | ConvertFrom-Json
+    $goEnvironment = (& go env -json GOOS GOARCH CGO_ENABLED GOTMPDIR GOCACHE | Out-String) | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw '无法读取 Go 构建环境。' }
     $summary.goos = $goEnvironment.GOOS
     $summary.goarch = $goEnvironment.GOARCH
     $summary.cgoEnabled = $goEnvironment.CGO_ENABLED
+    $summary.goTempDir = $goEnvironment.GOTMPDIR
+    $summary.osTempDir = [IO.Path]::GetTempPath()
+    $summary.goCache = $goEnvironment.GOCACHE
 
     $packages = @('.', './internal/...', './pkg/...', './examples/...')
     if ($Mode -eq 'Vet') {
@@ -216,7 +229,7 @@ try {
         $goArguments += $packages
     }
     $summary.command = @('go') + $goArguments
-    Write-Host "Go $Mode; seed=$Seed count=$Count GOMAXPROCS=$MaxProcs; logs=$OutputDirectory"
+    Write-Host "Go $Mode; seed=$Seed count=$Count GOMAXPROCS=$MaxProcs; GOTMPDIR=$($summary.goTempDir); logs=$OutputDirectory"
     & go @goArguments 1> $stdoutPath 2> $stderrPath
     $exitCode = $LASTEXITCODE
     $summary.exitCode = $exitCode

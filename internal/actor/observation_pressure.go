@@ -42,7 +42,8 @@ func (a *actorObservation) QueueChanged(class mailbox.QueueClass, delta int64) {
 		q = &p.Continuation
 	}
 	q.Pending += delta
-	q.UpdatedAt, p.UpdatedAt = time.Now(), time.Now()
+	now := time.Now()
+	q.UpdatedAt, p.UpdatedAt = now, now
 	q.Availability, p.Availability = observability.Available, observability.Available
 	// 未为空时不推算最老项，也不为不受限邮箱新增无界时间戳队列。
 	q.OldestKnown = q.Pending == 0

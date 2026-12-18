@@ -30,6 +30,8 @@ Run from the repository root using PowerShell 7 and Go 1.27:
 
 Fault and load profiles are explicit: the short acceptance does not silently run every extended workload. See [multiple data centers](/docs/cluster/topology/multi-datacenter#verification-before-deployment) for region partition behavior and [capacity policy](/docs/cluster/store#capacity-and-persistence) before changing storage limits.
 
+Use `-TempDirectory <absolute-path>` to choose the disk for build temporary files and test WALs. Without it, the script uses `GOTMPDIR`, falling back to the operating system's temporary directory. In Go 1.27, `GOTMPDIR` also controls `testing.T.TempDir`; changing `TEMP` or `TMP` alone does not move WALs when `GOTMPDIR` is set. The summary records the effective temporary root and build cache; the load report also records actual WAL paths. Disk flush latency affects the workload's progress and failure detection, so compare runs on the intended storage.
+
 ## Shared-storage and Actor workloads
 
 `StorageMix` prefills shared data, then measures shared-value CAS, virtual Actor state saves, and ownership revalidation in the same TCP/WAL cluster. It covers delayed publication after persistence, compaction, restart from the original WAL, and host failover.

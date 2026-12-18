@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"hash/maphash"
 	"math"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ type Observer struct {
 	pressures             map[pressureKey]PressureSnapshot
 	pressureOrder         list.List
 	pressurePositions     map[pressureKey]*list.Element
+	pressureDirectory     []*pressureDirectoryEntry
 	actorOrder            list.List
 	actorPositions        map[string]*list.Element
 	stoppedOrder          list.List
@@ -77,6 +79,7 @@ type Observer struct {
 	seriesOverflow        atomic.Uint64
 	truncatedStrings      atomic.Uint64
 	typeNames             typeNameCache
+	retainedText          *retainedTextCache
 	coverage              Coverage
 	export                *exportState
 }
@@ -90,6 +93,7 @@ func New(options Options) (*Observer, error) {
 	if options.Mode == Off {
 		return o, nil
 	}
+	o.retainedText = &retainedTextCache{seed: maphash.MakeSeed()}
 	o.pressures = make(map[pressureKey]PressureSnapshot)
 	o.pressurePositions = make(map[pressureKey]*list.Element)
 	if _, err := rand.Read(o.prefix[:]); err != nil {
@@ -250,7 +254,7 @@ func (o *Observer) Record(event Event) {
 	if event.ParentSpanID == [8]byte{} {
 		event.ParentSpanID = event.Context.ParentSpanID
 	}
-	event.RequestID = copyIdentity(event.RequestID)
+	event.RequestID = o.retainTextLocked(event.RequestID)
 	if event.RequestID == "" && event.Context.IsValid() {
 		event.RequestID = event.Context.SpanString()
 	}
@@ -299,6 +303,10 @@ func (o *Observer) Record(event Event) {
 }
 
 func (o *Observer) text(s string) string {
+	return strings.Clone(o.limitText(s))
+}
+
+func (o *Observer) limitText(s string) string {
 	if len(s) > o.options.MaxStringBytes {
 		o.truncatedStrings.Add(1)
 		limit := o.options.MaxStringBytes
@@ -307,16 +315,16 @@ func (o *Observer) text(s string) string {
 		}
 		s = s[:limit]
 	}
-	return strings.Clone(s)
+	return s
 }
 
 func (o *Observer) copyEvent(e Event) Event {
-	e.MessageID, e.ActorID, e.ActorPath = copyIdentity(e.MessageID), copyIdentity(e.ActorID), copyIdentity(e.ActorPath)
-	e.AttemptID = copyIdentity(e.AttemptID)
+	e.MessageID, e.ActorID, e.ActorPath = o.retainTextLocked(e.MessageID), o.retainTextLocked(e.ActorID), o.retainTextLocked(e.ActorPath)
+	e.AttemptID = o.retainTextLocked(e.AttemptID)
 	for i := int(e.LinkCount); i < MaxEventLinks; i++ {
 		e.Links[i] = TraceContext{}
 	}
-	e.ActorType, e.MessageType, e.Peer, e.Layer = o.text(e.ActorType), o.text(e.MessageType), o.text(e.Peer), o.text(e.Layer)
+	e.ActorType, e.MessageType, e.Peer, e.Layer = o.textLocked(e.ActorType), o.textLocked(e.MessageType), o.textLocked(e.Peer), o.textLocked(e.Layer)
 	return e
 }
 
@@ -493,16 +501,21 @@ func (o *Observer) UpdateActor(s ActorSnapshot) {
 		o.mu.Unlock()
 		return
 	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed.Load() {
+		return
+	}
 	now := time.Now()
 	s.SystemID = o.id
-	s.InstanceID, s.Path, s.Type = copyIdentity(s.InstanceID), copyIdentity(s.Path), o.text(s.Type)
-	s.Lifecycle, s.Stage = o.text(s.Lifecycle), o.text(s.Stage)
-	s.CurrentMessage, s.CurrentRequestID = o.text(s.CurrentMessage), copyIdentity(s.CurrentRequestID)
-	s.VirtualKind, s.VirtualName = o.text(s.VirtualKind), o.text(s.VirtualName)
+	s.InstanceID, s.Path, s.Type = o.retainTextLocked(s.InstanceID), o.retainTextLocked(s.Path), o.textLocked(s.Type)
+	s.Lifecycle, s.Stage = o.textLocked(s.Lifecycle), o.textLocked(s.Stage)
+	s.CurrentMessage, s.CurrentRequestID = o.textLocked(s.CurrentMessage), o.retainTextLocked(s.CurrentRequestID)
+	s.VirtualKind, s.VirtualName = o.textLocked(s.VirtualKind), o.textLocked(s.VirtualName)
 	s.Reason = validReason(s.Reason)
 	for i := 0; i < int(s.ErrorCount); i++ {
-		s.RecentErrors[i].RequestID = copyIdentity(s.RecentErrors[i].RequestID)
-		s.RecentErrors[i].MessageID = copyIdentity(s.RecentErrors[i].MessageID)
+		s.RecentErrors[i].RequestID = o.retainTextLocked(s.RecentErrors[i].RequestID)
+		s.RecentErrors[i].MessageID = o.retainTextLocked(s.RecentErrors[i].MessageID)
 		s.RecentErrors[i].Kind = validKind(s.RecentErrors[i].Kind)
 		s.RecentErrors[i].Phase = validPhase(s.RecentErrors[i].Phase)
 		s.RecentErrors[i].Outcome = validOutcome(s.RecentErrors[i].Outcome)
@@ -513,11 +526,6 @@ func (o *Observer) UpdateActor(s ActorSnapshot) {
 	}
 	if s.UpdatedAt.IsZero() {
 		s.UpdatedAt = now
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.closed.Load() {
-		return
 	}
 	o.expire(now)
 	position := o.actorPositions[s.InstanceID]

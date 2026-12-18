@@ -258,22 +258,32 @@ func (a *actorObservation) recordLayer(trace observability.TraceContext, request
 		Kind: kind, Phase: phase, Outcome: outcome, Reason: reason, Duration: duration, Terminal: terminal, Layer: layer, MessageType: messageType})
 }
 
-func (c *Context) beginBehaviorObservation() func() {
-	if c.observation == nil {
-		return nil
-	}
+// handlerObservation 保留栈上的阶段起点，不为每次行为调用分配捕获闭包。
+type handlerObservation struct {
+	trace                             observability.TraceContext
+	requestID, messageID, messageType string
+	started                           time.Time
+}
+
+func (c *Context) beginBehaviorObservation() handlerObservation {
 	a := c.observation
-	trace, requestID, messageID := c.observationMetadata()
 	messageType := c.system.observer.MessageType(c.Message())
-	started := time.Now()
-	c.observationStage("handling")
-	a.recordLayer(trace, requestID, messageID, observability.KindMessage, observability.PhaseStart, observability.OutcomeOK, observability.ReasonNone, 0, false, "handler", messageType)
-	return func() {
-		a.mu.Lock()
-		outcome, reason := a.outcome, a.reason
-		a.mu.Unlock()
-		a.recordLayer(trace, requestID, messageID, observability.KindMessage, observability.PhaseReturn, outcome, reason, time.Since(started), false, "handler", messageType)
-	}
+	a.mu.Lock()
+	stage := handlerObservation{trace: a.trace, requestID: a.requestID, messageID: a.messageID,
+		messageType: messageType, started: time.Now()}
+	a.snapshot.Stage = "handling"
+	a.publishLocked()
+	a.mu.Unlock()
+	a.recordLayer(stage.trace, stage.requestID, stage.messageID, observability.KindMessage, observability.PhaseStart, observability.OutcomeOK, observability.ReasonNone, 0, false, "handler", stage.messageType)
+	return stage
+}
+
+func (c *Context) finishBehaviorObservation(stage handlerObservation) {
+	a := c.observation
+	a.mu.Lock()
+	outcome, reason := a.outcome, a.reason
+	a.mu.Unlock()
+	a.recordLayer(stage.trace, stage.requestID, stage.messageID, observability.KindMessage, observability.PhaseReturn, outcome, reason, time.Since(stage.started), false, "handler", stage.messageType)
 }
 
 func (c *Context) observationMetadata() (observability.TraceContext, string, string) {

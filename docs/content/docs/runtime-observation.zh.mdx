@@ -169,7 +169,7 @@ observer, err := observability.New(observability.Options{
 
 关联身份与查询路径有独立的 1024 字节上限，不随展示字符串预算截断。超限观测会被丢弃并计入覆盖统计，超限身份查询返回 `Unsupported`。
 
-构造前可配置 `MaxEvents`、`MaxBytes`、`MaxActors`、`MaxRequests`、`MaxSeries`、`MaxStringBytes`、`TTL`、`ExportQueue`。零值采用有界默认值，非法配置拒绝创建。字节预算限制保留的观测记录，不表示 Go 堆总量或业务内存上限。
+构造前可配置 `MaxEvents`、`MaxBytes`、`MaxActors`、`MaxRequests`、`MaxSeries`、`MaxStringBytes`、`TTL`、`ExportQueue`。零值采用有界默认值，非法配置拒绝创建。字节预算限制保留的观测记录，不表示 Go 堆总量或业务内存上限。每个启用的观测器还复用最多 512 个已复制的有界字符串，最多额外保留 512 KiB 文本；压力查询目录受 `MaxPressures` 限制，只缓存身份顺序，压力值和新鲜度每次重新读取。
 
 历史可能被淘汰、过期或因压力丢弃；exporter 失败不触发业务消息重试。提高观测额度不会改变邮箱准入与执行语义。持久审计、自动故障恢复、payload 日志和业务幂等是独立能力。
 

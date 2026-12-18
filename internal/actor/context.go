@@ -615,7 +615,8 @@ func (c *Context) executeBehaviorWithRecovery(behavior vivid.Behavior) {
 		c.observation.metrics.handlerStart.Record(0)
 		defer c.finishMetricBehavior(started)
 	} else if c.observation != nil {
-		defer c.beginBehaviorObservation()()
+		stage := c.beginBehaviorObservation()
+		defer c.finishBehaviorObservation(stage)
 	}
 	defer func() {
 		if r := recover(); r != nil {

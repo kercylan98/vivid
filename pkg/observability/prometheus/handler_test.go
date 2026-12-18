@@ -2,6 +2,7 @@ package prometheus
 
 import (
 	"context"
+	"math"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -124,5 +125,59 @@ func TestInvalidOrPanickingSourceNeverReturnsPartialMetrics(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("POST", "/metrics", nil))
 	if w.Code != 405 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestHTTPExportEscapesLabelsAndKeepsSourceOrder(t *testing.T) {
+	first := observability.MetricSnapshot{Kind: "z\"\\\n", Phase: "return", Layer: "handler", Outcome: "ok", Reason: "a\n\\\"", Count: math.MaxUint64, DurationCount: 1, DurationSum: math.MaxInt64, DurationMax: math.MaxInt64, Bounds: []int64{0, math.MaxInt64}, Buckets: []uint64{0, 1, 0}}
+	second := observability.MetricSnapshot{Kind: "a", Phase: "send", Count: 1, Buckets: []uint64{0}}
+	s := &source{snapshot: observability.Snapshot{Metrics: []observability.MetricSnapshot{first, second}}}
+	h, err := NewHandler(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	if w.Code != 200 {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	wantPrefix := "# TYPE vivid_observation_events_total counter\n" +
+		"vivid_observation_events_total{kind=\"a\",phase=\"send\",layer=\"\",outcome=\"\",reason=\"\"} 1\n" +
+		`vivid_observation_events_total{kind="z\"\\\n",phase="return",layer="handler",outcome="ok",reason="a\n\\\""} 18446744073709551615` + "\n"
+	if !strings.HasPrefix(body, wantPrefix) {
+		t.Fatalf("escaped/sorted series changed:\n%s", body)
+	}
+	for _, part := range []string{`,le="0"} 0`, `,le="9.223372036854776e+09"} 1`, `,le="+Inf"} 1`, `reason="a\n\\\""} 9.223372036854776e+09`} {
+		if !strings.Contains(body, part) {
+			t.Fatalf("missing numeric/escaped sample %q:\n%s", part, body)
+		}
+	}
+	if s.snapshot.Metrics[0].Kind != first.Kind || s.snapshot.Metrics[1].Kind != second.Kind {
+		t.Fatal("source order changed")
+	}
+	head := httptest.NewRecorder()
+	h.ServeHTTP(head, httptest.NewRequest("HEAD", "/metrics", nil))
+	if head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("Content-Length") != w.Header().Get("Content-Length") {
+		t.Fatal("HEAD differs from GET representation")
+	}
+}
+
+func TestInvalidHistogramVariantsNeverReturnPartialMetrics(t *testing.T) {
+	for name, metric := range map[string]observability.MetricSnapshot{
+		"negative_sum":    {DurationSum: -1, Buckets: []uint64{0}},
+		"negative_max":    {DurationMax: -1, Buckets: []uint64{0}},
+		"negative_bound":  {Bounds: []int64{-1}, Buckets: []uint64{0, 0}},
+		"duplicate_bound": {Bounds: []int64{1, 1}, Buckets: []uint64{0, 0, 0}},
+		"overflow":        {Bounds: []int64{1}, Buckets: []uint64{math.MaxUint64, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := NewHandler(&source{snapshot: observability.Snapshot{Metrics: []observability.MetricSnapshot{metric}}})
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+			if w.Code != 500 || strings.Contains(w.Body.String(), "vivid_observation_events_total") {
+				t.Fatalf("partial response: status=%d body=%s", w.Code, w.Body.String())
+			}
+		})
 	}
 }

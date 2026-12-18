@@ -30,6 +30,8 @@ description: 通过显式故障与混合负载演练选择部署参数
 
 故障与负载入口需要显式选择，短验收不会隐式执行全部长测。地域分区行为见[多数据中心](/zh/docs/cluster/topology/multi-datacenter#部署前验证)，调整存储额度前先阅读[容量策略](/zh/docs/cluster/store#容量与持久化)。
 
+使用 `-TempDirectory <绝对路径>` 指定构建临时文件与测试 WAL 所在磁盘。不传时优先使用 `GOTMPDIR`，否则回退到操作系统临时目录。Go 1.27 的 `testing.T.TempDir` 也受 `GOTMPDIR` 控制；已有该变量时，只修改 `TEMP` 或 `TMP` 不会移动 WAL。汇总记录实际生效的临时根目录与构建缓存，持续负载报告还记录实际 WAL 路径。刷盘延迟会影响业务进展和故障检测，应在计划使用的存储上比较结果。
+
 ## 共享存储与 Actor 混合负载
 
 `StorageMix` 在同一真实 TCP/WAL 集群内预填共享数据，同时测量共享值 CAS、虚拟 Actor 状态保存和归属复核，覆盖持久化完成后的延迟发布、压缩、原 WAL 重启及宿主故障接管。

@@ -121,7 +121,8 @@ func validPressureComponent(c PressureComponent) bool {
 }
 
 // UpdatePressure 的索引身份不截断；只有固定数量的本地资源可以占据诊断登记。
-// O(1) 更新和淘汰，不调用资源拥有者、网络或业务回调。
+// 已有身份的数值更新为 O(1)；查询目录建成后，身份增删移动最多 MaxPressures 个目录项。
+// 不调用资源拥有者、网络或业务回调。
 func (o *Observer) UpdatePressure(s PressureSnapshot) {
 	if !o.Enabled() {
 		return
@@ -145,8 +146,8 @@ func (o *Observer) UpdatePressure(s PressureSnapshot) {
 		o.coverage.PressureDropped++
 		return
 	}
-	s.InstanceID = copyIdentity(s.InstanceID)
-	s.Peer = o.text(s.Peer)
+	s.InstanceID = o.retainTextLocked(s.InstanceID)
+	s.Peer = o.textLocked(s.Peer)
 	if s.UpdatedAt.IsZero() {
 		s.UpdatedAt = time.Now()
 	}
@@ -158,9 +159,11 @@ func (o *Observer) UpdatePressure(s PressureSnapshot) {
 	}
 	key := pressureKey{s.Component, s.InstanceID}
 	position := o.pressurePositions[key]
+	newIdentity := position == nil
 	if position == nil && len(o.pressures) >= o.options.MaxPressures {
 		position = o.pressureOrder.Front()
 		old := position.Value.(pressureKey)
+		o.removePressureDirectoryLocked(old)
 		delete(o.pressures, old)
 		delete(o.pressurePositions, old)
 		position.Value = key
@@ -173,6 +176,9 @@ func (o *Observer) UpdatePressure(s PressureSnapshot) {
 	}
 	o.pressurePositions[key] = position
 	o.pressures[key] = s
+	if newIdentity {
+		o.insertPressureDirectoryLocked(key)
+	}
 }
 
 func (o *Observer) RemovePressure(component PressureComponent, instanceID string) {
@@ -184,6 +190,7 @@ func (o *Observer) RemovePressure(component PressureComponent, instanceID string
 	key := pressureKey{component, instanceID}
 	delete(o.pressures, key)
 	if position := o.pressurePositions[key]; position != nil {
+		o.removePressureDirectoryLocked(key)
 		o.pressureOrder.Remove(position)
 		delete(o.pressurePositions, key)
 	}

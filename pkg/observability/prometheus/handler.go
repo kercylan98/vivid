@@ -56,7 +56,25 @@ func labels(m observability.MetricSnapshot) string {
 }
 
 func escape(value string) string {
-	return strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`).Replace(value)
+	return labelEscaper.Replace(value)
+}
+
+// Replacer 构建后可并发使用，避免每个标签值重复建立转义表。
+var labelEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
+
+type metricRow struct {
+	metric *observability.MetricSnapshot
+	labels string
+}
+
+func writeSample(out *bytes.Buffer, name, labels string, value uint64) {
+	out.WriteString(name)
+	out.WriteByte('{')
+	out.WriteString(labels)
+	out.WriteString("} ")
+	var number [20]byte
+	out.Write(strconv.AppendUint(number[:0], value, 10))
+	out.WriteByte('\n')
 }
 
 func (h *handler) render() (data []byte, err error) {
@@ -68,12 +86,16 @@ func (h *handler) render() (data []byte, err error) {
 	snapshot := h.source.SnapshotSystem()
 	// 在写响应前完整校验，避免半份指标或重复系列。
 	seen := make(map[string]struct{}, len(snapshot.Metrics))
-	for _, m := range snapshot.Metrics {
-		key := labels(m)
+	ordered := make([]metricRow, len(snapshot.Metrics))
+	for index := range snapshot.Metrics {
+		m := &snapshot.Metrics[index]
+		key := labels(*m)
 		if _, exists := seen[key]; exists {
 			return nil, errors.New("observability/prometheus: duplicate metric series")
 		}
 		seen[key] = struct{}{}
+		// 同一系列的校验、排序和全部样本复用一次生成的标签。
+		ordered[index] = metricRow{metric: m, labels: key}
 		if len(m.Buckets) != len(m.Bounds)+1 || m.DurationSum < 0 || m.DurationMax < 0 {
 			return nil, errors.New("observability/prometheus: invalid histogram")
 		}
@@ -93,26 +115,51 @@ func (h *handler) render() (data []byte, err error) {
 			}
 		}
 	}
-	ordered := append([]observability.MetricSnapshot(nil), snapshot.Metrics...)
-	slices.SortFunc(ordered, func(a, b observability.MetricSnapshot) int { return strings.Compare(labels(a), labels(b)) })
+	slices.SortFunc(ordered, func(a, b metricRow) int { return strings.Compare(a.labels, b.labels) })
 	var out bytes.Buffer
+	// 预留常见响应的空间，减少逐桶写入造成的扩容复制；超大来源仍按实际输出增长。
+	// 只预留最多 1 MiB，避免根据自定义快照的桶数提前申请过多内存。
+	reserve := 2048
+	const maxReserve = 1 << 20
+	for _, row := range ordered {
+		line := len(row.labels) + 128
+		lines := len(row.metric.Buckets) + 3
+		if line > (maxReserve-reserve)/lines {
+			reserve = maxReserve
+			break
+		}
+		reserve += line * lines
+	}
+	out.Grow(reserve)
 	fmt.Fprintln(&out, "# TYPE vivid_observation_events_total counter")
-	for _, m := range ordered {
-		fmt.Fprintf(&out, "vivid_observation_events_total{%s} %d\n", labels(m), m.Count)
+	for _, row := range ordered {
+		writeSample(&out, "vivid_observation_events_total", row.labels, row.metric.Count)
 	}
 	fmt.Fprintln(&out, "# TYPE vivid_observation_duration_seconds histogram")
-	for _, m := range ordered {
+	for _, row := range ordered {
+		m := row.metric
 		var cumulative uint64
+		var number [32]byte
 		for i, n := range m.Buckets {
 			cumulative += n
-			le := "+Inf"
+			out.WriteString("vivid_observation_duration_seconds_bucket{")
+			out.WriteString(row.labels)
+			out.WriteString(",le=\"")
 			if i < len(m.Bounds) {
-				le = strconv.FormatFloat(float64(m.Bounds[i])/1e9, 'g', -1, 64)
+				out.Write(strconv.AppendFloat(number[:0], float64(m.Bounds[i])/1e9, 'g', -1, 64))
+			} else {
+				out.WriteString("+Inf")
 			}
-			fmt.Fprintf(&out, "vivid_observation_duration_seconds_bucket{%s,le=%q} %d\n", labels(m), le, cumulative)
+			out.WriteString("\"} ")
+			out.Write(strconv.AppendUint(number[:0], cumulative, 10))
+			out.WriteByte('\n')
 		}
-		fmt.Fprintf(&out, "vivid_observation_duration_seconds_sum{%s} %s\n", labels(m), strconv.FormatFloat(float64(m.DurationSum)/1e9, 'g', -1, 64))
-		fmt.Fprintf(&out, "vivid_observation_duration_seconds_count{%s} %d\n", labels(m), m.DurationCount)
+		out.WriteString("vivid_observation_duration_seconds_sum{")
+		out.WriteString(row.labels)
+		out.WriteString("} ")
+		out.Write(strconv.AppendFloat(number[:0], float64(m.DurationSum)/1e9, 'g', -1, 64))
+		out.WriteByte('\n')
+		writeSample(&out, "vivid_observation_duration_seconds_count", row.labels, m.DurationCount)
 	}
 	c := snapshot.Coverage
 	for _, item := range []struct {
