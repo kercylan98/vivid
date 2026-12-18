@@ -1,0 +1,56 @@
+---
+title: 集群运行时测量
+description: 稳定成员通信、接收额度与虚拟归属复核的测量范围和结果
+---
+
+这里分别展示网络消息、内部 Actor 处理量和单项操作成本，不将其作为业务 TPS 或部署容量保证。图表与数值来自同一份[原始报告](/benchmarks/cluster-runtime.json)，保留源码指纹、工具链、全部样本和基准日志。
+
+## 稳定成员通信
+
+测试在一个进程中启动 5 或 20 个 ActorSystem，等待全部成员进入 Up，然后记录三个 2 秒窗口；窗口内不主动查询成员。两种模式均使用 200 ms Gossip 周期、每轮最多 5 个目标。`tcp` 通过 Remoting 交换轻量摘要；`hybrid` 启用认证 UDP，同时保留可靠通道复核。不包含业务流量、Raft、TLS 或网络故障注入，本机端口不代表真实地域距离。
+
+下列总量**同时包含 TCP 与 UDP**。UDP 计量应用数据报字节，TCP 计量 Vivid 帧字节；不包含 IP、TCP、UDP 和 TLS 的额外头部。消息数量不能单独代表成本或有效工作量。
+
+<ClusterRuntimeResults group="gossip-messages" locale="zh" />
+<ClusterRuntimeResults group="gossip-bytes" locale="zh" />
+
+内部 Actor 处理量包含协议处理和本地调度，与网络消息数量分开统计。分配量包含窗口内全部系统及运行时活动；短时观测不能证明存活内存大小或不存在泄漏。
+
+<ClusterRuntimeResults group="gossip-internal" locale="zh" />
+<ClusterRuntimeResults group="gossip-allocation" locale="zh" />
+
+本次样本中，混合模式减少了内部 Actor 处理量，但分配量更高，20 节点时总发送字节也更多。UDP 默认关闭，启用前应针对实际拓扑同时评估网络和运行时成本。
+
+## 编码成本
+
+`full`、`digest`、`delta4` 分别编码完整成员视图、轻量摘要、携带四条变化的摘要，名称包含成员数量。测量包含 Writer 获取与归还，不包含网络传输。UDP 报文测量包含认证编码和解码，不包含 Socket I/O 或密钥派生。
+
+<ClusterRuntimeResults group="encoding" locale="zh" />
+<ClusterRuntimeResults group="encoding-size" locale="zh" />
+<ClusterRuntimeResults group="udp-codec" locale="zh" />
+
+## 接收与执行复核
+
+接收额度基准只测单条消息的数量、字节额度预留与归还，不包含解码、邮箱投递、回调执行和网络。
+
+<ClusterRuntimeResults group="receive" locale="zh" />
+
+条件基准分别测量构造归属条件与访问预备好的不可变条件。TCP 复核两种方式**每次都向单投票副本发起新的强一致读取**，预备条件不缓存归属授权。这不是完整虚拟 Actor 请求耗时，也不代表多副本或跨地域多数派延迟。
+
+<ClusterRuntimeResults group="virtual-condition" locale="zh" />
+<ClusterRuntimeResults group="virtual-validation" locale="zh" />
+
+完整往返使用三个 ActorSystem：带 WAL 的单投票协调副本、远程虚拟 Actor 宿主和调用方。每次请求均经过逻辑路由、新的执行归属复核、业务回调和 TCP 应答。`LogicalAsk` 使用普通 Ask，`OrderedCall` 使用有界应答保序流。连接和激活在计时前预热，每条流只有一个在途请求，负载为 ActorRef，并核对响应的 Actor 身份。Gossip 周期为 200 ms，协调测试心跳为 5 ms。不包含业务状态持久化、TLS、故障注入或多副本多数派，分配计数包含同进程后台活动。
+
+<ClusterRuntimeResults group="virtual-roundtrip" locale="zh" />
+
+## 复现
+
+在仓库根目录使用 PowerShell 7 和 Go 1.27，测量期间不要并行构建、测试或性能剖析：
+
+```powershell
+./scripts/measure-cluster-runtime.ps1 -MaxProcs 4 -OutputDirectory ./validation/runtime
+node ./scripts/publish-cluster-runtime.mjs ./validation/runtime
+```
+
+发布脚本拒绝不完整结果及测量期间源码变化。完整 Actor 往返见 [Remoting TCP 测量](/zh/docs/remoting-transport)；运行时与业务计数的区别见 [Console 集成](/zh/docs/integrations/console)。

@@ -1,0 +1,47 @@
+---
+title: 分片负载与恢复
+description: 独立 Raft 分片内共享存储、Actor 状态与故障恢复的实测验收
+---
+
+本页展示使用真实本地 TCP 和 WAL 的有界验收。负载混合集群共享存储 CAS 更新、虚拟 Actor 状态保存与归属复核，随后停止分片 0 的多数派、恢复原 WAL、压缩并重启副本。无需已有业务或预先部署集群。
+
+## 阅读结果
+
+在下方选择部署档与阶段。各片的副本集合互不重叠：停止分片 0 不会同时停止其他片的副本。这种布局验证分片隔离，不是不同跨地域部署的性能比较。
+
+每个健康片具有表中指定的预填规模和请求次数。增加片数会同时增加总负载和本地副本数量，因此总吞吐不能直接作为固定总负载下的加速比。状态大小表示填充部分，实际序列化状态还包含模型元数据。
+
+不可用片每类操作只发送一次；健康片在同一阶段必须有实际确认进展。未知写入通过读取核对，不自动重发。最终按独立模型逐项核对所有存储记录与 Actor 状态。
+
+<ShardingCapacityResults locale="zh" />
+
+请求耗时包含失败和结果未知，不包含后续只读核对。恢复测量与自然资源采样只对应本机和指定负载。有限样本不是 P99、内存上限或生产支持容量。全部副本共用一台机器及其物理存储，不代表真实地域故障或物理断电验收。
+
+所有系统运行在同一进程内，堆与 goroutine 为该进程的自然采样，未主动触发 GC。其他磁盘占用包含快照、锁和临时文件。压缩与混合负载并发执行。恢复在停止完成后、启动副本前开始计时；多数派恢复计时还包含待定结果的只读核对。
+
+## 复现
+
+在仓库根目录使用 PowerShell 7 与 Go 1.27：
+
+```powershell
+./scripts/validate.ps1 -Mode ShardingMix `
+  -ShardingMixShards 2 -ShardingMixReplicas 3 `
+  -ShardingMixRecords 128 -ShardingMixValueBytes 4096 `
+  -ShardingMixStateBytes 1024 -ShardingMixOperations 8 `
+  -OutputDirectory ./validation/sharding-mix
+```
+
+输出目录包含源码指纹、工具链、参数、原始测试事件、`sharding-mix-report.json` 与离线图表。比较时保留整个目录，测量不要与构建、剖析或其他测试进程并行。
+
+复现各部署档时保留上述命令，其余参数按表替换：
+
+| 部署档 | 分片数 | 每片副本数 | 每片记录数 | 状态填充字节 |
+| --- | --- | --- | --- | --- |
+| single | 1 | 3 | 128 | 1024 |
+| partitioned | 2 | 3 | 128 | 1024 |
+| large-state | 2 | 3 | 128 | 16384 |
+| many | 4 | 1 | 2048 | 1024 |
+
+GitHub Actions 提供独立的 `shardingmix` 入口，其预设默认采用更小的预填规模；复现本页数据使用上表对应的本地脚本参数。
+
+通过[分片诊断](/zh/docs/cluster/observability)区分本地副本观察与多数派读取成功；放置及一致性选择见[数据分片](/zh/docs/cluster/sharding)，其他故障入口见[集群验证](/zh/docs/cluster/validation)。

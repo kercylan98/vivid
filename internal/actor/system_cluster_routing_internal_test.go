@@ -50,7 +50,7 @@ func TestVirtualCluster_FirstAskDuringJoin(t *testing.T) {
 	o := coordinationTestOptions(filepath.Join(t.TempDir(), "node.wal"), address)
 	var activations, messages atomic.Int32
 	owner := publicVirtualSystem(t, address, testCoordinationOption(o), testVirtualRoutingOption(virtualClusterTestOptions{}),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 			activations.Add(1)
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				if _, ok := ctx.Message().(*Ref); ok {

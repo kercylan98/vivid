@@ -1,6 +1,7 @@
 package gossip
 
 import (
+	"slices"
 	"time"
 
 	"github.com/kercylan98/vivid"
@@ -57,6 +58,7 @@ func (a *Actor) requestMembership(ctx vivid.ActorContext, info *endpoint.Informa
 	}
 	h.pending[address] = membershipProbe{sequence: h.sequence, deadline: now.Add(a.opts.ProbeTimeout)}
 	ctx.Tell(info.ActorRef, &gossipmessages.MembershipRequest{ClusterName: a.opts.Name, OriginID: a.info.ID(), Sequence: h.sequence})
+	a.recordTraffic(address, "dispatch", "remoting", "membership_request", "DISCOVER_NEW_NODE")
 }
 
 func (a *Actor) onMembershipRequest(ctx vivid.ActorContext, request *gossipmessages.MembershipRequest) {
@@ -64,6 +66,8 @@ func (a *Actor) onMembershipRequest(ctx vivid.ActorContext, request *gossipmessa
 		ctx.Sender() == nil || a.info.Status == endpoint.StatusNone {
 		return
 	}
+	a.recordTraffic(ctx.Sender().GetAddress(), "receive", "remoting", "membership_request", "DISCOVER_NEW_NODE")
+	a.recordTraffic(ctx.Sender().GetAddress(), "dispatch", "remoting", "membership_response", "DISCOVER_NEW_NODE")
 	ctx.Reply(&gossipmessages.MembershipResponse{ClusterName: a.opts.Name, OriginID: request.OriginID, Sequence: request.Sequence,
 		Info: a.info.Clone(), Revision: a.view.Version().Get(a.info.ID())})
 }
@@ -77,6 +81,9 @@ func (a *Actor) onMembershipResponse(ctx vivid.ActorContext, response *gossipmes
 	probe, exists := a.membershipHistory().pending[address]
 	if !exists || probe.sequence != response.Sequence || !time.Now().Before(probe.deadline) {
 		return
+	}
+	if a.validMember(response.Info) && response.Revision != 0 {
+		a.recordTraffic(address, "receive", "remoting", "membership_response", "DISCOVER_NEW_NODE")
 	}
 	delete(a.history.pending, address)
 	a.confirmMember(response.Info, response.Revision, time.Now())
@@ -134,6 +141,13 @@ func (a *Actor) considerMembers(ctx vivid.ActorContext, members *memberlist.Memb
 
 func (a *Actor) removeMembers(ids map[string]bool) {
 	for id := range ids {
+		if a.exchange != nil {
+			delete(a.exchange.peers, id)
+			a.exchange.changes = slices.DeleteFunc(a.exchange.changes, func(change gossipmessages.Change) bool { return change.Info.ID() == id })
+		}
+		if a.udp != nil {
+			a.udp.forget(id)
+		}
 		if member := a.view.Members().Get(id); member != nil {
 			address := member.ActorRef.GetAddress()
 			delete(a.history.addresses, address)

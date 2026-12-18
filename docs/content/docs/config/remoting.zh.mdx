@@ -48,11 +48,33 @@ Remoting 使用 TCP 通信。启用后，`Start()` 成功返回表示本地监�
 
 监听创建成功不代表远端可达、集群加入成功或业务已就绪；部署探针仍需按服务需求验证。
 
-双方同时发送首条消息时，框架在握手确认前完成连接选择，已建立的健康连接会继续复用。`ves.RemotingInboundConnectionEstablishedEvent` 在入站会话可用后发布；它表示传输连接建立，不能代替集群加入结果或业务就绪确认。
+双方同时发送首条消息时，框架在握手确认前为每个通道完成连接选择，已建立的健康连接会继续复用。`ves.RemotingInboundConnectionEstablishedEvent` 在入站会话可用后发布；它表示传输连接建立，不能代替集群加入结果或业务就绪确认。
 
 `Tell` 返回、写入 TCP 或连接建立均不表示远端 Actor 已处理消息。连接中断时仍可能丢失消息；重要操作应使用业务应答，并在重试时处理重复请求。`Ask` 超时也不能证明对端没有执行操作。
 
 入站握手请求并行读取并限制并发，单个静默对端不会阻塞后续连接；达到并发上限时暂停接入，释放名额后继续。停止 Remoting 时会取消未完成的拨号并关闭待握手连接；已建立连接的关闭通知只做限时尝试，不保证待发送消息已交付。
+
+## 连接与消息顺序
+
+每个远程地址默认按需保留至多 **4 条活动业务 TCP 连接和 1 条独立活动控制连接**。同时拨号仲裁期间可能短暂创建额外候选连接，这不是瞬时 socket 总数上限。系统出站拨号与握手默认共享 64 个执行名额，另允许 1024 个通道请求等待；入站待握手另限 64 个。双方可配置业务连接数：
+
+```go
+vivid.WithActorSystemRemotingOption(
+    vivid.WithActorSystemRemotingConnectionsPerAddress(4),
+)
+```
+
+配置函数接受 `1–16`，其他值忽略。直接设置 `ConnectionsPerAddress` 字段时，非正值使用 4，超过 16 时取 16。双方生效的连接数必须一致，否则握手失败；调整连接数需重新创建系统。
+
+默认多通道用于减少不同流之间的阻塞影响，会增加连接及调度资源。对尾延迟或连接数量更敏感时可配置为 1；增加通道数不保证提高吞吐或降低 P99，使用相同负载对照[实测方法](/zh/docs/remoting-transport)。
+
+框架按发送方与接收方的 Actor 路径选择业务连接，Ask 的临时应答路径按所属 Actor 路径处理。同一发送方与接收方按顺序接纳的消息使用同一条健康连接；不同组合可并行，也可能散列到同一连接。并发调用方没有额外的先后保证；单个目标 Actor 仍串行处理自己的邮箱。
+
+各通道独立重连，不保证跨通道、重连、调整连接数或 Actor 迁移后的全局顺序。已交给故障 writer 的消息结果未知，不会自动重发；尚未尝试的排队消息可等待重连。重要操作应使用业务确认和操作标识处理重试，传输不提供 exactly-once 交付。
+
+框架系统消息、探测、Gossip 与 Raft 复制使用独立控制连接和发送队列；Actor 业务请求及共享存储操作仍属于业务流量。控制流量保留部分准入额度，见下方说明，因此业务 TCP 阻塞本身不会阻塞控制连接写入。CPU、网络带宽、远端 Actor 邮箱及控制连接内的流量仍共享资源；这不是延迟保证，也不构成权限边界。
+
+writer 立即排空已有消息，每批至多 32 条，累计达到 64 KiB 后在完整帧边界让出；单个较大帧可超过批量阈值，但编码后信封不超过 4 MiB。低流量不等待凑批。本地写入完成后归还发送额度，不代表远端业务确认。
 
 ## TLS 与双向认证
 
@@ -188,6 +210,34 @@ Reader/Writer 用于读写消息字段，也可通过 `vivid.NewWriter()` 和 `v
 
 读取期间不要修改输入缓冲，解码后的字符串和字节切片可独立使用。Reader 会复用目标切片的容量，需要保留旧值时应使用新目标或复制数据。Writer.Bytes 返回当前缓冲的视图，继续写入可能改变已有视图。Reader/Writer 实例不可并发使用。
 
+### 确定性编码与写入预算
+
+`NewWriter()` 默认不固定 map 顺序；需要重复得到相同输出时，显式开启确定性编码：
+
+```go
+writer := vivid.NewWriter(vivid.WriterOptions{
+    Deterministic: true,
+    Limits: vivid.EncodeLimits{
+        MaxDepth:    32,
+        MaxElements: 100_000,
+        MaxBytes:    1 << 20,
+    },
+})
+writer.Write(map[string]int64{"west": 2, "east": 1})
+if err := writer.Err(); err != nil {
+    return err
+}
+data := writer.Bytes()
+```
+
+确定性模式递归按键的编码字节排列 map，不采用字符串或数值的自然顺序：字符串编码包含长度前缀，有符号整数保留大端补码表示。字段格式保持不变，现有 Reader 无需新增选项或改变格式；结构体字段布局及其他输入值也必须一致。
+
+反射编码的 map 键及其复合字段遇到 NaN 时返回 `ErrNonCanonicalMapKey`，浮点负零规范化为正零；不同键编码成相同字节时也会拒绝。自定义 MessageCodec 仍须自行保证字节确定且无歧义；框架无法证明这些性质，也不会重新排列回调直接写入的字节。
+
+`EncodeLimits` 覆盖同一 Writer 的全部写入：`MaxDepth` 限制嵌套层数；`MaxElements` 累计统计 map 条目和切片、数组元素，字节切片除外；`MaxBytes` 限制编码输出字节数，包含字符串和字节切片。超限通过 `errors.Is(err, vivid.ErrEncodeLimit)` 判断。首次错误后停止后续写入，已经写出的字节是不完整结果，应丢弃。输出字节上限不等同于堆内存、自定义回调分配或进程总内存上限。
+
+普通 Writer 的零预算字段表示不限；确定性模式未指定深度或元素预算时，分别使用 64 层和 `1 << 20` 个元素，输出字节数仍需显式配置才受限。多份 `WriterOptions` 以最后一份为准。编码选项只作用于该 Writer，不会为全部 Remoting 流量开启确定性编码。
+
 ### 解码资源预算
 
 Reader 默认限制解码资源，避免异常输入引起过深嵌套或大量内存申请：
@@ -228,7 +278,7 @@ system := bootstrap.NewActorSystem(
 
 ## 远程连接重试与死信
 
-每个 ActorSystem 默认最多同时执行 **64** 个出站拨号与握手，另允许 **1024** 个地址按入队顺序等待名额。通过 `WithActorSystemRemotingMaxConcurrentDials` 和 `WithActorSystemRemotingMaxPendingDials` 分别配置，正值生效。等待不启动拨号任务、不额外消耗重试次数；拨号与握手超时从获得名额后开始计算，`Ask` 的等待超时仍包含排队时间。
+每个 ActorSystem 默认最多同时执行 **64** 个出站拨号与握手，另允许 **1024** 个通道请求按入队顺序等待名额，全部通道共享这些上限。通过 `WithActorSystemRemotingMaxConcurrentDials` 和 `WithActorSystemRemotingMaxPendingDials` 分别配置，正值生效。等待不启动拨号任务、不额外消耗重试次数；拨号与握手超时从获得名额后开始计算，`Ask` 的等待超时仍包含排队时间。
 
 等待队列满时，该端点的待发消息转为死信，并发布 `ves.RemotingConnectionFailedEvent`，可通过 `errors.Is(event.Error, vivid.ErrorRemotingDialQueueFull)` 判断；本次不再重试，后续新消息可重新尝试。入站连接接管或端点停止会取消其等待。已有健康连接继续复用，不占拨号名额。
 
@@ -238,12 +288,18 @@ system := bootstrap.NewActorSystem(
 
 | 配置函数 | 默认值 | 范围 |
 |----------|--------|------|
-| `WithActorSystemRemotingMaxPendingEnvelops` | 1024 | 单个远程地址，包含该地址下的所有 Actor |
-| `WithActorSystemRemotingMaxTotalPendingEnvelops` | 16384 | 单个 ActorSystem 的全部远程地址 |
+| `WithActorSystemRemotingMaxPendingEnvelops` | 1024 | 单个远程地址，合计该地址下全部 Actor 和通道 |
+| `WithActorSystemRemotingMaxTotalPendingEnvelops` | 16384 | 单个 ActorSystem 的全部远程地址和通道 |
 
 两项均只接受正值；结构体字段未设置或非正值时使用默认值。额度满时，新消息立即转为死信，不阻塞调用，也不触发连接重试；已有消息继续发送。通过 `ves.RemotingEnvelopSendFailedEvent.Error` 与 `errors.Is` 判断 `vivid.ErrorRemotingPendingEnvelopsFull`（单地址）或 `vivid.ErrorRemotingTotalPendingEnvelopsFull`（系统总量）。两项同时超限时返回单地址错误。`Tell` 不直接返回该错误；`Ask` 仍可能因未收到应答而超时。
 
+每项上限的十六分之一留给控制流量，默认分别为 **单地址 64 条、系统 1024 条**。业务流量无法占用这部分额度；控制流量仍受完整的共享总量限制。上限不足 16 时没有保留名额。增加连接数不会放大消息总额度，保留额度也不会抢占已接纳的消息。
+
 本地写入完成或消息失败后归还额度，等待重连仍占用额度。系统停止时处理剩余待发消息；停止不保证消息已交付，失败时也不能证明远端没有执行。限制按消息条数统计，不限制单条业务对象大小，也不限制本地邮箱、死信和事件订阅者的积压，不能视为进程内存上限。
+
+### 接收额度
+
+远程业务消息另受接收额度限制：默认每系统 8192 条 / 64 MiB，每框架邮箱 256 条 / 8 MiB。额度覆盖排队到首次回调返回，满额立即拒绝新请求，不阻塞网络读取。配置方式及自定义邮箱、Stash、异步任务的边界见[背压](/zh/docs/basics/backpressure#远程接收额度)。
 
 ### 连接失败重试
 

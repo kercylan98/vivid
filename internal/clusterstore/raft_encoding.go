@@ -45,7 +45,9 @@ func encodeRaftConfig(config RaftConfig) []byte {
 		data = binary.LittleEndian.AppendUint64(data, config.Bootstrap.Revision)
 		data = append(data, config.Bootstrap.Digest[:]...)
 		data = append(data, config.Bootstrap.Address...)
+		data = append(data, config.Bootstrap.DataCenter...)
 		data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Bootstrap.Address)))
+		data = binary.LittleEndian.AppendUint16(data, uint16(len(config.Bootstrap.DataCenter)))
 	}
 	if customStoragePolicy(config.Storage) {
 		data[8] += raftStoragePolicyOffset
@@ -106,15 +108,17 @@ func validRaftConfigRecord(data []byte) bool {
 	}
 	registrationEnd := len(data)
 	if data[8] == raftBootstrapConfigRecord {
-		if len(data)-end < 8+sha256.Size+3 {
+		if len(data)-end < 8+sha256.Size+5 {
 			return false
 		}
-		size := int(binary.LittleEndian.Uint16(data[len(data)-2:]))
-		registrationEnd = len(data) - 2 - size - 8 - sha256.Size
-		if size == 0 || size > maxMemberAddressBytes || registrationEnd < end {
+		size := int(binary.LittleEndian.Uint16(data[len(data)-4:]))
+		dcBytes := int(binary.LittleEndian.Uint16(data[len(data)-2:]))
+		registrationEnd = len(data) - 4 - size - dcBytes - 8 - sha256.Size
+		if size == 0 || size > maxMemberAddressBytes || dcBytes > maxMemberDataCenterBytes || registrationEnd < end {
 			return false
 		}
-		config.Bootstrap = &RaftBootstrap{Revision: binary.LittleEndian.Uint64(data[registrationEnd:]), Address: string(data[len(data)-2-size : len(data)-2])}
+		body := registrationEnd + 8 + sha256.Size
+		config.Bootstrap = &RaftBootstrap{Revision: binary.LittleEndian.Uint64(data[registrationEnd:]), Address: string(data[body : body+size]), DataCenter: string(data[body+size : len(data)-4])}
 		copy(config.Bootstrap.Digest[:], data[registrationEnd+8:registrationEnd+8+sha256.Size])
 	}
 	if data[8] == raftRegisteredConfigRecord || data[8] == raftBootstrapConfigRecord {

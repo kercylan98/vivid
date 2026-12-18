@@ -20,6 +20,7 @@ import (
 	"github.com/kercylan98/vivid/internal/virtual"
 	"github.com/kercylan98/vivid/pkg/log"
 	"github.com/kercylan98/vivid/pkg/metrics"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"github.com/kercylan98/vivid/pkg/ves"
 )
 
@@ -59,12 +60,16 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 	}
 
 	system.cluster.system = system
+	if opts.Observation.Enabled() {
+		system.observer = opts.Observation
+	}
+	opts.RemotingOptions.Observation = system.observer
 	system.topics = newTopicBroker(system)
 	system.deliveries = newDeliveryBroker(system)
 	system.options.Context, system.cancel = context.WithCancel(system.options.Context)
 
 	system.eventStream = newEventStream(system)
-	system.remotingEnvelopHandler = remoting.NewActorSystemEnvelopHandler(system, system)
+	system.remotingEnvelopHandler = remoting.NewActorSystemEnvelopHandler(system, system, *opts.RemotingOptions)
 	// 在任何 Actor 回调启动前固定协调器引用，启动期间不再并发替换路由入口。
 	system.virtualCoordinator = newVirtualCoordinator(system)
 	system.virtualCoordinator.clusterError = system.initializeVirtualCluster()
@@ -73,6 +78,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 }
 
 type System struct {
+	observer               *observability.Observer
 	asyncPending           atomic.Int64 // 节点总异步额度，包含未退出任务
 	deliveries             *deliveryBroker
 	topics                 *topicBroker                                      // 系统管理的有界业务主题
@@ -323,6 +329,7 @@ func (s *System) Start() error {
 		// 回滚前解除组件的启动等待，避免停止流程等待尚未结束的 Start。
 		defer close(availableSignal)
 		return chain.New(chain.WithContext(s.options.Context)).
+			Append(systemChains.validateVirtualActorRegistrations(s)).
 			Append(systemChains.initializeCodec(s)).
 			Append(systemChains.spawnGuardActor(s)).
 			Append(systemChains.initializeMetrics(s)).
@@ -422,6 +429,7 @@ func (s *System) stop(checkLog bool, timeout ...time.Duration) error {
 }
 
 func (s *System) finishStop() {
+	s.cluster.closeVirtualCalls()
 	s.topics.close()
 	s.deliveries.close()
 	<-s.startCompleted
@@ -460,6 +468,7 @@ func (s *System) finishStop() {
 	s.topics.workers.Wait()
 	s.deliveries.workers.Wait()
 	s.closeFutureRequests()
+	s.cluster.callsWorkers.Wait()
 	if s.remotingAdmission != nil {
 		s.remotingAdmission.Stop()
 	}
@@ -730,11 +739,15 @@ func isRemoteMailbox(m vivid.Mailbox) bool {
 }
 
 func (s *System) TellWithSender(sender vivid.ActorRef, recipient vivid.ActorRef, message vivid.Message) {
+	if s.observer != nil {
+		_ = s.Context.tellObserved(false, sender, recipient, message, observability.TraceContext{}, "", "")
+		return
+	}
 	s.tellWithSender(false, sender, recipient, message)
 }
 
 func (s *System) AskWithSender(sender vivid.ActorRef, recipient vivid.ActorRef, message vivid.Message, timeout ...time.Duration) vivid.Future[vivid.Message] {
-	return s.askWithSender(false, sender, recipient, message, timeout...)
+	return s.askWithSenderObservation(false, sender, recipient, message, observability.TraceContext{}, timeout...)
 }
 
 func (s *System) virtualRef(kind string, name string) vivid.ActorRef {

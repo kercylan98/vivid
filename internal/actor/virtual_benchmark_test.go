@@ -13,7 +13,7 @@ func benchmarkVirtualSystem(b *testing.B) *System {
 	b.Helper()
 	system := NewSystem(
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				if _, ok := ctx.Message().(int); ok {
 					ctx.Reply(1)

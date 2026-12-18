@@ -14,8 +14,8 @@ func BenchmarkVirtualDrain100(b *testing.B) {
 	b.ReportAllocs()
 	b.StopTimer()
 	for range b.N {
-		s := NewSystem(vivid.WithActorSystemLogger(&loggerProbe{}), vivid.WithActorSystemVirtualActorProvider("worker",
-			vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) })))
+		s := NewSystem(vivid.WithActorSystemLogger(&loggerProbe{}), withVirtualActorForTest("worker",
+			virtualActorTestFactory(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) })))
 		if err := s.Start(); err != nil {
 			b.Fatal(err)
 		}

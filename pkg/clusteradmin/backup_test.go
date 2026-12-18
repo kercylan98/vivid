@@ -91,7 +91,7 @@ func TestClusterBackup_PublicStartRestoresBusiness(t *testing.T) {
 	start := func(options *vivid.ActorSystemClusterOptions) vivid.PrimaryActorSystem {
 		system := bootstrap.NewActorSystem(vivid.WithActorSystemRemoting(options.CoordinationMembers[1]),
 			vivid.WithActorSystemClusterOptions(func(destination *vivid.ActorSystemClusterOptions) { *destination = *options }),
-			vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(backupStateWorker) })))
+			vivid.WithActorSystemVirtualActor(vivid.NewVirtualActorKind[string]("worker"), func(string) (vivid.Actor, error) { return new(backupStateWorker), nil }))
 		require.NoError(t, system.Start())
 		t.Cleanup(func() {
 			err := system.Stop(5 * time.Second)
@@ -162,6 +162,7 @@ func TestClusterBackup_KVOnlyPublicRecovery(t *testing.T) {
 		require.NoError(t, listener.Close())
 		return vivid.NewActorSystemClusterOptions(vivid.WithActorSystemClusterName(group),
 			vivid.WithActorSystemClusterBootstrap(true), vivid.WithActorSystemClusterLaunchDelay(0),
+			vivid.WithActorSystemClusterGossipInterval(20*time.Millisecond),
 			vivid.WithActorSystemClusterCoordinationMembers(map[uint64]string{1: address}),
 			vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: 1, Path: filepath.Join(t.TempDir(), "node.wal"), Create: create,
 				HeartbeatInterval: 10 * time.Millisecond, ElectionMin: 60 * time.Millisecond, ElectionMax: 100 * time.Millisecond}))
@@ -175,8 +176,16 @@ func TestClusterBackup_KVOnlyPublicRecovery(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+		admin, err := New(s)
+		require.NoError(t, err)
+		require.NoError(t, admin.Ready(5*time.Second).Wait())
+		// 备份验证从成员登记与多数派读取就绪后开始，不把首次启动的后台落盘混入业务写入。
 		require.Eventually(t, func() bool {
-			_, err := s.Cluster().Store("app").Get(context.Background(), "one")
+			status, err := admin.Status(time.Second).Result()
+			if err != nil || status.Role != vivid.CoordinationLeader || status.RegistrationRevision == 0 {
+				return false
+			}
+			_, err = s.Cluster().Store("app").Get(context.Background(), "one")
 			return err == nil
 		}, 5*time.Second, 10*time.Millisecond)
 		return s

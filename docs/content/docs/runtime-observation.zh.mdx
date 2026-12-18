@@ -1,0 +1,176 @@
+---
+title: 内核运行观测
+description: 无需 Console，查询消息进展、Actor 状态、有界诊断并导出实际测量的阶段
+---
+
+`pkg/observability` 在运行时事实发生点采集，不依赖 Console、网关或外部 Collector。观测器保留有界值记录并返回独立快照；查询阻塞中的 Actor 不向其邮箱发送请求。
+
+## 开启观测
+
+```go
+observer, err := observability.New(observability.Options{
+    Mode: observability.Diagnostics,
+})
+if err != nil {
+    return err
+}
+system := bootstrap.NewActorSystem(vivid.WithActorSystemObserver(observer))
+if err := system.Start(); err != nil {
+    return err
+}
+```
+
+导入根包 `vivid`、`pkg/bootstrap` 和 `pkg/observability`。一个观测器对应一个系统生命周期。先停止系统，再关闭观测器，才能继续记录系统收尾。`Flush(ctx)`、`Close(ctx)` 受调用方截止时间限制；不响应取消的 exporter 可占用它的有界 worker，但不能阻塞业务 Actor。
+
+| 模式 | 数据 |
+|---|---|
+| `Off` | 不产生新的观测记录 |
+| `Metrics` | 固定分类计数与耗时桶，不保留事件历史、Actor 快照与请求摘要 |
+| `Diagnostics` | 指标、有界 Actor/请求快照和近期阶段记录 |
+| `Trace` | 指标和诊断，按 `SampleRate` 明确配置追踪采样 |
+
+Diagnostics 在预算与 TTL 内保留已观察事件。Trace 显式采样：普通未采样阶段仅更新有界请求摘要并标记 `NotSampled`；重要失败仍可进入预留的异常历史并显示 `Available`，`Coverage.UnsampledErrors` 单独报告该例外。其采样标记保持关闭，OTel 适配器不会为其生成已采样 span。未采样、历史被淘汰、观测关闭和没有观察到是不同含义。查询时同时检查 `Availability` 与 `Coverage`，不能只根据空列表判定没有发生请求。
+
+## 查询本地证据
+
+```go
+snapshot := observer.SnapshotSystem()
+events := observer.ReadEvents(observability.Query{Limit: 64})
+requests := observer.FindRequests(observability.Query{
+    RequestID: requestID,
+    Limit:     16,
+})
+actor, availability := observer.InspectActor(actorInstanceID)
+_ = snapshot
+_ = events
+_ = requests
+_ = actor
+_ = availability
+```
+
+Actor 路径可以复用，应用应以观测中的实例身份和生命周期 epoch 区分重启及替换。事件游标属于同一观测器的系统实例，不是集群全局顺序。分页结果明确是否截断，并附带采集覆盖数据。
+
+`ReadEvents`、`FindRequests` 每页最多返回 256 项，每次最多扫描 4096 条记录，可用 `Limit`、`ScanLimit` 请求更小预算。`Truncated` 为 true 时沿 `NextCursor` 继续，即使过滤后的本页为空；`Scanned` 报告实际扫描量。Actor 与请求索引各最多保留 4096 份摘要。查询结果是本地已发布证据，不是跨节点一致快照，也不是执行许可。
+
+`WriteJSON(writer)` 把快照写入应用自己的诊断接口或本地文件，不自动注册 HTTP 接口，也不打开文件。完整示例位于 `examples/observability`：
+
+```sh
+go run ./examples/observability
+```
+
+## 理解阶段
+
+队列接纳、处理函数返回、收到应答、业务成功是不同事实。处理函数返回时可能仍有延迟应答；调用方超时后，处理函数可能仍在执行。迟到应答不会把原超时改成成功，本地发送记录也不能证明对端已收到。
+
+耗时由观察该阶段的节点测量。不能把不同机器的时间戳相减后当成单向网络延迟；嵌套与并发阶段可能重叠，时长相加不等于请求总时长。处理函数很久未返回是运行状态，不足以断言死锁。
+
+Topic 的 subscription 层接纳表示节点内订阅已接纳；其 `complete` 仅表示订阅者显式调用 `Ack`，关闭和重启释放记作 `discard`。publisher 层结果报告节点接纳，不表示订阅者处理结束。可靠投递的 producer 层接纳表示本地队列接纳，consumer 层接纳表示新的 `Push` 已入队；consumer 层 `complete` 表示显式 `Confirm`，producer 层 `complete` 报告已收到确认，或未确认生产者停止时的未知结果。取消 receipt 等待不移除已接纳消息。确认本身不证明另一笔业务事务已经提交。
+
+远程信封使用协议版本 3 携带观测身份。互相通信的节点应一起升级；混合协议版本会在协商时被拒绝。
+
+记录仅包含安全类型名、阶段、原因码和关联标识，不对业务消息调用 String 或序列化 payload。自定义邮箱和引用可能不提供某些观察点；未知的队列深度不能解释为零。
+
+## 压力、类型名与日志关联
+
+```go
+actors := observer.FindActors(observability.ActorQuery{Limit: 64})
+next := observer.FindActors(observability.ActorQuery{After: actors.NextCursor, Limit: 64})
+hot := observer.TopActors(observability.HotspotQuery{By: observability.HotspotProcessing, Limit: 10})
+pressure := observer.FindPressures(observability.PressureQuery{
+    Component: observability.PressureRemotingOutbound, Limit: 32,
+})
+_ = next
+_ = hot
+_ = pressure
+```
+
+`FindActors`、`FindPressures` 每次最多扫描 4096 个保留项，每页最多 256 项，将 `NextCursor` 原样作为 `After` 继续。`TopActors` 支持排队数、处理时长、异步占用排序，最多返回 100 个保留 Actor。检查每行可用性、`Unknown` 与覆盖数据；已淘汰的 Actor 不参与排名。
+
+`ActorSnapshot.Mailbox` 区分普通、系统、续接队列，各自说明容量和最老接纳时间是否已知。`Async.Pending/Running/Ready` 汇总同一 Context 尚未释放的全部 epoch；`Capacity` 是当前 epoch 的准入额度。重启后旧任务尚未退出时，汇总 `Pending` 可大于 `Capacity`，不表示新 epoch 超额接纳。`Scheduler` 提供任务数和实际可知的最早到期时间。`PauseReasons` 分别保存邮箱暂停和异步等待；任意 `Pause()` 不能被归因到业务或监督。`RecentErrors` 最多保留四条安全事实。
+
+组件压力对数量/字节、容量、已编码部分、最老接纳时间分别提供 known 标记。出站项数已知时，尚未编码的总字节仍可未知。`AgeOrigin=restored` 从本次加载 outbox 开始，不表示重启前的原始接纳时间。闲置数据可能变成 `Stale`。`MaxPressures` 默认且最大为 4096，淘汰和非法发布有独立覆盖计数。未知、过期、不支持不能显示为零或健康。
+
+| 边界 | 实际证据 | 限制 |
+|---|---|---|
+| 内置邮箱 | 三类队列数量、普通队列实际限制、处理/排队阶段 | 最老接纳时间可未知，自定义能力显式说明 |
+| Async / Scheduler | 接纳、结果选定、续接、取消、触发迟到 | 任务返回不表示业务成功 |
+| Remoting | 编码/写出/接收/接纳、已编码队列压力 | 写出不证明远端处理，未编码字节可未知 |
+| Topic / Delivery | 节点/队列接纳、确认、丢弃/恢复 | 取消等待不撤回工作，不重建丢失的 Trace |
+| Virtual / 存储 | 实际路由/归属/状态保存、本地 WAL/apply | 观测不授权归属，也不填补缺失 Trace |
+
+可选分类器只接收 `reflect.Type`，不接触 payload，也不增加指标标签：
+
+```go
+observer, err := observability.New(observability.Options{
+    Mode: observability.Diagnostics,
+    Classifiers: observability.TypeClassifiers{
+        Message: func(t reflect.Type) string { return t.String() },
+    },
+})
+```
+
+导入 `reflect`，回调应快速且并发安全。`ClassifierStats()` 报告有界缓存覆盖和分类失败。在 Actor 回调内显式向标准 `slog` 或 Vivid 日志加入关联字段：
+
+```go
+fields := observability.LogFields(ctx.Observation())
+slog.Default().Info("operation accepted", fields...)
+ctx.Logger().With(fields...).Info("operation accepted")
+```
+
+第一种调用导入 `log/slog`。框架不替换应用日志器，也不自动记录 payload。
+
+## Prometheus
+
+内核观测适配器与原有 [`pkg/metrics` 导出器](/zh/docs/config/metrics) 分开，挂载到应用已有服务器：
+
+```go
+handler, err := observationprometheus.NewHandler(observer)
+if err != nil {
+    return err
+}
+mux.Handle("/runtime-metrics", handler)
+```
+
+导入 `observationprometheus "github.com/kercylan98/vivid/pkg/observability/prometheus"`，不启动监听器或全局 collector。`vivid_observation_events_total` 使用固定 kind、phase、outcome、reason、layer 分类，不把 Actor 路径或请求标识作为指标标签。layer 区分邮箱工作、行为执行及其他实际测量边界，未知值归为 `other`；重叠层的总和不能推导业务吞吐或总延迟。
+
+`vivid_observation_duration_seconds` 按实际采集的桶计数导出 Prometheus histogram，不从保留的追踪样本反推桶或分位数。覆盖计数分别报告未采样、淘汰、丢弃和导出失败；指标总数不取决于保留了多少条历史事件。
+
+## OpenTelemetry
+
+传入应用自行管理的 Provider 所创建的 tracer：
+
+```go
+exporter, err := observationotel.NewExporter(tracer)
+if err != nil {
+    return err
+}
+observer, err := observability.New(observability.Options{
+    Mode:       observability.Trace,
+    SampleRate: 0.01,
+    Exporters:  []observability.Exporter{exporter},
+})
+```
+
+导入 `observationotel "github.com/kercylan98/vivid/pkg/observability/otel"`。适配器不选择全局 Provider、不创建 SDK 或网络 exporter，也不负责关闭应用的 Provider；由观测器的有界后台 worker 调用它。
+
+每条已采样记录导出为独立阶段 span，以来源观测上下文为父节点；新 span ID 由 tracer 分配，原标识保留在 `vivid.source.span_id` 属性中。它不等同于原 span 树的完整重建，不填补未观测区间。零时长记录表示瞬时事实，处理函数正常返回也不会被标成 OTel 业务成功。
+
+`observationotel.FromContext(ctx)` 读取已有 OTel 身份；`observationotel.ContextWithTrace(ctx, source)` 用 Vivid 身份关联显式外部调用。两者不改变截止时间或取消语义，也不传播任意 baggage 或业务 payload。
+
+## 资源限制与失败
+
+事件可用有界 `AttemptID` 区分逻辑 `MessageID` 与实际尝试，通过 `Links` 和 `LinkCount` 携带最多四个真实来源上下文；`LinksDropped` 报告发布边界因上限省略的额外关联。OTel 适配器保留尝试身份和省略数量并映射 span links，不补造关联，也不把关联当成完成证据。
+
+`MaxBytes` 分别限制保留事件环与导出队列；最多 64 条记录的在途批次和有界索引另外占用内存，不是合计 8 MiB 或进程内存限制。事件受字段和保留预算限制，并非统一限制为 1 KiB 编码记录。`Coverage.TruncatedStrings` 统计显示字段截断，身份字段超限则拒绝记录。压力仪表按固定组件分类聚合，并报告已知、未知、过期来源数量；部分覆盖不代表系统总容量。`UnsampledErrors` 和最老历史年龄独立导出。压力过期表示发布时间较旧，不代表当前故障；不会启动心跳刷新闲置数据。
+
+`FindPressures` 先复制并排序最多 4096 份压力值，再分页过滤；`ScanLimit` 和 `Scanned` 仅描述后续过滤扫描，不包含全部复制或排序工作。较小扫描预算不会减少此前有界复制量。
+
+显式外部文本边界使用 `observationotel.ExtractText(parent, traceparent, tracestate)`，返回上下文与校验错误；`observationotel.InjectText(ctx)` 返回两个头字段。桥接使用 OTel W3C propagator，每个输入头最多 512 字节。非法或超长 `tracestate` 被忽略，不使合法 `traceparent` 失效。厂商状态只保留在应用 Context，不进入固定 Vivid 身份或内部远程头；切换 Trace 身份会丢弃无关厂商状态。原截止时间与取消语义保持不变。
+
+关联身份与查询路径有独立的 1024 字节上限，不随展示字符串预算截断。超限观测会被丢弃并计入覆盖统计，超限身份查询返回 `Unsupported`。
+
+构造前可配置 `MaxEvents`、`MaxBytes`、`MaxActors`、`MaxRequests`、`MaxSeries`、`MaxStringBytes`、`TTL`、`ExportQueue`。零值采用有界默认值，非法配置拒绝创建。字节预算限制保留的观测记录，不表示 Go 堆总量或业务内存上限。每个启用的观测器还复用最多 512 个已复制的有界字符串，最多额外保留 512 KiB 文本；压力查询目录受 `MaxPressures` 限制，只缓存身份顺序，压力值和新鲜度每次重新读取。
+
+历史可能被淘汰、过期或因压力丢弃；exporter 失败不触发业务消息重试。提高观测额度不会改变邮箱准入与执行语义。持久审计、自动故障恢复、payload 日志和业务幂等是独立能力。
+
+观测耗时包含其测量边界与运行时竞争；这些 API 不承诺固定开销或容量目标，应按业务负载验证所选模式及采样率。自定义组件仅呈现其实际发布的阶段；遥测不能用于归属、授权或安全接管决策。

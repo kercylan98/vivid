@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"math"
 	"time"
+
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 // ActorSystemRemotingOption 定义一个用来配置 ActorSystemRemotingOptions 的函数签名。
@@ -12,6 +14,7 @@ type ActorSystemRemotingOption func(options *ActorSystemRemotingOptions)
 
 func NewActorSystemRemotingOptions(opts ...ActorSystemRemotingOption) ActorSystemRemotingOptions {
 	options := &ActorSystemRemotingOptions{
+		ConnectionsPerAddress:   4,
 		ReconnectLimit:          10,
 		ReconnectInitialDelay:   500 * time.Millisecond,
 		ReconnectMaxDelay:       10 * time.Second,
@@ -21,6 +24,10 @@ func NewActorSystemRemotingOptions(opts ...ActorSystemRemotingOption) ActorSyste
 		MaxTotalPendingEnvelops: 16384,
 		MaxConcurrentDials:      64,
 		MaxPendingDials:         1024,
+		ReceiveCapacity:         8192,
+		ReceiveMaxBytes:         64 << 20,
+		ReceiveActorCapacity:    256,
+		ReceiveActorMaxBytes:    8 << 20,
 		ReadTimeout:             30 * time.Second,
 		HeartbeatInterval:       10 * time.Second, // 默认启用心跳，避免空闲连接读超时
 		StopTimeout:             10 * time.Minute,
@@ -35,6 +42,21 @@ func NewActorSystemRemotingOptions(opts ...ActorSystemRemotingOption) ActorSyste
 // ActorSystemRemotingOptions 封装了 ActorSystem 远程通信组件在运行时的选项参数。
 // 新增远程相关的可扩展参数时，建议集中在本结构体内按需扩展，以实现更好的向前兼容和配置集中管理。
 type ActorSystemRemotingOptions struct {
+	// Observation 由系统观测配置注入，不持有外部导出回调。
+	Observation *observability.Observer
+	// ConnectionsPerAddress 每个远程节点的业务物理通道数，默认 4，最多 16；双方配置须一致。
+	// 控制通信另有一条按需连接；启动后不可修改，同一发送方与目标路径对稳定分流。
+	ConnectionsPerAddress int
+
+	// ReceiveCapacity 与 ReceiveMaxBytes 限制本系统框架邮箱中尚未结束回调的远程业务信封。
+	// 字节按线上编码负载计量，不是解码对象或进程堆上限；非正值使用默认 8192 条、64 MiB。
+	ReceiveCapacity int
+	ReceiveMaxBytes int
+	// ReceiveActorCapacity 与 ReceiveActorMaxBytes 限制单个框架邮箱的远程业务积压。
+	// 非正值使用默认 256 条、8 MiB；本地消息、Stash、异步业务与自定义邮箱另行限制。
+	ReceiveActorCapacity int
+	ReceiveActorMaxBytes int
+
 	// ReconnectLimit 用于配置首次连接失败后的重试次数；0 表示不重试。
 	ReconnectLimit int
 
@@ -78,6 +100,15 @@ type ActorSystemRemotingOptions struct {
 
 	// StopTimeout 停止超时时间，用于配置远程通信组件的停止超时时间。
 	StopTimeout time.Duration
+}
+
+// WithActorSystemRemotingConnectionsPerAddress 配置每节点业务连接数；有效范围为 1 到 16。
+func WithActorSystemRemotingConnectionsPerAddress(count int) ActorSystemRemotingOption {
+	return func(opts *ActorSystemRemotingOptions) {
+		if count >= 1 && count <= 16 {
+			opts.ConnectionsPerAddress = count
+		}
+	}
 }
 
 // WithActorSystemRemotingOptions 返回一个 ActorSystemOption，用于批量配置 ActorSystem 远程通信的高级选项。

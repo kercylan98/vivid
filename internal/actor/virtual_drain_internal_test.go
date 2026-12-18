@@ -31,7 +31,7 @@ func TestVirtualDrain_LocalQueueAndIndependentWaiters(t *testing.T) {
 	killed, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	s := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	s := newVirtualTestSystem(t, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch ctx.Message().(type) {
 			case int:
@@ -89,7 +89,7 @@ func TestVirtualDrain_AcceptedCreationAndFailure(t *testing.T) {
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			var provided atomic.Int32
-			s := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+			s := newVirtualTestSystem(t, virtualActorTestFactory(func(string, string) vivid.Actor {
 				if provided.Add(1) == 1 {
 					close(entered)
 					<-release

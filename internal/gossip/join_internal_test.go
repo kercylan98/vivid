@@ -319,6 +319,8 @@ func TestActor_GossipJoinExpiredReplyNextSeed(t *testing.T) {
 
 type seedSystem struct{ vivid.ActorSystem }
 
+func (*seedSystem) IsMetricsEnabled() bool { return false }
+
 func (*seedSystem) CreateRef(address, _ string) (vivid.ActorRef, error) {
 	return &tombstoneRef{address: address}, nil
 }

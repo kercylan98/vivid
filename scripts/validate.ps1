@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load', 'MultiRegion', 'StorageMix', 'Sharding')]
+    [ValidateSet('Vet', 'Test', 'Checkptr', 'Race', 'Acceptance', 'Load', 'MultiRegion', 'StorageMix', 'Sharding', 'ShardingMix', 'ShardingExpansion')]
     [string] $Mode = 'Acceptance',
     [ValidateRange(1, 100)] [int] $Count = 1,
     [ValidatePattern('^(off|0|[1-9][0-9]{0,17})$')] [string] $Seed = '1',
@@ -17,6 +17,15 @@ param(
     [ValidateRange(4, 4096)] [int] $StorageMixOperations = 16,
     [ValidateRange(1, 100)] [int] $StorageMixDelayMilliseconds = 10,
     [ValidateRange(1, 134217728)] [int] $StorageMixCapacityBytes = 16777216,
+    [ValidateRange(1, 4)] [int] $ShardingMixShards = 2,
+    [ValidateSet(1, 3)] [int] $ShardingMixReplicas = 3,
+    [ValidateRange(1, 4096)] [int] $ShardingMixRecords = 32,
+    [ValidateRange(64, 1048576)] [int] $ShardingMixValueBytes = 4096,
+    [ValidateRange(64, 61440)] [int] $ShardingMixStateBytes = 1024,
+    [ValidateRange(1, 1024)] [int] $ShardingMixOperations = 8,
+    [ValidateRange(1, 134217728)] [int] $ShardingMixCapacityBytes = 16777216,
+    [ValidateRange(15, 1800)] [int] $ExpansionSeconds = 60,
+    [string] $TempDirectory = '',
     [string] $OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) ('vivid-validation-' + [guid]::NewGuid()))
 )
 
@@ -32,6 +41,7 @@ $summary = [ordered]@{
     mode = $Mode; status = 'failed'; startedUtc = [DateTime]::UtcNow.ToString('o')
     commit = $null; dirty = $null; sourceSHA256 = $null; sourceChangedDuringRun = $null
     toolchain = $null; goos = $null; goarch = $null; cgoEnabled = $null
+    goTempDir = $null; osTempDir = $null; goCache = $null
     seed = $Seed; storageSeed = $(if ($Seed -eq 'off') { '24301' } else { $Seed }); count = $Count
     packageParallelism = $PackageParallelism; maxProcs = $MaxProcs
     timeoutMinutes = $TimeoutMinutes; storageRounds = $StorageRounds
@@ -42,6 +52,12 @@ $summary = [ordered]@{
     storageMixOperations = $StorageMixOperations; storageMixDelayMilliseconds = $StorageMixDelayMilliseconds
     storageMixCapacityBytes = $StorageMixCapacityBytes
     storageMixReport = $null; storageMixChart = $null
+    shardingMixShards = $ShardingMixShards; shardingMixReplicas = $ShardingMixReplicas
+    shardingMixRecords = $ShardingMixRecords; shardingMixValueBytes = $ShardingMixValueBytes
+    shardingMixStateBytes = $ShardingMixStateBytes; shardingMixOperations = $ShardingMixOperations
+    shardingMixCapacityBytes = $ShardingMixCapacityBytes
+    shardingMixReport = $null; shardingMixChart = $null
+    expansionSeconds = $ExpansionSeconds; expansionReport = $null
     command = @(); exitCode = $null; packagesPassed = 0; testsPassed = 0
     failedTests = @(); missingScenarios = @(); error = $null
 }
@@ -77,19 +93,50 @@ function Get-SourceManifest {
 $exitCode = 1
 $previousDirectory = Get-Location
 $savedEnvironment = @{}
-foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'VIVID_STORAGE_ACCEPTANCE_ROUNDS', 'VIVID_STORAGE_ACCEPTANCE_SEED',
+foreach ($name in @('GOTOOLCHAIN', 'GOMAXPROCS', 'GOTMPDIR', 'VIVID_STORAGE_ACCEPTANCE_ROUNDS', 'VIVID_STORAGE_ACCEPTANCE_SEED',
     'VIVID_LOAD_ACCEPTANCE_DURATION', 'VIVID_LOAD_ACCEPTANCE_ACTORS', 'VIVID_LOAD_ACCEPTANCE_WORKERS', 'VIVID_LOAD_ACCEPTANCE_SEED',
     'VIVID_LOAD_ACCEPTANCE_HEAP_PROFILE', 'VIVID_MULTIREGION_ACCEPTANCE', 'VIVID_MULTIREGION_DELAY_MS',
     'VIVID_STORAGE_MIX_ACCEPTANCE', 'VIVID_STORAGE_MIX_RECORDS', 'VIVID_STORAGE_MIX_VALUE_BYTES',
-    'VIVID_STORAGE_MIX_OPERATIONS', 'VIVID_STORAGE_MIX_DELAY_MS', 'VIVID_STORAGE_MIX_CAPACITY_BYTES')) {
+    'VIVID_STORAGE_MIX_OPERATIONS', 'VIVID_STORAGE_MIX_DELAY_MS', 'VIVID_STORAGE_MIX_CAPACITY_BYTES',
+    'VIVID_SHARDING_MIX_ACCEPTANCE', 'VIVID_SHARDING_MIX_SHARDS', 'VIVID_SHARDING_MIX_REPLICAS',
+    'VIVID_SHARDING_MIX_RECORDS', 'VIVID_SHARDING_MIX_VALUE_BYTES', 'VIVID_SHARDING_MIX_STATE_BYTES',
+    'VIVID_SHARDING_MIX_OPERATIONS', 'VIVID_SHARDING_MIX_CAPACITY_BYTES',
+    'VIVID_SHARDING_EXPANSION_ACCEPTANCE', 'VIVID_SHARDING_EXPANSION_SECONDS')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
 try {
     Set-Location $repo
+    # Go 1.27 的 t.TempDir 优先使用 GOTMPDIR；TEMP/TMP 不能覆盖它，构建与实盘 WAL 须明确使用同一根目录。
+    if ([string]::IsNullOrWhiteSpace($TempDirectory)) {
+        $TempDirectory = $env:GOTMPDIR
+        if ([string]::IsNullOrWhiteSpace($TempDirectory)) { $TempDirectory = [IO.Path]::GetTempPath() }
+    }
+    $TempDirectory = [IO.Path]::GetFullPath($TempDirectory)
+    New-Item -ItemType Directory -Force -Path $TempDirectory | Out-Null
+    $env:GOTMPDIR = $TempDirectory
     # 显式入口之外始终禁用地域演练，避免继承调用方环境而隐式增加运行成本。
     Remove-Item Env:VIVID_MULTIREGION_ACCEPTANCE -ErrorAction SilentlyContinue
     Remove-Item Env:VIVID_STORAGE_MIX_ACCEPTANCE -ErrorAction SilentlyContinue
+    Remove-Item Env:VIVID_SHARDING_MIX_ACCEPTANCE -ErrorAction SilentlyContinue
+    Remove-Item Env:VIVID_SHARDING_EXPANSION_ACCEPTANCE -ErrorAction SilentlyContinue
+    if ($Mode -eq 'ShardingExpansion') {
+        if ($Count -ne 1) { throw '在线扩容验收使用一个持续集群，Count 必须为 1。' }
+        if ($TimeoutMinutes * 60 -lt $ExpansionSeconds + 120) { throw '超时须比扩容负载时长至少多 120 秒。' }
+        $env:VIVID_SHARDING_EXPANSION_ACCEPTANCE = '1'
+        $env:VIVID_SHARDING_EXPANSION_SECONDS = "$ExpansionSeconds"
+    }
+    if ($Mode -eq 'ShardingMix') {
+        if ($Count -ne 1) { throw '分片混合验收使用一个集群运行，Count 必须为 1。' }
+        $env:VIVID_SHARDING_MIX_ACCEPTANCE = '1'
+        $env:VIVID_SHARDING_MIX_SHARDS = "$ShardingMixShards"
+        $env:VIVID_SHARDING_MIX_REPLICAS = "$ShardingMixReplicas"
+        $env:VIVID_SHARDING_MIX_RECORDS = "$ShardingMixRecords"
+        $env:VIVID_SHARDING_MIX_VALUE_BYTES = "$ShardingMixValueBytes"
+        $env:VIVID_SHARDING_MIX_STATE_BYTES = "$ShardingMixStateBytes"
+        $env:VIVID_SHARDING_MIX_OPERATIONS = "$ShardingMixOperations"
+        $env:VIVID_SHARDING_MIX_CAPACITY_BYTES = "$ShardingMixCapacityBytes"
+    }
     if ($Mode -eq 'StorageMix') {
         if ($Count -ne 1) { throw '混合存储验收使用一个集群运行，Count 必须为 1。' }
         $env:VIVID_STORAGE_MIX_ACCEPTANCE = '1'
@@ -129,11 +176,14 @@ try {
     if ($LASTEXITCODE -ne 0 -or $summary.toolchain -notmatch '^go version go1\.27(?:\.|\s)') {
         throw "需要 Go 1.27 本地工具链，实际为：$($summary.toolchain)。不会降级到其他 Go 版本。"
     }
-    $goEnvironment = (& go env -json GOOS GOARCH CGO_ENABLED | Out-String) | ConvertFrom-Json
+    $goEnvironment = (& go env -json GOOS GOARCH CGO_ENABLED GOTMPDIR GOCACHE | Out-String) | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw '无法读取 Go 构建环境。' }
     $summary.goos = $goEnvironment.GOOS
     $summary.goarch = $goEnvironment.GOARCH
     $summary.cgoEnabled = $goEnvironment.CGO_ENABLED
+    $summary.goTempDir = $goEnvironment.GOTMPDIR
+    $summary.osTempDir = [IO.Path]::GetTempPath()
+    $summary.goCache = $goEnvironment.GOCACHE
 
     $packages = @('.', './internal/...', './pkg/...', './examples/...')
     if ($Mode -eq 'Vet') {
@@ -144,12 +194,12 @@ try {
         switch ($Mode) {
             'Checkptr' {
                 $goArguments += '-gcflags=all=-d=checkptr=2'
-                $packages = @('.', './internal/clusterstore', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/future', './pkg/testkit', './pkg/metrics/...')
+                $packages = @('.', './internal/remoting', './internal/gossip/...', './internal/clusterstore', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/future', './pkg/testkit', './pkg/metrics/...', './pkg/observability/...')
             }
             'Race' { $goArguments += '-race' }
             'Acceptance' {
                 $packages = @('.', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/future', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin', './pkg/testkit', './pkg/metrics/...')
-                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestTopic_.*|TestStream_.*|TestAsync_.*|TestAsyncMailbox_.*|TestFuture_ObserveConcurrentCompletion|TestDelivery.*|TestConsumer_.*|TestKit_.*|TestProbe_.*|TestHistogram_.*|TestPrometheus_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestStoragePolicy_.*|TestClusterStorage_.*|TestSharding_.*|TestShardedBackup_.*|TestClusterSharding_.*|TestVirtualSharding_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestVirtualCalls_.*|TestReceiveQuota_.*|TestReceiveBudget_.*|TestRequestOutcome_.*|TestIsOverloaded.*|TestExchange.*|TestUDP.*|TestGossipUDP.*|TestOwnedVirtual_ExecutionConditionDoesNotCacheAuthorization|TestTopic_.*|TestStream_.*|TestAsync_.*|TestAsyncMailbox_.*|TestFuture_ObserveConcurrentCompletion|TestDelivery.*|TestConsumer_.*|TestKit_.*|TestProbe_.*|TestHistogram_.*|TestPrometheus_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestStoragePolicy_.*|TestClusterStorage_.*|TestSharding_.*|TestShardedBackup_.*|TestClusterSharding_.*|TestVirtualSharding_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -167,11 +217,19 @@ try {
                 $packages = @('.', './internal/actor', './internal/clusterstore', './pkg/clusteradmin')
                 $goArguments += '-run=^(TestSharding_.*|TestClusterSharding_.*|TestVirtualSharding_.*|TestShard.*|TestShardedBackup_.*|TestClusterBackup_Shards.*)$'
             }
+            'ShardingMix' {
+                $packages = @('./internal/actor')
+                $goArguments += '-run=^TestClusterAcceptance_ShardingMix$'
+            }
+            'ShardingExpansion' {
+                $packages = @('./internal/actor')
+                $goArguments += '-run=^TestClusterAcceptance_ShardingExpansion$'
+            }
         }
         $goArguments += $packages
     }
     $summary.command = @('go') + $goArguments
-    Write-Host "Go $Mode; seed=$Seed count=$Count GOMAXPROCS=$MaxProcs; logs=$OutputDirectory"
+    Write-Host "Go $Mode; seed=$Seed count=$Count GOMAXPROCS=$MaxProcs; GOTMPDIR=$($summary.goTempDir); logs=$OutputDirectory"
     & go @goArguments 1> $stdoutPath 2> $stderrPath
     $exitCode = $LASTEXITCODE
     $summary.exitCode = $exitCode
@@ -183,6 +241,8 @@ try {
         $loadOutput = [Text.StringBuilder]::new()
         $regionOutput = [Text.StringBuilder]::new()
         $storageMixOutput = [Text.StringBuilder]::new()
+        $shardingMixOutput = [Text.StringBuilder]::new()
+        $expansionOutput = [Text.StringBuilder]::new()
         foreach ($line in [IO.File]::ReadLines($stdoutPath)) {
             $event = $line | ConvertFrom-Json
             if ($Mode -eq 'Load' -and $event.Test -eq 'TestClusterAcceptance_ContinuousLoad' -and $event.Output) {
@@ -193,6 +253,12 @@ try {
             }
             if ($Mode -eq 'StorageMix' -and $event.Test -eq 'TestClusterAcceptance_StorageMix' -and $event.Output) {
                 [void]$storageMixOutput.Append($event.Output)
+            }
+            if ($Mode -eq 'ShardingMix' -and $event.Test -eq 'TestClusterAcceptance_ShardingMix' -and $event.Output) {
+                [void]$shardingMixOutput.Append($event.Output)
+            }
+            if ($Mode -eq 'ShardingExpansion' -and $event.Test -eq 'TestClusterAcceptance_ShardingExpansion' -and $event.Output) {
+                [void]$expansionOutput.Append($event.Output)
             }
             if ($event.Action -eq 'pass') {
                 if ($event.Test) { $summary.testsPassed++; [void]$passedTests.Add($event.Test) }
@@ -319,6 +385,90 @@ document.getElementById('resources').innerHTML=report.resources.map(p=>`<tr><td>
 '@
             $summary.storageMixChart = 'storage-mix-chart.html'
             $chart.Replace('__PAYLOAD__', $payload) | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.storageMixChart)
+        }
+        if ($Mode -eq 'ShardingExpansion') {
+            $matches = [regex]::Matches($expansionOutput.ToString(), 'VIVID_SHARDING_EXPANSION_REPORT (\{[^\r\n]*\})')
+            if ($matches.Count -ne 1) { throw '在线扩容验收没有唯一报告。' }
+            $report = $matches[0].Groups[1].Value | ConvertFrom-Json
+            $summary.expansionReport = 'sharding-expansion-report.json'
+            $report | ConvertTo-Json -Depth 24 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.expansionReport)
+            if (-not $passedTests.Contains('TestClusterAcceptance_ShardingExpansion') -or
+                $report.requested_seconds -ne $ExpansionSeconds -or $report.duration_seconds -lt $ExpansionSeconds -or
+                $report.shards -ne 2 -or $report.actors -ne 4 -or $report.completed_replacements -ne 2 -or
+                $report.restarts -ne 3 -or $report.drained_hosts -ne 1 -or -not $report.cold_client_verified -or
+                $report.audited_records -ne 4 -or $report.audited_actors -ne 4 -or $report.resources.Count -lt 8 -or
+                ($report.phases.name -join ',') -ne 'baseline,replacement_declared,source_restarted,replicas_replaced,host_drained,replicas_restarted,steady') {
+                throw '在线扩容缺少持续业务、替换恢复、原节点退出、冷调用方发现或最终模型审计证据。'
+            }
+            foreach ($phase in $report.phases) {
+                if ($phase.seconds -le 0 -or $phase.series.Count -ne 6) { throw '在线扩容阶段不完整。' }
+                foreach ($series in $phase.series) {
+                    if ($series.attempted -lt 1 -or $series.confirmed -lt 1 -or
+                        $series.latency_nanoseconds.Count -ne $series.attempted -or
+                        $series.confirmed + $series.unknown + $series.failed -ne $series.attempted) {
+                        throw "阶段 $($phase.name) 缺少逐片混合请求和真实确认。"
+                    }
+                }
+            }
+        }
+        if ($Mode -eq 'ShardingMix') {
+            $matches = [regex]::Matches($shardingMixOutput.ToString(), 'VIVID_SHARDING_MIX_REPORT (\{[^\r\n]*\})')
+            if ($matches.Count -ne 1) { throw '分片混合验收没有产生唯一报告。' }
+            $report = $matches[0].Groups[1].Value | ConvertFrom-Json
+            $summary.shardingMixReport = 'sharding-mix-report.json'
+            $report | ConvertTo-Json -Depth 24 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.shardingMixReport)
+            if (-not $passedTests.Contains('TestClusterAcceptance_ShardingMix')) { throw '分片混合验收未通过；保留报告用于诊断。' }
+            if ($report.shards -ne $ShardingMixShards -or $report.replicas_per_shard -ne $ShardingMixReplicas -or
+                $report.records_per_shard -ne $ShardingMixRecords -or $report.value_bytes -ne $ShardingMixValueBytes -or
+                $report.state_padding_bytes -ne $ShardingMixStateBytes -or $report.storage_policy.Bytes -ne $ShardingMixCapacityBytes -or
+                $report.operations_per_kind_per_healthy_shard_phase -ne $ShardingMixOperations -or $report.layout -ne 'disjoint-replica-sets') {
+                throw '分片混合报告参数与本次调用不一致。'
+            }
+            if (($report.phases.name -join ',') -ne 'baseline,shard_unavailable,shard_recovered,compaction,wal_restarted' -or
+                ($report.recoveries.name -join ',') -ne 'quorum_restore,snapshot_wal_restore' -or
+                $report.original_wal_restarts -ne ([Math]::Floor($ShardingMixReplicas / 2) + 1 + $ShardingMixReplicas) -or
+                $report.compactions -ne $ShardingMixShards * $ShardingMixReplicas -or
+                $report.audited_records -ne $ShardingMixShards * $ShardingMixRecords -or $report.audited_actors -ne $ShardingMixShards -or
+                $report.resources.Count -ne 6 -or $report.prefill_bytes_per_shard.Count -ne $ShardingMixShards -or
+                $report.observations.Count -ne 4 * $ShardingMixShards) {
+                throw '分片混合报告缺少独立故障、恢复、压缩或最终数据核对证据。'
+            }
+            foreach ($phase in $report.phases) {
+                if ($phase.shards.Count -ne $ShardingMixShards -or $phase.seconds -le 0) { throw '阶段分片清单不完整。' }
+                foreach ($shard in $phase.shards) {
+                    $unavailable = $phase.name -eq 'shard_unavailable' -and $shard.id -eq 0
+                    $expected = $(if ($unavailable) { 1 } else { $ShardingMixOperations })
+                    foreach ($kind in @('shared_store_write', 'actor_state_save', 'ownership_check')) {
+                        $series = $shard.series.$kind
+                        if ($series.latency_nanoseconds.Count -ne $expected -or $series.confirmed + $series.unknown + $series.failed -ne $expected -or
+                            ($unavailable -and $series.confirmed -ne 0) -or (-not $unavailable -and $series.confirmed -lt 1) -or
+                            ($kind -eq 'ownership_check' -and $series.unknown -ne 0)) {
+                            throw "阶段 $($phase.name) 分片 $($shard.id) $kind 缺少完整样本与真实进展。"
+                        }
+                    }
+                }
+            }
+            foreach ($recovery in $report.recoveries) {
+                if ($recovery.shard -ne 0 -or $recovery.seconds -le 0) { throw '分片恢复计时不完整。' }
+            }
+            foreach ($observation in $report.observations) {
+                $expected = $(if ($observation.phase -eq 'shard_unavailable' -and $observation.shard -eq 0) { 'unavailable' } else { 'available' })
+                if ($observation.check.State -ne $expected -or -not $observation.check.Group) {
+                    throw '分片多数派诊断与实际故障状态不符。'
+                }
+            }
+            # 图表直接读取已验证的同一份报告，失败与未知原请求也保留在延迟样本中。
+            $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 24 -Compress)))
+            $chart = @'
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vivid 分片混合与恢复验收</title>
+<style>:root{color-scheme:light dark;font:14px system-ui}body{max-width:1200px;margin:auto;padding:24px}p{line-height:1.7}svg{width:100%;height:auto}text{fill:currentColor;font-size:12px}table{border-collapse:collapse;width:100%}td,th{padding:8px;border-bottom:1px solid #8885;text-align:right}td:first-child,th:first-child{text-align:left}.scroll{overflow:auto}select{padding:8px}</style>
+<h1>分片混合负载与恢复验收</h1><p id="parameters"></p><p>同一进程内真实 TCP/WAL，副本按片独立部署；每片并发共享存储 CAS、Actor 状态保存和归属复核。片零失去多数派时，每类只发送一个请求，其他片实际处理业务。恢复只读核对后继续新操作。有限样本不代表容量上限、P99、真实地域或物理断电结论。</p>
+<label>图表 <select id="measure"><option value="median">原请求中位延迟 ms</option><option value="confirmed">确认吞吐 次/秒</option></select></label><div id="chart"></div><div class="scroll"><table><thead><tr><th>阶段 / 分片 / 操作</th><th>样本</th><th>确认</th><th>未知</th><th>失败</th><th>核对</th><th>最小 ms</th><th>中位 ms</th><th>最大 ms</th></tr></thead><tbody id="rows"></tbody></table></div><h2>恢复</h2><div id="recovery"></div><h2>资源</h2><p>自然堆采样，未主动GC；disk_other_bytes 为副本目录中除 WAL 外的文件总量，含独立快照、锁文件及临时文件。不把压缩后 WAL 下降解释为总磁盘占用下降。</p><div class="scroll"><table><thead><tr><th>阶段</th><th>堆 MiB</th><th>堆对象</th><th>goroutine</th><th>WAL MiB</th><th>其他磁盘 MiB</th></tr></thead><tbody id="resources"></tbody></table></div>
+<script>const r=JSON.parse(atob('__PAYLOAD__')),kinds=['shared_store_write','actor_state_save','ownership_check'],colors=['#4788ef','#dc8534','#32aa83'],median=a=>{const s=[...a].sort((a,b)=>a-b);return s.length%2?s[s.length>>1]:(s[s.length/2-1]+s[s.length/2])/2},fix=n=>Number(n).toFixed(3),rows=r.phases.flatMap(p=>p.shards.flatMap(s=>kinds.map((k,i)=>({phase:p,shard:s,kind:k,s:s.series[k],color:colors[i]}))));document.getElementById('parameters').textContent=`${r.shards} 片 × ${r.replicas_per_shard} 副本；每片 ${r.records_per_shard} 条 × ${r.value_bytes} 字节，Actor 状态填充 ${r.state_padding_bytes} 字节，每健康阶段每片每类 ${r.operations_per_kind_per_healthy_shard_phase} 次。布局 ${r.layout}。`;
+function draw(){const mode=document.getElementById('measure').value,values=rows.map(x=>mode==='median'?median(x.s.latency_nanoseconds)/1e6:x.s.confirmed/x.phase.seconds),max=Math.max(1,...values);document.getElementById('chart').innerHTML=`<svg viewBox="0 0 1150 ${rows.length*25+10}" role="img" aria-label="逐阶段逐片操作指标">${rows.map((x,i)=>`<text x="0" y="${i*25+18}">${x.phase.name}/${x.shard.id}/${x.kind}</text><rect x="470" y="${i*25+4}" width="${values[i]/max*570}" height="16" fill="${x.color}"/><text x="${475+values[i]/max*570}" y="${i*25+17}">${fix(values[i])}</text>`).join('')}</svg>`}document.getElementById('measure').onchange=draw;draw();document.getElementById('rows').innerHTML=rows.map(x=>{const a=x.s.latency_nanoseconds;return `<tr><td>${x.phase.name}/${x.shard.id}/${x.kind}</td><td>${a.length}</td><td>${x.s.confirmed}</td><td>${x.s.unknown}</td><td>${x.s.failed}</td><td>${x.s.read_checks}</td><td>${fix(Math.min(...a)/1e6)}</td><td>${fix(median(a)/1e6)}</td><td>${fix(Math.max(...a)/1e6)}</td></tr>`}).join('');document.getElementById('recovery').textContent=r.recoveries.map(x=>`${x.name}: ${fix(x.seconds)}s (${x.replicas} replicas; ${x.scope})`).join('；');document.getElementById('resources').innerHTML=r.resources.map(x=>`<tr><td>${x.phase}</td><td>${fix(x.heap_alloc_bytes/2**20)}</td><td>${x.heap_objects}</td><td>${x.goroutines}</td><td>${fix(x.wal_bytes/2**20)}</td><td>${fix(x.disk_other_bytes/2**20)}</td></tr>`).join('');</script></html>
+'@
+            $summary.shardingMixChart = 'sharding-mix-chart.html'
+            $chart.Replace('__PAYLOAD__', $payload) | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory $summary.shardingMixChart)
         }
         if ($Mode -eq 'Sharding') {
             $required = @(

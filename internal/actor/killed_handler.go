@@ -117,6 +117,9 @@ func (h *killedHandler) cleanupIfNotRestarting() {
 	}
 
 	h.ctx.closeEventStream()
+	if receiving, ok := h.ctx.mailbox.(interface{ CloseReceive() }); ok {
+		receiving.CloseReceive()
+	}
 	h.ctx.system.removeActorContext(h.ctx)
 
 	// 通知所有监听者
@@ -188,9 +191,18 @@ func (h *killedHandler) handleRestart() {
 			return virtual.coordinator.validateOwnership(virtual.entry)
 		})
 	}
-	if h.ctx.options.Provider != nil && success {
+	if (virtual != nil || h.ctx.options.Provider != nil) && success {
 		success = h.ctx.restarting.recoverExec(h.ctx.Logger(), "provide actor", true, func() error {
-			actor := h.ctx.options.Provider.Provide()
+			var actor vivid.Actor
+			if virtual != nil {
+				var err error
+				actor, err = virtual.entry.provide()
+				if err != nil {
+					return vivid.ErrorActorSpawnFailed.With(err)
+				}
+			} else {
+				actor = h.ctx.options.Provider.Provide()
+			}
 			if actor == nil {
 				return vivid.ErrorIllegalArgument.WithMessage("actor provider returned nil")
 			}
@@ -246,8 +258,8 @@ func (h *killedHandler) handleRestart() {
 		h.ctx.scheduler.Load().close()
 		// 释放不可用实例的事件订阅，包含失败钩子中新建的登记。
 		h.ctx.closeEventStream()
-		// 虚拟实例不能以僵尸状态占据逻辑身份，后续激活必须重新取得归属。
-		if virtual != nil && virtual.entry.ownership != nil {
+		// 虚拟实例不能以僵尸状态占据逻辑身份；清理后由后续请求重新激活并取得所需归属。
+		if virtual != nil {
 			h.ctx.restarting = nil
 			h.restarting = false
 			h.cleanupIfNotRestarting()

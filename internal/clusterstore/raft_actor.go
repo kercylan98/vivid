@@ -1,6 +1,7 @@
 package clusterstore
 
 import (
+	"encoding/hex"
 	"errors"
 	"maps"
 	"math/rand/v2"
@@ -10,6 +11,7 @@ import (
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/mailbox"
 	"github.com/kercylan98/vivid/internal/remoting"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 var ErrRaftRuntimeClosed = errors.New("raft runtime is closed")
@@ -17,6 +19,7 @@ var ErrRaftRuntimeClosed = errors.New("raft runtime is closed")
 // RaftActorOptions 的 Routes 绑定全部初始登记成员的 NodeID 与通信引用，各成员使用独立 ActorSystem。
 // Create 只用于首次显式创建；同一实例重启时恢复已有 WAL，不自动重建缺失文件。
 type RaftActorOptions struct {
+	Observation          *observability.Observer
 	Placement            *ShardPlacement // 分片运行期配置变更须保持初始地域约束
 	Path                 string
 	Config               RaftConfig
@@ -103,6 +106,7 @@ type raftWriteDone struct {
 // RaftActor 在有界后台操作中串行驱动已登记成员共识，所属邮箱负责准入与状态查询。
 // 串行应用已提交协调命令，不将 Leader 状态当作多数派租约；错误通过状态查询暴露。
 type RaftActor struct {
+	requestStatistics    raftRequestStatistics
 	operations           *raftActorOperations // 仅由所属邮箱访问，与后台共识状态分开
 	opts                 RaftActorOptions
 	storage              *RaftStorage
@@ -209,6 +213,8 @@ func (a *RaftActor) process(ctx raftRuntimeContext, value vivid.Message, admitte
 		a.checkConfigurationWait(ctx)
 	}()
 	switch message := value.(type) {
+	case RaftObservationRequest:
+		ctx.Reply(a.observation(message.NodeID))
 	case RaftRuntimeLearnerPreparationRequest:
 		a.replyLearnerPreparation(ctx, ctx.Sender(), a.learnerPreparationStatus(message.ID), message.public)
 	case RaftRuntimeBootstrapRequest:
@@ -313,6 +319,15 @@ func (a *RaftActor) start(ctx raftRuntimeContext) {
 	var storage raftNodeStorage = a.storage
 	if provider, ok := ctx.System().(vivid.MetricsProvider); ok && provider.IsMetricsEnabled() {
 		storage = newRaftStorageMetrics(storage, provider.Metrics())
+	}
+	if a.opts.Observation.Enabled() {
+		group, _ := RaftControlGroup(a.opts.Config)
+		if collector, ok := storage.(*raftStorageMetrics); ok {
+			collector.observation = a.opts.Observation
+			collector.group, collector.pressureID = group, hex.EncodeToString(group[:])
+		} else {
+			storage = &raftStorageMetrics{raftNodeStorage: storage, observation: a.opts.Observation, group: group, pressureID: hex.EncodeToString(group[:])}
+		}
 	}
 	a.node, err = newRaftNode(storage)
 	if err == nil {
@@ -646,7 +661,19 @@ func (a *RaftActor) apply(ctx raftRuntimeContext) {
 			a.appliedLearnerPreparation(entry, result)
 		}
 	}
+	var observationStarted time.Time
+	if a.opts.Observation.Enabled() {
+		observationStarted = time.Now()
+	}
 	store, err := replayRaftStore(a.node, a.store, applied)
+	if !observationStarted.IsZero() {
+		outcome, reason := observability.OutcomeOK, observability.ReasonNone
+		if err != nil {
+			outcome, reason = observability.OutcomeError, observability.ReasonUnavailable
+		}
+		group, _ := RaftControlGroup(a.opts.Config)
+		a.opts.Observation.Record(observability.Event{Group: group, Kind: observability.KindStore, Phase: observability.PhaseCommit, Outcome: outcome, Reason: reason, Layer: "raft.apply", Duration: time.Since(observationStarted)})
+	}
 	a.store, a.applied = store, store.Index()
 	if err != nil {
 		a.fail(err)

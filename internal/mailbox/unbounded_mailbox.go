@@ -20,6 +20,7 @@ func NewUnboundedMailbox(initialSize int64, handler vivid.EnvelopHandler) *Unbou
 }
 
 type UnboundedMailbox struct {
+	ReceiveState
 	buffer          []vivid.Envelop // 普通消息队列
 	continuationNum atomic.Int32
 	continuations   []vivid.Envelop      // 已在 Actor 异步入口预留额度
@@ -35,15 +36,24 @@ type UnboundedMailbox struct {
 	handler         vivid.EnvelopHandler // 消息处理器
 	paused          uint32               // 是否暂停普通消息处理
 	systemNum       int32                // 系统消息数量
+	observer        QueueObserver        // 可选观测器放在末尾，保持原有消费状态布局
 }
 
 func (m *UnboundedMailbox) Pause() {
+	if m.observer != nil {
+		m.lock.Lock()
+		defer m.lock.Unlock()
+		defer m.pressurePaused()
+	}
 	atomic.StoreUint32(&m.paused, 1)
 }
 
 func (m *UnboundedMailbox) Resume() {
 	m.lock.Lock()
 	atomic.StoreUint32(&m.paused, 0)
+	if m.observer != nil {
+		m.pressurePaused()
+	}
 	start := m.status == idle
 	if start {
 		m.status = processing
@@ -61,6 +71,9 @@ func (m *UnboundedMailbox) IsPaused() bool {
 func (m *UnboundedMailbox) Enqueue(envelop vivid.Envelop) {
 	system := envelop.System()
 	m.lock.Lock()
+	if m.observer != nil {
+		envelop = m.observer.Enqueued(envelop)
+	}
 	start := m.enqueueLocked(envelop, system)
 	m.lock.Unlock()
 	if start {
@@ -78,7 +91,21 @@ func (m *UnboundedMailbox) enqueueLocked(envelop vivid.Envelop, system bool) boo
 	} else {
 		m.buffer = append(m.buffer, envelop)
 	}
+	if m.observer != nil {
+		m.pressureChanged(envelop, 1)
+	}
 
+	return m.scheduleLocked(system)
+}
+
+// enqueueUserLocked 只接纳框架刚创建的普通信封，调用方已持有 lock 且未启用观测。
+func (m *UnboundedMailbox) enqueueUserLocked(envelop vivid.Envelop) bool {
+	m.buffer = append(m.buffer, envelop)
+	return m.scheduleLocked(false)
+}
+
+// scheduleLocked 与入队、恢复共用原状态交接，不改变暂停或异步等待的唤醒规则。
+func (m *UnboundedMailbox) scheduleLocked(system bool) bool {
 	start := m.status == idle && (system || (!m.IsPaused() && !m.asyncSuspended.Load()))
 	if start {
 		m.status = processing
@@ -97,7 +124,11 @@ func (m *UnboundedMailbox) process() {
 			atomic.StoreInt32(&m.systemNum, 0)
 			m.lock.Unlock()
 			for _, envelop := range systemBatch {
-				m.handler.HandleEnvelop(envelop)
+				if m.observer == nil {
+					m.handler.HandleEnvelop(envelop)
+				} else {
+					m.handleObserved(envelop)
+				}
 			}
 			continue
 		}
@@ -118,7 +149,11 @@ func (m *UnboundedMailbox) process() {
 			}
 			m.lock.Unlock()
 			if continuation != nil {
-				m.handler.HandleEnvelop(continuation)
+				if m.observer == nil {
+					m.handler.HandleEnvelop(continuation)
+				} else {
+					m.handleObserved(continuation)
+				}
 				lastContinuation = true
 				continue
 			}
@@ -128,7 +163,11 @@ func (m *UnboundedMailbox) process() {
 			envelop := m.batch[m.batchIndex]
 			m.batch[m.batchIndex] = nil
 			m.batchIndex++
-			m.handler.HandleEnvelop(envelop)
+			if m.observer == nil {
+				m.handler.HandleEnvelop(envelop)
+			} else {
+				m.handleObserved(envelop)
+			}
 			lastContinuation = false
 			continue
 		}

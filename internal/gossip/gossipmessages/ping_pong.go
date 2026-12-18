@@ -31,6 +31,10 @@ func NewPing(clusterName, gossipType string, info *endpoint.Information, memberL
 
 // Ping 表示 gossip 请求：发送方用其视图（Info + MemberList + Version）向对端交换并请求对端视图。
 type Ping struct {
+	Lightweight   bool                         // 摘要交换不携带完整成员表
+	Digest        [32]byte                     // 完整视图的确定性摘要
+	Revision      uint64                       // 发送方自身状态版本
+	Changes       []Change                     // 最多八条近期成员记录，缺口由可靠全量交换修复
 	ClusterName   string                       // 逻辑集群名称，合并视图前必须完全匹配
 	ProbeSequence uint64                       // 直接往返请求序号，0 表示仅交换视图
 	GossipType    string                       //  gossip 类型，用于区分不同的 gossip 消息
@@ -64,8 +68,15 @@ type Pong struct {
 	Version       *versionvector.VersionVector
 }
 
+// Change 将成员记录与其版本绑定，不能单独导入版本。
+type Change struct {
+	Info     *endpoint.Information
+	Revision uint64
+}
+
 // PongAck 在视图一致时只确认本次直接请求，不携带成员视图或加入确认。
 type PongAck struct {
+	Digest        [32]byte
 	ClusterName   string
 	ProbeSequence uint64
 	ProbeOriginID string

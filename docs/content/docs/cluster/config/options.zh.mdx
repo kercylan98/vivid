@@ -28,6 +28,7 @@ description: ActorSystemClusterOptions 的可用配置、默认值与调用方�
 | **WithActorSystemClusterLaunchDelay** | `time.Duration` | 随机 50–999ms | 启动 Gossip 前的延迟，分散节点同时启动的压力 |
 | **WithActorSystemClusterGossipInterval** | `time.Duration` | 200ms | 周期交换成员视图与本地稳定采样的间隔，应设置为正值 |
 | **WithActorSystemClusterGossipPeersCount** | `int` | 5 | 每轮 Gossip 选取的目标数量，应设置为正值 |
+| **WithActorSystemClusterGossipUDP** | `*ClusterGossipUDPOptions` | 禁用（`nil`） | 认证 UDP 摘要和有界增量；加入与完整修复仍使用 Remoting |
 | **WithActorSystemClusterGracefulShutdownTimeout** | `time.Duration` | 10s | 集群 Actor 多阶段退出的等待超时 |
 
 名称须为 1–128 字节的有效 UTF-8，不含空白或控制字符，区分大小写，不自动裁剪或规范化。启动延迟必须非负；Gossip 周期、目标数量、观察并发上限、加入超时、退出超时、探测预算和观察有效期必须为正。种子须为可用的 `host:port` 地址，不能使用通配地址或省略端口。参数无效时 `Start()` 返回错误；仅配置自身种子而未显式 Bootstrap 也会失败。
@@ -35,6 +36,26 @@ description: ActorSystemClusterOptions 的可用配置、默认值与调用方�
 机房标识允许为空，非空时遵循与名称相同的格式限制。它在本次启动内固定，修改需重新创建系统；不同机房仍可属于同名集群，见[多数据中心](/zh/docs/cluster/topology/multi-datacenter)。
 
 协调成员表与集群名称只配置一次；协调存储和虚拟路由都使用这一集群身份。未显式配置 Seeds 时，非本机的协调成员地址同时作为默认发现入口；没有协调成员表时仍沿用原种子行为。详见[协调节点](/zh/docs/cluster/coordination)和[虚拟 Actor 路由](/zh/docs/basics/virtual-actor#跨节点路由)。
+
+## 可选 UDP 交换
+
+稳定期通过摘要交换代替完整成员列表。视图变化时附带有限条近期更新；持续不一致才通过 Remoting 发起限频完整修复。更换传输方式不会改变成员核实规则或虚拟 Actor 归属权限。
+
+启用 UDP 时，向可信集群节点配置同一份随机 32 字节密钥，传入 `ClusterGossipUDPOptions.Key`。从部署的密钥存储加载，不要使用集群名称或用户密码派生。地址必须是 IP 字面量并使用非零端口；绑定允许通配地址，广告地址必须是对端可达的单播地址。留空分别使用 Remoting 本地绑定与广告地址。TCP 和 UDP 可以使用相同数字端口，但网络配置需分别放行。
+
+```go
+vivid.WithActorSystemClusterGossipUDP(&vivid.ClusterGossipUDPOptions{
+    Key:              key, // 应用从密钥存储加载的随机 32 字节密钥。
+    BindAddress:      "0.0.0.0:9100",
+    AdvertiseAddress: "10.0.0.1:9100",
+})
+```
+
+UDP 可逐节点启用；没有有效 UDP 声明的节点仍使用 Remoting。报文使用按启动派生的密钥进行认证加密，绑定集群、发送及接收会话，并检查重放。单包最多 1200 字节，收发队列有界；完整视图和未知成员核实始终走可靠通道。持有共享密钥的节点属于同一信任边界，该机制不提供逐节点权限管理。
+
+UDP 应答不更新公开的 TCP 可达性观察。可靠探测仍周期执行，在默认有效期设置下，被选中的节点至少每秒有一次可靠复核。UDP 失败保留可靠交换；即便 UDP 成功，TCP 故障仍可被观察。调度、排队和网络延迟可能延长观察时间；UDP 无应答不能授权 Actor 接管。
+
+UDP 配置不启用、关闭或降级 Remoting TLS。更换密钥需要重新创建参与节点，不支持在线轮换；单次启动耗尽报文 nonce 安全预算后停止 UDP 并保留可靠交换。测量见[集群运行时测量](/zh/docs/cluster-runtime)，观察语义见[本地可达性](/zh/docs/cluster/runtime/reachability)。
 
 ## 组合配置
 

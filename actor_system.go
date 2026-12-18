@@ -7,6 +7,7 @@ import (
 	"github.com/kercylan98/vivid/internal/sugar"
 	"github.com/kercylan98/vivid/pkg/log"
 	"github.com/kercylan98/vivid/pkg/metrics"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 // ActorSystem 定义了 Actor 系统的核心接口，代表管理所有 Actor 的顶层实体。
@@ -131,6 +132,8 @@ func NewActorSystemOptions(options ...ActorSystemOption) *ActorSystemOptions {
 // 该结构体随着 ActorSystem 的创建流程被逐步填充，所有配置项均应通过 ActorSystemOption 配置函数进行设置。
 // 增加新配置时，只需在此结构体内扩展字段，能够保证向后兼容与良好的扩展性。
 type ActorSystemOptions struct {
+	// Observation 为应用持有的观测器，Stop 不关闭其导出资源。
+	Observation     *observability.Observer
 	RemotingOptions *ActorSystemRemotingOptions
 
 	// Context 指定 ActorSystem 的上下文。
@@ -174,10 +177,8 @@ type ActorSystemOptions struct {
 	// SupervisionStrategy 指定 ActorSystem 默认的监督策略。
 	SupervisionStrategy SupervisionStrategy
 
-	// VirtualActorProviders 指定虚拟 Actor 的提供者。
-	//
-	// 其中 key 为虚拟 Actor 的种类，value 为 VirtualActorProvider。
-	VirtualActorProviders map[string]VirtualActorProvider
+	// VirtualActors 按逻辑种类保存类型化注册，由 WithActorSystemVirtualActor 配置。
+	VirtualActors map[string]VirtualActorRegistration
 
 	// VirtualActorOptions 配置虚拟 Actor 的激活并发、等待容量和空闲钝化。
 	VirtualActorOptions VirtualActorOptions
@@ -187,6 +188,11 @@ type ActorSystemOptions struct {
 
 	// ClusterOptions 指定 ActorSystem 的集群选项。
 	ClusterOptions *ActorSystemClusterOptions
+}
+
+// WithActorSystemObserver 启用独立于 Actor 邮箱的内核观测；nil 或 Off 保持关闭。
+func WithActorSystemObserver(observer *observability.Observer) ActorSystemOption {
+	return func(options *ActorSystemOptions) { options.Observation = observer }
 }
 
 // SystemBasicState 当前 ActorSystem 的基本状态，供控制台等展示；不含集群名称（仅集群有集群名）。
@@ -396,28 +402,6 @@ func WithActorSystemCodec(codec Codec) ActorSystemOption {
 			panic("ActorSystem Codec (WithActorSystemCodec) must not be nil: required for cross-network message serialization or register custom message readers/writers with WithActorSystemMessageRegister.")
 		}
 		opts.RemotingCodec = codec
-	}
-}
-
-// WithActorSystemVirtualActorProvider 返回一个 ActorSystemOption，用于配置虚拟 Actor 的提供者。
-//
-// 参数：
-//   - kind: 虚拟 Actor 的种类。
-//   - provider: 虚拟 Actor 的提供者。
-//
-// 如果 kind 已存在，将会发生 panic。
-func WithActorSystemVirtualActorProvider(kind string, provider VirtualActorProvider) ActorSystemOption {
-	return func(opts *ActorSystemOptions) {
-		if provider == nil {
-			return
-		}
-		if opts.VirtualActorProviders == nil {
-			opts.VirtualActorProviders = make(map[string]VirtualActorProvider)
-		}
-		if _, ok := opts.VirtualActorProviders[kind]; ok {
-			panic("virtual actor provider already exists for kind: " + kind)
-		}
-		opts.VirtualActorProviders[kind] = provider
 	}
 }
 

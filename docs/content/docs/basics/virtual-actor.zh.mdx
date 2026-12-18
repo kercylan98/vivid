@@ -3,7 +3,7 @@ title: 虚拟 Actor
 description: 按逻辑身份激活、钝化和配置跨节点路由
 ---
 
-虚拟 Actor 使用 `(kind, name)` 标识。注册 kind 的 Provider 后，通过 `system.Cluster().VirtualRef(kind, name)` 取得逻辑引用并发送消息；同一系统内同一身份的并发首次投递合并为一次激活，不同身份可以并行初始化。
+虚拟 Actor 使用 `(kind, name)` 标识。通过 `NewVirtualActorKind` 定义 kind，用 `WithActorSystemVirtualActor` 注册工厂，再通过 `kind.Ref(system.Cluster(), key)` 取得逻辑引用；同一系统内同一身份的并发首次投递合并为一次激活，不同身份可以并行初始化。
 
 ```go
 package main
@@ -16,17 +16,18 @@ import (
 )
 
 func main() {
+	counters := vivid.NewVirtualActorKind[string]("counter")
     system := bootstrap.NewActorSystem(
-        vivid.WithActorSystemVirtualActorProvider("counter",
-            vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+        vivid.WithActorSystemVirtualActor(counters,
+            func(name string) (vivid.ActorFN, error) {
                 var count int
                 return vivid.ActorFN(func(ctx vivid.ActorContext) {
                     if increment, ok := ctx.Message().(int); ok {
                         count += increment
-                        ctx.Reply(fmt.Sprintf("%s/%s: %d", kind, name, count))
+                        ctx.Reply(fmt.Sprintf("%s/%s: %d", counters.Kind(), name, count))
                     }
-                })
-            }),
+                }), nil
+            },
         ),
     )
     if err := system.Start(); err != nil {
@@ -34,7 +35,11 @@ func main() {
     }
     defer system.Stop()
 
-    result, err := system.Ask(system.Cluster().VirtualRef("counter", "one"), 1).Result()
+    ref, err := counters.Ref(system.Cluster(), "one")
+    if err != nil {
+        panic(err)
+    }
+    result, err := system.Ask(ref, 1).Result()
     if err != nil {
         panic(err)
     }
@@ -42,15 +47,79 @@ func main() {
 }
 ```
 
-`kind` 和 `name` 不能为空。同一 kind 只能注册一次。Provider 应为每次调用返回新实例，不同身份的初始化可能并行执行。
+`kind` 和 `name` 不能为空。同一 kind 只能注册一次。工厂应为每次调用返回新实例，不同身份的初始化可能并行执行。省略 codec 时使用内置键编码：字符串直接作为逻辑名称，受支持的复合键自动编码。
+
+## 类型化业务键
+
+普通复合身份可直接使用默认键编码，无需编写 Encode 或 Decode 函数：
+
+```go
+type Key struct {
+    TenantID string
+    PlayerID uint64
+}
+
+players := vivid.NewVirtualActorKind[Key]("player.v1")
+config := Config{Greeting: "hello"}
+system := bootstrap.NewActorSystem(
+    vivid.WithActorSystemVirtualActor(players, func(key Key) (*player, error) {
+        return &player{key: key, config: config}, nil
+    }),
+)
+if err := system.Start(); err != nil {
+    return err
+}
+defer system.Stop()
+ref, err := players.Ref(system.Cluster(), Key{TenantID: "tenant:亚洲", PlayerID: 42})
+if err != nil {
+    return err
+}
+_, err = system.Ask(ref, Rename{Name: "Alice"}).Result()
+```
+
+`Config`、`player` 及其业务消息的完整定义见 `go run ./examples/virtual-key`。示例使用本地虚拟 Actor，无需 Remoting 或协调存储；内存中的显示名会在钝化或重启后丢失，需要持久化时使用[状态保存钩子](/zh/docs/basics/virtual-actor#保存与恢复业务状态)。
+
+默认 codec 支持字符串、布尔、有符号与无符号整数、全部字段导出的结构体、数组、切片，以及布尔、字符串或整数键的 map；嵌套值也须符合相同规则。指针、接口、浮点数、递归类型、私有字段，以及实现消息 Codec 的类型会被拒绝，`uintptr` 也不受支持。需要跨平台保持业务结构一致时，应使用明确宽度的整数。
+
+字符串键直接作为逻辑名称，其他支持的键使用带版本的 `vk1_` 前缀与不含填充的 Raw URL base64。map 插入顺序不影响身份；nil 与空切片、map 规范化为同一身份，复合键内的集合也如此，解码不保留二者的区别。编码期间不要修改键中的切片或 map。编码检查类型和资源限制，不推断租户必填、玩家编号为正数等业务规则。
+
+同一 kind 的所有发送和托管节点须使用相同键类型、字段声明顺序及 codec 版本。字段按布局编码，不携带自描述结构；改变字段类型、顺序、编码规则或格式版本，可能改变身份或已有身份的解码含义，应按身份迁移规划，不兼容格式使用新的 kind。完整转义存储键最多 1024 字节，包含 kind、分隔符和编码扩张；即使 Go 类型受支持，较大的键仍可能在 `Ref` 返回错误。
+
+`NewVirtualActorKind` 创建本地描述符，不返回错误。`WithActorSystemVirtualActor` 创建 `ActorSystemOption`，推断具体 Actor 返回类型，不立即调用工厂；kind、codec、键类型或工厂配置无效时，由 `Start` 拒绝。需要提前检查描述符配置时可调用 `players.Validate()`。同一 kind 重复注册会在应用选项时 panic。业务键非法或编码超限时，`Ref` 返回错误；激活或重启时解码、工厂失败则结束本次激活。
+
+各托管节点按 kind 注册一次。闭包捕获本地依赖，框架不会广播注册、配置或依赖对象。只发送消息的节点使用描述符构造引用，无需注册工厂。业务初始值与后续状态变更通过消息或恢复状态传递；创建描述符或取得引用都不会立即激活 Actor。
+
+| API | 用途 |
+|---|---|
+| `players.Kind()` | 返回 kind 字符串，供配置和选址策略使用。 |
+| `players.Validate()` | 按需检查描述符配置。 |
+| `players.Ref(cluster, key)` | 校验并编码键，返回逻辑 `ActorRef` 或错误。 |
+| `vivid.WithActorSystemVirtualActor(players, factory)` | 注册托管工厂；`func(Key) (*player, error)` 可推断两种类型。 |
+| `players.Key(ctx)` | 解码当前键；普通 Actor 或 kind 不匹配时返回错误。 |
+| `activation.Key(players)` | 从匹配的 `VirtualActorActivation` 值副本解码键。 |
+
+两个 `Key` 方法都在每次调用时解码；业务可按需把工厂取得的键保存在 Actor 内。激活值或解码键不代表当前仍持有归属。已编码身份仍可通过底层 `Cluster().VirtualRef(kind, name)` 构造引用。
+
+### 自定义键格式
+
+业务需要特定身份格式，或键类型超出默认 codec 支持范围时，再提供 `VirtualActorKeyCodec`：
+
+```go
+players := vivid.NewVirtualActorKind("player.v1", vivid.VirtualActorKeyCodec[Key]{
+    Encode: encodeKey,
+    Decode: decodeKey,
+})
+```
+
+两项函数都须提供，并保持确定、可逆且无碰撞；所有发送和托管节点使用同一版本。框架校验解码后重新编码的规范形式，不能证明任意业务键都无碰撞。回调须并发安全且不阻塞；Encode 只读且不保留传入键，Decode 返回独立拥有的键，不共享可变缓冲。框架不会为自定义 codec 深拷贝指针或切片，输出仍受逻辑名称和完整存储键限制。
 
 ## 空闲与生命周期
 
 默认空闲 10 分钟后钝化，执行正常的 `OnKill`、子 Actor 收尾和 `OnKilled`。处理中的消息、待处理普通消息以及 Stash 中的消息会阻止自动钝化。业务需要定期工作时可使用 [Scheduler](/zh/docs/basics/scheduler)，其投递同样算作活动。
 
-钝化开始后，新发往逻辑身份的消息等待旧实例完成收尾，再触发新实例；物理 `ctx.Ref()` 只代表当前激活，不能代替长期保存的 `VirtualRef`。`ctx.Name()` 是框架生成的物理名称，业务身份从 Provider 参数取得。
+钝化开始后，新发往逻辑身份的消息等待旧实例完成收尾，再触发新实例；物理 `ctx.Ref()` 只代表当前激活，不能代替长期保存的 `VirtualRef`。`ctx.Name()` 是框架生成的物理名称，业务身份从工厂的键参数或描述符的 `Key(ctx)` 取得。
 
-业务 Actor 的生命周期钩子、Become 和 Stash 保持普通 Actor 语义。物理名称及重启 Provider 由框架管理；重启再次使用原来的 `(kind, name)` 调用虚拟 Provider。
+业务 Actor 的生命周期钩子、Become 和 Stash 保持普通 Actor 语义。物理名称及重启工厂由框架管理；重启解码原逻辑身份，再次调用工厂。
 
 ## 激活身份与业务写入隔离
 
@@ -193,3 +262,26 @@ vivid.VirtualActorRoutingOptions{
 ## 异常退出后的显式恢复
 
 正常故障恢复由会话接管自动推进。人工撤销归属属于运维恢复操作，必须先停止或可靠隔离旧所有者及外部写入，再通过独立工具核对归属；见[协调节点与运维工具](/zh/docs/cluster/coordination)。网络超时、Gossip 不可达或同地址新进程不能代替这一隔离条件。
+
+## 顺序调用
+
+同一逻辑身份的请求需要等待上一条业务应答后再发送时，使用并复用 `VirtualCalls` 句柄。每次调用返回 Future；上一条请求结束后才会发送下一条。
+
+```go
+calls, err := system.Cluster().VirtualCalls("counter", "one",
+    vivid.VirtualCallOptions{Capacity: 32})
+if err != nil {
+    return err
+}
+defer calls.Close()
+
+ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+defer cancel()
+result, err := calls.Call(ctx, increment).Result()
+```
+
+并发调用按同一句柄内的实际接纳顺序处理。不同句柄、普通 Tell/Ask 之间没有共同顺序。业务应答必须表示上一条操作已到达后续请求所需的完成边界；提前应答后继续后台工作，不会让这些后台工作串行执行。
+
+容量包含在途及排队请求，零使用 32，范围为 1–1024。同一系统的所有句柄共享 1024 条待处理请求、1024 个活动调用流的上限。满额立即拒绝。Context 期限覆盖排队、路由及业务应答；未设置期限时使用系统的正数默认 Ask 超时，否则回退到 `DefaultAskTimeout`。Future 结束前保持消息不变。
+
+取消排队请求只拒绝该条请求。取消在途请求或得到未知结果，会永久关闭句柄并拒绝尚未发送的队列。已经发送的操作不能撤回；重新创建句柄前须核对业务结果。系统关闭也会关闭活动调用流。迁移时沿逻辑身份继续调用，不重发结果未知的操作。此能力按业务应答串联请求，不提供持久消息日志或恰好一次执行保证。

@@ -1,10 +1,12 @@
 package virtual_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/kercylan98/vivid/internal/serialization"
 	"github.com/kercylan98/vivid/internal/virtual"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,6 +27,8 @@ func routedMessage() *virtual.RoutedDelivery {
 func TestRoutedDelivery_CodecAndTruncation(t *testing.T) {
 	c, route := routedCodec(t)
 	m := routedMessage()
+	m.ObservationContextValue = observability.TraceContext{TraceID: [16]byte{1}, SpanID: [8]byte{2}, Flags: 1}
+	m.ObservationRequest, m.ObservationMessage = "request", "message"
 	w := serialization.NewWriter()
 	require.NoError(t, c.Encode(w, m))
 	data := w.Bytes()
@@ -72,6 +76,10 @@ func TestRoutedDelivery_ValidationAndSharedBudget(t *testing.T) {
 		func(m *virtual.RoutedDelivery) { m.Sender = "" },
 		func(m *virtual.RoutedDelivery) { m.Message = (*virtual.Identity)(nil) },
 		func(m *virtual.RoutedDelivery) { m.Message = routedMessage() },
+		func(m *virtual.RoutedDelivery) { m.ObservationContextValue.Flags = 2 },
+		func(m *virtual.RoutedDelivery) { m.ObservationContextValue.TraceID[0] = 1 },
+		func(m *virtual.RoutedDelivery) { m.ObservationRequest = strings.Repeat("x", 257) },
+		func(m *virtual.RoutedDelivery) { m.ObservationMessage = "bad\nmessage" },
 	} {
 		m := routedMessage()
 		change(m)
@@ -92,13 +100,13 @@ func TestRoutedDelivery_ValidationAndSharedBudget(t *testing.T) {
 	require.NoError(t, route.Decode(reader, &decoded))
 	require.Error(t, route.Decode(reader, &decoded))
 	// 非法 header 在调用业务解码器前拒绝。
-	bad := serialization.NewWriter().Write(uint8(1), [32]byte{}, m.Owner, m.Generation, m.Kind, m.Name, m.Sender)
+	bad := serialization.NewWriter().Write(uint8(2), [32]byte{}, m.Owner, m.Generation, m.Kind, m.Name, m.Sender)
 	require.ErrorIs(t, route.Decode(serialization.NewReader(bad.Bytes()), &decoded), virtual.ErrInvalidRoutedDelivery)
 	reader = serialization.NewReader(data, serialization.DecodeLimits{MaxElements: 95})
 	require.NoError(t, route.Decode(reader, &decoded))
 	require.ErrorIs(t, route.Decode(reader, &decoded), serialization.ErrDecodeLimit)
 	// 手工构造线上嵌套包装，不能依赖正常编码入口的拒绝检查。
-	nested := serialization.NewWriter().Write(uint8(1), m.Group, m.Owner, m.Generation, m.Kind, m.Name, m.Sender)
+	nested := serialization.NewWriter().Write(uint8(2), m.Group, m.Owner, m.Generation, m.Kind, m.Name, m.Sender, false)
 	require.NoError(t, c.Encode(nested, m))
 	require.ErrorIs(t, route.Decode(serialization.NewReader(nested.Bytes()), &decoded), virtual.ErrInvalidRoutedDelivery)
 }

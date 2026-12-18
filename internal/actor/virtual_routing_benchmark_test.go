@@ -44,7 +44,7 @@ func benchmarkVirtualRouteTCPAdmission(b *testing.B, routed, cold bool) {
 	require.NoError(b, listener.Close())
 	business := NewSystem(vivid.WithActorSystemRemoting(businessAddress),
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				virtualReply(ctx)
 				if _, ok := ctx.Message().(*Ref); ok {

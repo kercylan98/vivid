@@ -48,11 +48,33 @@ Remoting uses TCP. A successful `Start()` means the local listener was created. 
 
 A listener does not establish remote reachability, cluster membership, or business readiness. Deployment probes should check the service's actual requirements.
 
-If both peers send their first message simultaneously, the framework selects a connection before completing the handshake and continues reusing healthy connections. `ves.RemotingInboundConnectionEstablishedEvent` is published once an inbound session is usable. It confirms transport establishment, not cluster joining or business readiness.
+If both peers send their first message simultaneously, the framework selects one connection for each channel before completing the handshake and continues reusing healthy connections. `ves.RemotingInboundConnectionEstablishedEvent` is published once an inbound session is usable. It confirms transport establishment, not cluster joining or business readiness.
 
 A returning `Tell`, a TCP write, or an established connection does not mean the remote Actor processed the message. Disconnections can lose messages. Use business acknowledgments for important operations and handle duplicates when retrying. An `Ask` timeout does not prove that the remote operation did not execute.
 
 Inbound handshakes are read concurrently with a concurrency limit, so one silent peer does not block subsequent connections. Admission pauses when full and resumes as slots become available. Stopping Remoting cancels unfinished dials and closes connections awaiting handshake. Closure notifications for established connections are attempted with a time limit; pending message delivery is not guaranteed.
+
+## Connections and ordering
+
+Each remote address keeps up to **four active business TCP connections and one separate active control connection**, created as needed. Simultaneous dialing can briefly create additional candidate sockets before arbitration; this is not a bound on instantaneous socket count. Outbound dials and handshakes share a default system limit of 64, with 1024 channel requests allowed to wait; inbound handshakes have a separate limit of 64. Configure the business connection count on both peers:
+
+```go
+vivid.WithActorSystemRemotingOption(
+    vivid.WithActorSystemRemotingConnectionsPerAddress(4),
+)
+```
+
+The option accepts `1–16`; other values are ignored. The corresponding `ConnectionsPerAddress` struct field uses four for non-positive values and caps larger values at 16. Peers must use the same effective count; a mismatch fails the handshake. Changing the count requires recreating the systems.
+
+The default channels reduce blocking between independent flows at the cost of more connections and scheduling resources. Use one when tail latency or connection count matters more. More channels do not guarantee higher throughput or lower P99; compare the same workload using the [measurement method](/docs/remoting-transport).
+
+The framework selects a business connection from the sender and receiver Actor paths. Temporary Ask reply paths use their owning Actor's path. Sequentially admitted messages for the same sender/receiver pair stay on one healthy connection; different pairs may run in parallel or hash to the same connection. Concurrent callers have no additional ordering guarantee. A single target Actor still processes its mailbox serially.
+
+Channels reconnect independently. There is no global order across channels, reconnections, changed connection counts, or Actor migration. A message already handed to a failed writer has an unknown outcome and is not automatically resent; messages not yet attempted can wait for reconnection. Use application acknowledgments and operation identities when retrying important work. Transport does not provide exactly-once delivery.
+
+Framework system messages, probes, Gossip, and Raft replication use the separate control connection and send queue. Actor business requests and shared-storage operations remain business traffic. Control traffic has reserved admission capacity as described below, so a blocked business TCP connection does not itself block control writes. CPU, network bandwidth, the remote Actor mailbox, and traffic within the control connection are still shared resources; this is not a latency guarantee or an authorization boundary.
+
+Writers drain available messages immediately in batches of at most 32, yielding after reaching 64 KiB at a complete frame boundary. A single larger frame is allowed up to the 4 MiB encoded-envelope limit. Low-volume traffic does not wait for a batch to fill. Local write completion releases send capacity; it is not a remote business acknowledgment.
 
 ## TLS and mutual authentication
 
@@ -188,6 +210,34 @@ The first error is retained and subsequent reads/writes stop. Fields read before
 
 Do not modify input buffers while reading. Decoded strings and byte slices can be used independently. Reader reuses destination slice capacity; use a fresh destination or copy data to preserve old values. Writer.Bytes returns a view of its current buffer, which later writes may change. Reader/Writer instances are not safe for concurrent use.
 
+### Deterministic encoding and write budgets
+
+`NewWriter()` does not impose a deterministic map order. For repeatable output, enable deterministic encoding explicitly:
+
+```go
+writer := vivid.NewWriter(vivid.WriterOptions{
+    Deterministic: true,
+    Limits: vivid.EncodeLimits{
+        MaxDepth:    32,
+        MaxElements: 100_000,
+        MaxBytes:    1 << 20,
+    },
+})
+writer.Write(map[string]int64{"west": 2, "east": 1})
+if err := writer.Err(); err != nil {
+    return err
+}
+data := writer.Bytes()
+```
+
+Deterministic mode orders maps recursively by their encoded key bytes. This is not natural string or numeric order: string encodings include a length prefix, and signed integers retain their big-endian two's-complement representation. The field format is preserved, so the existing Reader needs no option or format change. Struct field layouts and all other input values must also match.
+
+For reflection-encoded map keys, including fields inside composite keys, NaNs return `ErrNonCanonicalMapKey` and floating-point negative zero is normalized to positive zero. Distinct keys with identical encoded bytes are also rejected. Custom MessageCodec implementations remain responsible for deterministic, unambiguous bytes themselves; the framework cannot prove those properties or reorder bytes a callback writes directly.
+
+`EncodeLimits` applies across all writes on one Writer: `MaxDepth` limits nesting; `MaxElements` counts map entries and slice/array elements cumulatively, excluding byte slices; `MaxBytes` limits encoded output bytes, including strings and byte slices. Match budget failures with `errors.Is(err, vivid.ErrEncodeLimit)`. The first error stops subsequent writes, and any bytes already written form an incomplete result that must be discarded. The output byte limit does not bound heap usage, custom-callback allocations, or total process memory.
+
+Zero limit fields are unlimited for ordinary Writers. Deterministic mode fills unspecified depth and element limits with 64 and `1 << 20` respectively; its output byte limit remains unlimited unless configured. Multiple `WriterOptions` values use the last one. Encoding options are local to that Writer; they do not enable deterministic encoding for all Remoting traffic.
+
 ### Decode resource budgets
 
 Reader limits decoding resources by default to constrain nesting and allocations from abnormal input:
@@ -228,7 +278,7 @@ Disconnected endpoints with no pending messages, connections, or retry tasks are
 
 ## Connection retries and dead letters
 
-Each ActorSystem allows **64** concurrent outbound dials and handshakes by default, with another **1024** addresses waiting in queue order. Configure positive values with `WithActorSystemRemotingMaxConcurrentDials` and `WithActorSystemRemotingMaxPendingDials`. Waiting starts no dial task and consumes no retry attempt. Dial and handshake timeouts start after admission; `Ask` timeouts still include queue time.
+Each ActorSystem allows **64** concurrent outbound dials and handshakes by default, with another **1024** channel requests waiting in queue order. All channels share these limits. Configure positive values with `WithActorSystemRemotingMaxConcurrentDials` and `WithActorSystemRemotingMaxPendingDials`. Waiting starts no dial task and consumes no retry attempt. Dial and handshake timeouts start after admission; `Ask` timeouts still include queue time.
 
 When the queue is full, the endpoint's pending messages become dead letters and `ves.RemotingConnectionFailedEvent` is published. Match `errors.Is(event.Error, vivid.ErrorRemotingDialQueueFull)`. This attempt does not retry; a later message can try again. Inbound takeover or endpoint shutdown cancels waiting. Healthy connections reuse transport without consuming a dial slot.
 
@@ -238,12 +288,18 @@ Remote messages reserve capacity before entering the send mailbox, covering ingr
 
 | Option | Default | Scope |
 |---|---|---|
-| `WithActorSystemRemotingMaxPendingEnvelops` | 1024 | One remote address, including all Actors at that address. |
-| `WithActorSystemRemotingMaxTotalPendingEnvelops` | 16384 | All remote addresses in one ActorSystem. |
+| `WithActorSystemRemotingMaxPendingEnvelops` | 1024 | One remote address, across all Actors and channels. |
+| `WithActorSystemRemotingMaxTotalPendingEnvelops` | 16384 | All remote addresses and channels in one ActorSystem. |
 
 Both accept only positive values. Unset or non-positive struct fields use defaults. When full, a new message immediately becomes a dead letter without blocking or triggering a connection retry; existing messages continue. Inspect `ves.RemotingEnvelopSendFailedEvent.Error` with `errors.Is` for `vivid.ErrorRemotingPendingEnvelopsFull` (address) or `vivid.ErrorRemotingTotalPendingEnvelopsFull` (system). If both limits are exceeded, the address error wins. `Tell` does not return the error directly; `Ask` may time out without a reply.
 
+One sixteenth of each limit is reserved for control traffic: **64 per address and 1024 per system** by default. Business traffic is rejected before it consumes that reserve; control traffic remains subject to the full shared limits. Limits below 16 have no reserved slots. Adding connections does not multiply either message limit, and the reservation does not preempt messages already admitted.
+
 Capacity is released after a local write completes or the message fails. Messages awaiting reconnection keep their slots. Shutdown handles remaining messages but does not guarantee delivery; a failure does not prove the remote side did not execute. Limits count messages, not individual object sizes, and do not bound local mailboxes, dead letters, or event subscriber queues. They are not a process memory limit.
+
+### Receive limits
+
+Remote business messages also share receive budgets: 8192 messages / 64 MiB per system and 256 messages / 8 MiB per framework mailbox by default. Capacity stays occupied through queueing and the first callback; full budgets reject new work without blocking the reader. Configuration and the boundaries for custom mailboxes, Stash, and asynchronous work are described in [Backpressure](/docs/basics/backpressure#remote-receive-limits).
 
 ### Retrying connection failures
 

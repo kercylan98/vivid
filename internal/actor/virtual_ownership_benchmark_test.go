@@ -37,7 +37,7 @@ func benchmarkOwnedVirtualActivate(b *testing.B, remote bool) {
 	}
 	control, ref := benchmarkRaftReadSystem(b, options...)
 	options = []vivid.ActorSystemOption{vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(virtualReply)
 		}))}
 	ownerAddress := "owner.example:9000"

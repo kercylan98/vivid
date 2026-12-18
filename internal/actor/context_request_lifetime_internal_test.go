@@ -210,7 +210,7 @@ func TestContext_ShutdownRequestsWaitForChildren(t *testing.T) {
 func TestContext_VirtualShutdownRequestsLifetime(t *testing.T) {
 	system := NewTestSystem(t,
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {})
 		})),
 	)
@@ -287,7 +287,7 @@ func TestContext_VirtualRequestAcrossRestart(t *testing.T) {
 	var delivered atomic.Int32
 	system := NewTestSystem(t,
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			close(entered)
 			<-release
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
@@ -329,7 +329,7 @@ func TestContext_VirtualRequestDefaultTimeout(t *testing.T) {
 	system := NewTestSystem(t,
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
 		vivid.WithActorSystemDefaultAskTimeout(0),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {})
 		})),
 	)

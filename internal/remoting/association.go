@@ -11,6 +11,7 @@ import (
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/serialization"
 	"github.com/kercylan98/vivid/pkg/log"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 type endpointAssociation struct {
@@ -22,9 +23,11 @@ type endpointAssociation struct {
 }
 
 type endpointAssociationPolicy struct {
+	channels          int
 	readTimeout       time.Duration
 	heartbeatInterval time.Duration
 	tlsConfig         *tls.Config
+	observation       *observability.Observer
 }
 
 const (
@@ -34,12 +37,15 @@ const (
 
 func newEndpointAssociationPolicy(opts *vivid.ActorSystemRemotingOptions) endpointAssociationPolicy {
 	policy := endpointAssociationPolicy{
+		channels:          4,
 		readTimeout:       defaultAssociationReadTimeout,
 		heartbeatInterval: defaultAssociationHeartbeatInterval,
 	}
 	if opts == nil {
 		return policy
 	}
+	policy.channels = businessChannels(opts.ConnectionsPerAddress)
+	policy.observation = opts.Observation
 	if opts.ReadTimeout > 0 {
 		policy.readTimeout = opts.ReadTimeout
 	}
@@ -118,13 +124,13 @@ func closeEndpointSession(ctx vivid.ActorContext, address string, target *sessio
 
 func spawnEndpointAssociation(ctx vivid.ActorContext, availableSignal <-chan struct{}, id uint64, session *session, codec *serialization.VividCodec, envelopHandler NetworkEnvelopHandler, policy endpointAssociationPolicy) (*endpointAssociation, error) {
 	readerName := associationActorName("reader", id)
-	readerRef, err := ctx.ActorOf(newEndpointReader(availableSignal, id, session, codec, envelopHandler, ctx.Ref(), policy.readTimeout), vivid.WithActorName(readerName))
+	readerRef, err := ctx.ActorOf(newEndpointReader(availableSignal, id, session, codec, envelopHandler, ctx.Ref(), policy.readTimeout, policy.observation), vivid.WithActorName(readerName))
 	if err != nil {
 		return nil, vivid.ErrorActorSpawnFailed.With(err)
 	}
 
 	writerName := associationActorName("writer", id)
-	writerRef, err := ctx.ActorOf(newEndpointWriter(id, session, codec, ctx.Ref()), vivid.WithActorName(writerName))
+	writerRef, err := ctx.ActorOf(newEndpointWriter(id, session, codec, ctx.Ref(), policy.observation), vivid.WithActorName(writerName))
 	if err != nil {
 		ctx.Kill(readerRef, false, "writer spawn failed")
 		return nil, vivid.ErrorActorSpawnFailed.With(err)

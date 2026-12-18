@@ -14,7 +14,12 @@ var (
 	_ vivid.Mailbox               = (*Future[vivid.Message])(nil)
 )
 
-func NewFuture[T vivid.Message](liaison vivid.ActorLiaison, timeout time.Duration, closer func()) *Future[T] {
+// MessageSender 只允许后台转发消息；运行时可传入已经捕获因果身份的值代理。
+type MessageSender interface {
+	Tell(vivid.ActorRef, vivid.Message)
+}
+
+func NewFuture[T vivid.Message](liaison MessageSender, timeout time.Duration, closer func()) *Future[T] {
 	future := &Future[T]{
 		done:    make(chan struct{}),
 		liaison: liaison,
@@ -45,7 +50,7 @@ type Future[T vivid.Message] struct {
 	closed     atomic.Bool                // 是否已关闭
 	err        error                      // 完成时的错误
 	message    T                          // 完成时的消息
-	liaison    vivid.ActorLiaison         // 关联的 ActorLiaison
+	liaison    MessageSender              // 构造时固定的后台转发入口
 	closer     func()                     // Future 关闭时的回调函数
 	mu         sync.Mutex                 // 保护 forwarders 的并发读写
 	observers  []func(T, error)           // 仅内部登记，不执行用户续接

@@ -11,6 +11,7 @@ import (
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
 	"github.com/kercylan98/vivid/internal/virtual"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 var (
@@ -26,14 +27,15 @@ type virtualRouteBackend interface {
 // virtualRouter 的缓存只提供联系线索，不能代替接收端对归属的多数派复核。
 // 所有工作在调用方执行，不建立后台刷新或逐身份 goroutine。
 type virtualRouter struct {
-	backend    virtualRouteBackend
-	ctx        context.Context
-	placements map[string]string // 无归属时的显式首次入口覆盖；未指定时发现集群成员
-	slots      chan struct{}
-	limit      int
-	mu         sync.Mutex
-	cache      map[virtualKey]*virtualRouteHint
-	recent     list.List
+	observation *observability.Observer
+	backend     virtualRouteBackend
+	ctx         context.Context
+	placements  map[string]string // 无归属时的显式首次入口覆盖；未指定时发现集群成员
+	slots       chan struct{}
+	limit       int
+	mu          sync.Mutex
+	cache       map[virtualKey]*virtualRouteHint
+	recent      list.List
 }
 
 // virtualRouteHint 发布后不再修改归属；迟到失败只撤销实际使用的缓存观察。
@@ -49,6 +51,7 @@ func newVirtualRouter(client *virtualOwnershipClient, capacity, concurrency int,
 		return nil, vivid.ErrorIllegalArgument
 	}
 	r := &virtualRouter{backend: client, ctx: client.control.system.options.Context, slots: make(chan struct{}, concurrency), limit: capacity, cache: make(map[virtualKey]*virtualRouteHint)}
+	r.observation = client.control.system.observer
 	if len(placements) > 0 {
 		r.placements = make(map[string]string, len(placements))
 		for kind, address := range placements {
@@ -87,7 +90,13 @@ func (r *virtualRouter) route(ctx context.Context, key virtualKey, sender vivid.
 }
 
 // routeReserved 使用调用方已预留的并发名额；异步入口必须先预留再启动任务。
-func (r *virtualRouter) routeReserved(ctx context.Context, key virtualKey, sender vivid.ActorRef, message vivid.Message) (virtual.DeliveryStatus, error) {
+func (r *virtualRouter) routeReserved(ctx context.Context, key virtualKey, sender vivid.ActorRef, message vivid.Message) (statusResult virtual.DeliveryStatus, resultErr error) {
+	started := virtualObservationStart(r.observation)
+	if !started.IsZero() {
+		defer func() {
+			recordVirtualObservation(r.observation, ctx, started, observability.PhaseRoute, "virtual.route", statusResult, resultErr)
+		}()
+	}
 	if _, err := clusterstore.VirtualOwnershipKey(key.kind, key.name); err != nil {
 		return 0, err
 	}
@@ -200,7 +209,9 @@ func (r *virtualRouter) resolve(ctx context.Context, key virtualKey) (*virtualRo
 
 // resolveFresh 每次重新读取归属和会话，用于冷路由及未完成迁移；不发送业务消息。
 func (r *virtualRouter) resolveFresh(ctx context.Context, key virtualKey) (clusterstore.VirtualOwnership, bool, error) {
+	started := virtualObservationStart(r.observation)
 	ownership, exists, err := r.backend.lookup(ctx, key)
+	recordVirtualObservation(r.observation, ctx, started, observability.PhaseOwnership, "virtual.lookup", 0, err)
 	if err == nil {
 		err = ctx.Err()
 	}

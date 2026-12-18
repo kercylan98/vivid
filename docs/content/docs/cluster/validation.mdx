@@ -16,16 +16,21 @@ Run from the repository root using PowerShell 7 and Go 1.27:
 | `MultiRegion` | Region-grouped links, delay and jitter, partition, takeover, and return to the preferred region |
 | `StorageMix` | Shared-storage updates, Actor state saves, and ownership checks competing in one consensus group |
 | `Sharding` | Independent groups, regional constraints, per-shard recovery, session isolation, and complete backup |
+| `ShardingMix` | Per-shard mixed load, majority loss, compaction, original-WAL recovery and model auditing |
+| `ShardingExpansion` | Continuous mixed traffic during new-region replica admission, replacement, host drain and recovery |
 | `Race` | Data race detection; requires CGO and a supported C toolchain, also covered by Linux CI |
 
 ```powershell
 ./scripts/validate.ps1 -Mode Acceptance -OutputDirectory ./validation/acceptance
 ./scripts/validate.ps1 -Mode Sharding -OutputDirectory ./validation/sharding
+./scripts/validate.ps1 -Mode ShardingExpansion -ExpansionSeconds 60 -OutputDirectory ./validation/expansion
 ./scripts/validate.ps1 -Mode Load -LoadSeconds 120 -OutputDirectory ./validation/load
 ./scripts/validate.ps1 -Mode MultiRegion -RegionDelayMilliseconds 50 -OutputDirectory ./validation/multiregion
 ```
 
 Fault and load profiles are explicit: the short acceptance does not silently run every extended workload. See [multiple data centers](/docs/cluster/topology/multi-datacenter#verification-before-deployment) for region partition behavior and [capacity policy](/docs/cluster/store#capacity-and-persistence) before changing storage limits.
+
+Use `-TempDirectory <absolute-path>` to choose the disk for build temporary files and test WALs. Without it, the script uses `GOTMPDIR`, falling back to the operating system's temporary directory. In Go 1.27, `GOTMPDIR` also controls `testing.T.TempDir`; changing `TEMP` or `TMP` alone does not move WALs when `GOTMPDIR` is set. The summary records the effective temporary root and build cache; the load report also records actual WAL paths. Disk flush latency affects the workload's progress and failure detection, so compare runs on the intended storage.
 
 ## Shared-storage and Actor workloads
 

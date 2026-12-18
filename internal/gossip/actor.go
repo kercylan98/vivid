@@ -9,6 +9,7 @@ import (
 	"github.com/kercylan98/vivid/internal/gossip/gossipmessages"
 	"github.com/kercylan98/vivid/internal/gossip/versionvector"
 	"github.com/kercylan98/vivid/pkg/log"
+	"github.com/kercylan98/vivid/pkg/metrics"
 )
 
 const (
@@ -65,6 +66,10 @@ type Actor struct {
 	membersChanged      bool                             // 本次合并是否接收了成员更新
 	reachability        *localReachability               // 与成员生命周期独立的本地直接往返观察
 	history             *membershipHistory               // 当前地址实例核实及成员回收，不保留无限墓碑
+	exchange            *exchangeState                   // 有界增量与各当前成员最近确认的摘要
+	udp                 *udpTransport                    // 可选的独立认证数据报传输
+	traffic             *trafficObservation              // 可选的有界逐边操作观测
+	metrics             metrics.Metrics                  // 可选指标，不改变未启用采集时的协议行为
 }
 
 // FixedOptions implements [vivid.FixedOptionActor].
@@ -79,6 +84,10 @@ func (a *Actor) OnPrelaunch(ctx vivid.PrelaunchContext) error {
 	if err := a.initializeSeeds(ctx); err != nil {
 		return err
 	}
+	if provider, ok := ctx.System().(vivid.MetricsProvider); ok && provider.IsMetricsEnabled() {
+		a.metrics = provider.Metrics()
+	}
+	a.traffic = nil
 	a.joinRequest, a.joinError = nil, nil
 	a.joinErrors = nil
 	a.joinIndex, a.stopping = 0, false
@@ -94,6 +103,11 @@ func (a *Actor) OnPrelaunch(ctx vivid.PrelaunchContext) error {
 	a.lastStableSample = time.Time{}
 	a.reachability = newLocalReachability()
 	a.history = newMembershipHistory()
+	a.exchange = nil
+	if a.udp != nil {
+		a.udp.close()
+		a.udp = nil
+	}
 
 	// 注册多阶段终止以支持优雅退出
 	a.phaseKillCompleted = make(chan struct{})
@@ -104,7 +118,17 @@ func (a *Actor) OnPrelaunch(ctx vivid.PrelaunchContext) error {
 	// 创建本节点 Information 并加入本地视图的成员列表
 	a.info = endpoint.NewInformation(ctx.Ref(), time.Now().Add(a.opts.LaunchDelay))
 	a.info.DataCenter = a.opts.DataCenter
+	if a.opts.GossipUDP != nil {
+		udp, err := newUDPTransport(ctx, a.opts.Name, a.info, a.opts.GossipUDP)
+		if err != nil {
+			return err
+		}
+		a.udp = udp
+	}
 	if !a.view.Members().Upsert(a.info) {
+		if a.udp != nil {
+			a.udp.close()
+		}
 		return vivid.ErrorException.WithMessage("prelaunch failed, unexpected error")
 	}
 
@@ -119,8 +143,14 @@ func (a *Actor) OnPrelaunch(ctx vivid.PrelaunchContext) error {
 
 // OnReceive 消息入口：分发 OnLaunch、Ping、Pong 及调度回调（func(vivid.ActorContext)）。
 func (a *Actor) OnReceive(ctx vivid.ActorContext) {
+	if a.opts.ObserveGossipTraffic {
+		defer a.flushTraffic(ctx)
+	}
 	switch m := ctx.Message().(type) {
 	case *vivid.OnLaunch:
+		if a.udp != nil {
+			a.udp.start(ctx.System(), ctx.Ref())
+		}
 		a.onLaunch(ctx)
 	case launchJoin:
 		if m.instanceID == a.info.ID() && !a.stopping && a.info.Status == endpoint.StatusNone {
@@ -139,6 +169,12 @@ func (a *Actor) OnReceive(ctx vivid.ActorContext) {
 		a.onPong(ctx, m)
 	case *gossipmessages.PongAck:
 		a.onPongAck(ctx, m)
+	case udpReady:
+		a.drainUDP(ctx, m)
+	case *vivid.OnKilled:
+		if a.udp != nil && m.Ref != nil && m.Ref.Equals(ctx.Ref()) {
+			a.udp.close()
+		}
 	case *gossipmessages.MembershipRequest:
 		a.onMembershipRequest(ctx, m)
 	case *gossipmessages.MembershipResponse:
@@ -186,6 +222,9 @@ func (a *Actor) onGossipTick(ctx vivid.ActorContext, tick gossipTick, now time.T
 	if tick.instanceID != a.info.ID() || a.info.Status == endpoint.StatusNone || a.info.Status == endpoint.StatusJoining {
 		return
 	}
+	if a.udp != nil {
+		a.count(metrics.GossipUDPDroppedTotalCounter, a.udp.dropped.Swap(0))
+	}
 	a.sampleViewStability(ctx, now)
 	a.pruneMembers(ctx, now)
 	a.onSpreadGossip(ctx, gossipmessages.NewSpreadGossip(gossipmessages.GossipTypeCycleSYNC))
@@ -230,6 +269,10 @@ func (a *Actor) onViewStable(ctx vivid.ActorContext, notification *viewStable) {
 
 // onPing 接收实例成员记录及版本，并回复当前视图。
 func (a *Actor) onPing(ctx vivid.ActorContext, ping *gossipmessages.Ping) {
+	if ping != nil && ping.Lightweight {
+		a.onExchange(ctx, ping)
+		return
+	}
 	if ping == nil || ping.Info == nil || ping.Info.ActorRef == nil || ping.MemberList == nil || ping.Version == nil {
 		return
 	}
@@ -248,6 +291,7 @@ func (a *Actor) onPing(ctx vivid.ActorContext, ping *gossipmessages.Ping) {
 	if !a.validMember(ping.Info) || ping.Version.Get(ping.Info.ID()) == 0 {
 		return
 	}
+	a.recordTraffic(ping.Info.ActorRef.GetAddress(), "receive", "remoting", "ping", ping.GossipType)
 	a.refreshReachability(ctx, time.Now())
 
 	if a.considerMember(ctx, ping.Info, ping.Version) {
@@ -275,6 +319,7 @@ func (a *Actor) onPing(ctx vivid.ActorContext, ping *gossipmessages.Ping) {
 		pong.ProbeSequence, pong.ProbeOriginID = ping.ProbeSequence, ping.Info.ID()
 	}
 	ctx.Reply(pong)
+	a.recordTraffic(ping.Info.ActorRef.GetAddress(), "dispatch", "remoting", "pong", ping.GossipType)
 }
 
 // onPong 接收加入请求或周期同步得到的实例视图。
@@ -288,6 +333,7 @@ func (a *Actor) onPong(ctx vivid.ActorContext, pong *gossipmessages.Pong) {
 	if !a.validMember(pong.Info) || pong.Version.Get(pong.Info.ID()) == 0 {
 		return
 	}
+	a.recordTraffic(pong.Info.ActorRef.GetAddress(), "receive", "remoting", "pong", pong.GossipType)
 	now := time.Now()
 	a.refreshReachability(ctx, now)
 	a.mergePong(ctx, pong)
@@ -322,6 +368,7 @@ func (a *Actor) mergeMember(info *endpoint.Information, version *versionvector.V
 	}
 	isNew := a.view.Members().Upsert(info)
 	a.view.Version().Update(id, remoteVersion)
+	a.recordExchangeChange(info, remoteVersion)
 	a.outboundView = nil
 	if a.reachability != nil && !observableMember(info.Status) {
 		a.reachability.forget(id)
@@ -335,6 +382,9 @@ func (a *Actor) onKill(ctx vivid.ActorContext, _ *vivid.OnKill) {
 		return
 	}
 	a.stopping = true
+	if a.udp != nil {
+		a.udp.close()
+	}
 	if a.history != nil {
 		clear(a.history.pending)
 	}
@@ -411,9 +461,15 @@ func (a *Actor) onSpreadGossip(ctx vivid.ActorContext, spreadGossip *gossipmessa
 	}
 
 	// 避免远程发送序列化过程中被修改
-	ping := a.preparePing(spreadGossip.GossipType)
-
 	for _, peer := range peers {
+		ping := a.prepareExchange(peer, spreadGossip.GossipType)
+		if observe && a.udp != nil && a.sendUDPExchange(ctx, peer, ping, now) {
+			if observe {
+				a.reachability.recordUDPExchange(peer)
+				a.reachability.recordDataCenterSend(peer)
+			}
+			continue
+		}
 		if observe {
 			sequence := a.reachability.begin(peer, a.view.Members(), now, a.opts.ProbeTimeout, a.opts.MaxConcurrentProbes)
 			if sequence != 0 {
@@ -421,11 +477,13 @@ func (a *Actor) onSpreadGossip(ctx vivid.ActorContext, spreadGossip *gossipmessa
 				request := *ping
 				request.ProbeSequence = sequence
 				ctx.Tell(peer, &request)
+				a.recordTraffic(peer.GetAddress(), "dispatch", "remoting", "ping", ping.GossipType)
 				a.reachability.recordDataCenterSend(peer)
 				continue
 			}
 		}
 		ctx.Tell(peer, ping)
+		a.recordTraffic(peer.GetAddress(), "dispatch", "remoting", "ping", ping.GossipType)
 		if observe {
 			a.reachability.recordDataCenterSend(peer)
 		}

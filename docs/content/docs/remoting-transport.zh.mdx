@@ -1,0 +1,32 @@
+---
+title: Remoting TCP 实测
+description: 通过真实 TCP 测量有界并发逻辑流的 Actor 端到端往返
+---
+
+测量在同一进程中创建两个 ActorSystem，通过本地 TCP 通信。源 Actor 发送已注册消息，目标 Actor 核对各流序号并回传原负载，源 Actor 再核对响应。RTT 包含双向编解码、TCP、邮箱调度与消息校验。这是传输负载，不代表网关或业务容量。
+
+## 负载与结果
+
+每条逻辑流至多一个在途请求。分散场景使用不同目标，集中场景共享同一个目标 Actor。负载为 64 B、4 KiB、64 KiB，以及 4 条 64 KiB 流与 60 条 64 B 流混合消息；双向场景由两端同时发起请求。图表保留每次重复采样，表格列出全部场景、实际失败以及已确认请求的 RTT 分位数。所选样本还按负载大小分组显示 RTT，方便单独观察混合负载中的小消息。
+
+<RemotingTransportResults locale="zh" />
+
+各配置只调整业务连接数，控制连接与总待发消息上限保持启用。这些短时闭环负载没有模拟数千客户端、持续突发到达、TLS 开销、真实网络延迟或业务持久化。该负载中的低队列采样不能证明能够承受无限增长的到达速率，应按实际应用与网络重新测量。
+
+堆和工作集观察包含两个 ActorSystem、测量夹具、保留的 RTT 数组及采样开销，不代表框架空闲常驻内存。RTT 是请求与应答的完整往返，不是单向网络延迟。
+
+每次采样先完成各流预热再计时，因此展示的 RTT 对应已建立连接，不包含首次拨号与握手延迟。
+
+## 复现
+
+在仓库根目录使用 PowerShell 7 和 Go 1.27，测量期间不要并行运行构建、测试或剖析：
+
+```powershell
+./scripts/remoting-benchmark.ps1 -Seconds 2 -Samples 3 -MaxProcs 4 `
+  -RemotingOptions '{"ConnectionsPerAddress":4}' -Label four `
+  -OutputDirectory ./validation/remoting-four
+```
+
+单业务连接配置使用 `ConnectionsPerAddress: 1`，并更换输出目录。脚本在启动测量进程前完成编译，记录源码指纹、工具链、完整逐流 RTT、资源样本、进程 CPU 时间及工作集观察。评估改动时保留整个输出目录。CPU 和工作集覆盖包含准备、预热与清理的整个测试进程，场景 RTT 使用更窄的计时范围。
+
+消息顺序、准入额度及未知结果见[远程通讯](/zh/docs/config/remoting#连接与消息顺序)，其他计时范围见[基准测试](/zh/docs/benchmarks)。

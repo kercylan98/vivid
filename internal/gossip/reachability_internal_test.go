@@ -174,7 +174,8 @@ func TestActor_GossipReachabilityBudget(t *testing.T) {
 		assert.Len(t, ctx.sent, 2, "观察额度耗尽也不能阻止原有视图交换")
 		assert.LessOrEqual(t, len(a.reachability.pending), 2)
 		for _, ping := range ctx.sent {
-			assert.Equal(t, 11, len(ping.MemberList.List()))
+			assert.True(t, ping.Lightweight)
+			assert.Nil(t, ping.MemberList)
 		}
 	}
 	// Ping 的关联号应由应答原样返回，远端不使用请求方时间计算预算。

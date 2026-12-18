@@ -27,6 +27,9 @@ func (s *System) validateCoordination() error {
 	localAddress := s.options.ClusterOptions.CoordinationMembers[o.NodeID]
 	if o.Bootstrap != nil {
 		localAddress = o.Bootstrap.Address
+		if o.Bootstrap.DataCenter != "" && o.Bootstrap.DataCenter != s.options.ClusterOptions.DataCenter {
+			return vivid.ErrorIllegalArgument.WithMessage("coordination local data center differs from bootstrap identity")
+		}
 	}
 	local, _ := utils.NormalizeRemoteAddress(localAddress)
 	if local != s.options.RemotingAdvertiseAddress {
@@ -57,7 +60,7 @@ func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 		}
 		config := coordinationInitialConfig(s.options.ClusterOptions, o.NodeID)
 		if bootstrap := o.Bootstrap; bootstrap != nil {
-			config.Bootstrap = &clusterstore.RaftBootstrap{Address: bootstrap.Address, Revision: bootstrap.Revision, Digest: bootstrap.Digest}
+			config.Bootstrap = &clusterstore.RaftBootstrap{Address: bootstrap.Address, DataCenter: bootstrap.DataCenter, Revision: bootstrap.Revision, Digest: bootstrap.Digest}
 			ref, err := NewRef(bootstrap.Address, "/"+coordinationActorName)
 			if err != nil {
 				return vivid.ErrorIllegalArgument.With(err)
@@ -65,7 +68,8 @@ func (c *systemChains) initializeCoordination(s *System) chain.Chain {
 			routes[o.NodeID] = ref
 		}
 		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{
-			Path: o.Path, Config: config,
+			Observation: s.observer,
+			Path:        o.Path, Config: config,
 			Create: o.Create, Routes: routes, HeartbeatInterval: o.HeartbeatInterval, ElectionMin: o.ElectionMin, ElectionMax: o.ElectionMax,
 		})
 		if err != nil {
@@ -226,7 +230,7 @@ func (s *System) initializeShardReplicas() error {
 			}
 			routes[config.NodeID] = ref
 		}
-		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Path: filepath.Join(o.Sharding.Path, "shard-"+strconv.Itoa(id)+".wal"), Config: config, Create: o.Sharding.Create, Routes: routes, Placement: clusterstore.NewShardPlacement(o, index)})
+		driver, err := clusterstore.NewRaftActor(clusterstore.RaftActorOptions{Observation: s.observer, Path: filepath.Join(o.Sharding.Path, "shard-"+strconv.Itoa(id)+".wal"), Config: config, Create: o.Sharding.Create, Routes: routes, Placement: clusterstore.NewShardPlacement(o, index)})
 		if err != nil {
 			return err
 		}

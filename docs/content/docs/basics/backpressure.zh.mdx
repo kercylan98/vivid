@@ -26,6 +26,14 @@ worker, err := system.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
 
 成功入队只表示接纳，处理前终止或副作用失败仍需业务约定。[Ask 超时](/zh/docs/basics/message-delivery) 和远程错误的结果边界保持原有语义，网络丢失拒绝回复时不能据此认定业务未执行。
 
+## 远程接收额度
+
+远程业务消息进入框架邮箱时，默认无界邮箱同样具有接收额度：每系统 8192 条 / 64 MiB，每目标邮箱 256 条 / 8 MiB。通过 `ActorSystemRemotingOptions` 的 `ReceiveCapacity`、`ReceiveMaxBytes`、`ReceiveActorCapacity`、`ReceiveActorMaxBytes` 配置；非正值采用默认值。
+
+消息在排队、虚拟归属复核及首次业务回调期间持续占用额度，重连不会释放仍未消费的请求。满额时立即拒绝新消息，不阻塞网络读取：Ask 收到 `ErrorRemotingReceiveOverloaded`，Tell 产生死信。拒绝回复丢失时，调用方仍只能判断结果未知。框架不隐式重试，也不把该额度当作业务完成确认；上游需要主动减速或停止输入。
+
+字节数按照编码信封计量，不代表解码对象或进程堆大小；解码预算独立生效。本地消息、Stash 保留、回调结束后的异步任务、自定义邮箱及框架控制流量不在此额度内，需要分别限制。配置了有界邮箱的 Actor 还需同时满足邮箱容量限制。
+
 ## 本地检查准入
 
 ```go

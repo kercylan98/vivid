@@ -45,7 +45,7 @@ func decodeAdmissionCheckpoint(data []byte, initial RaftConfig, index uint64) (*
 		}
 		n := uint64(binary.LittleEndian.Uint32(data))
 		data = data[4:]
-		if n < 48+learnerReservationHeader || n > 48+learnerReservationHeader+maxMemberAddressBytes || n > uint64(len(data)) {
+		if n < 48+learnerReservationHeader || n > 48+learnerReservationHeader+maxMemberAddressBytes+maxMemberDataCenterBytes || n > uint64(len(data)) {
 			return nil, ErrInvalidRaftState
 		}
 		r := raftLearnerAdmission{index: binary.LittleEndian.Uint64(data), revision: binary.LittleEndian.Uint64(data[16:]), term: binary.LittleEndian.Uint64(data[24:]), request: binary.LittleEndian.Uint64(data[32:]), applied: binary.LittleEndian.Uint64(data[40:])}

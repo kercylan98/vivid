@@ -65,7 +65,7 @@ func waitVirtualControlReady(t testing.TB, systems ...*System) {
 			result, err := client.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, "virtual-test-ready")
 			return err == nil && result.Record().Err == nil
 		}, 3*time.Second, 10*time.Millisecond)
-		if len(system.options.VirtualActorProviders) > 0 {
+		if len(system.options.VirtualActors) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			err := client.session.ensure(ctx)
 			cancel()
@@ -82,7 +82,7 @@ func TestVirtualCluster_PublicTellAskAndManagedRelease(t *testing.T) {
 	// 协调与业务可同系统托管，公开配置省略组时复制托管组；客户端不注册 Provider。
 	owner := publicVirtualSystem(t, address, testCoordinationOption(o),
 		testVirtualRoutingOption(virtualClusterTestOptions{FirstCandidates: map[string]string{"worker": address}}),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			calls.Add(1)
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				if payload, ok := ctx.Message().(*Ref); ok {
@@ -238,7 +238,7 @@ func TestVirtualCluster_StartupRollbackAndNoFallback(t *testing.T) {
 	}
 	var calls atomic.Int32
 	s := publicVirtualSystem(t, admissionSystemAddress(t), testVirtualRoutingOption(virtualClusterTestOptions{GroupID: "missing", Members: map[uint64]string{1: "127.0.0.1:1"}}),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 			calls.Add(1)
 			return vivid.ActorFN(func(vivid.ActorContext) {})
 		})))
@@ -271,7 +271,7 @@ func TestVirtualCluster_TCPLostAdmissionDoesNotResend(t *testing.T) {
 	var handled atomic.Int32
 	owner := publicVirtualSystem(t, address, testCoordinationOption(o),
 		testVirtualRoutingOption(virtualClusterTestOptions{}),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				if _, ok := ctx.Message().(*Ref); ok {
 					handled.Add(1) // 不回复业务，独立观察准入回执丢失。
@@ -346,7 +346,7 @@ func TestVirtualCluster_PublicThreeNodeLeaderChange(t *testing.T) {
 	var handled atomic.Int32
 	owner := publicVirtualSystem(t, n.backends[4], vivid.WithActorSystemRemoting(n.backends[4], address),
 		testVirtualRoutingOption(virtualClusterTestOptions{GroupID: "runtime", Members: members}),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
 				if _, ok := ctx.Message().(*Ref); ok {
 					handled.Add(1)
@@ -361,6 +361,8 @@ func TestVirtualCluster_PublicThreeNodeLeaderChange(t *testing.T) {
 	for _, s := range []*System{n.systems[1], n.systems[2], n.systems[3], owner, caller} {
 		require.NoError(t, s.clusterReady(5*time.Second).Wait())
 	}
+	// 成员加入完成后，另行确认两个业务入口的控制链路与宿主会话；不重试任何业务投递。
+	waitVirtualControlReady(t, owner, caller)
 	identity := caller.Cluster().VirtualRef("worker", "one")
 	first, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)

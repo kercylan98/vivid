@@ -51,10 +51,12 @@ func TestActor_GossipProbeIndependentBudgets(t *testing.T) {
 				for round := range 7 {
 					ctx.sent = nil
 					a.onSpreadGossip(ctx, spread)
-					require.Len(t, ctx.sent, min(budget.send, 7), "即使观察额度已满，也按原发送额度交换完整视图")
+					require.Len(t, ctx.sent, min(budget.send, 7), "即使观察额度已满，也按原发送额度交换摘要")
 					require.Len(t, a.reachability.pending, min((round+1)*budget.send, budget.probe, 7), "观察并发可跨多轮积累，且不依赖单轮发送上限")
 					for _, send := range ctx.sent {
-						assert.Len(t, send.ping.MemberList.List(), 7, "关联额度不影响成员视图传播")
+						assert.True(t, send.ping.Lightweight)
+						assert.Nil(t, send.ping.MemberList)
+						assert.Equal(t, a.currentOutboundView().digest, send.ping.Digest, "关联额度不影响视图摘要传播")
 					}
 					for address, probe := range a.reachability.pending {
 						if old, exists := waiting[address]; exists {

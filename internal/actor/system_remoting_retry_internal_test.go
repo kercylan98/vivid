@@ -71,7 +71,7 @@ func TestSystem_RemotingStaleRetryNotification(t *testing.T) {
 			const delay = 150 * time.Millisecond
 			system := NewSystem(
 				vivid.WithActorSystemRemoting(address),
-				vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingReconnect(2, delay, 2*delay, 2, false)),
+				vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingConnectionsPerAddress(1), vivid.WithActorSystemRemotingReconnect(2, delay, 2*delay, 2, false)),
 				vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError), log.WithErrorStack(false))),
 			)
 			defer func() {
@@ -115,7 +115,7 @@ func TestSystem_RemotingStaleRetryNotification(t *testing.T) {
 				require.NoError(t, err)
 				defer conn.Close()
 				require.NoError(t, conn.SetDeadline(time.Now().Add(time.Second)))
-				require.NoError(t, (&remoting.Handshake{AdvertiseAddr: listener.Addr().String()}).Send(conn))
+				require.NoError(t, (&remoting.Handshake{AdvertiseAddr: listener.Addr().String(), Channels: 1}).Send(conn))
 				require.NoError(t, new(remoting.Handshake).Wait(conn))
 				frame, err := remoting.ReadFrame(conn, nil, remoting.FrameReadLimits{MaxDataLen: 4096})
 				require.NoError(t, err)

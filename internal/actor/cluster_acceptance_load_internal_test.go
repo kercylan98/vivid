@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"weak"
@@ -71,7 +72,7 @@ func (acceptanceLoadCodec) Decode(r *vivid.Reader) (any, error) {
 	}
 }
 
-func acceptanceLoadSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, options virtualClusterTestOptions, provider vivid.VirtualActorProvider) *System {
+func acceptanceLoadSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, options virtualClusterTestOptions, provider virtualTestFactory) *System {
 	t.Helper()
 	// 与 newFailoverSystem 使用相同 TCP 故障代理；业务 Codec 必须在启动前安装。
 	return newRemoteControlSystemAt(t, n, id, nil, func(s *System) {
@@ -79,7 +80,7 @@ func acceptanceLoadSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, option
 		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterGossipInterval(50 * time.Millisecond))(s.options)
 		s.options.RemotingCodec = acceptanceLoadCodec{}
 		if provider != nil {
-			s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": provider}
+			s.options.VirtualActors = map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", provider)}
 		}
 		s.virtualCoordinator.clusterError = s.initializeVirtualCluster()
 	})
@@ -189,6 +190,7 @@ type acceptanceLoadReport struct {
 	Phases              map[string]acceptanceLoadCounts `json:"phases"`
 	Samples             []acceptanceLoadSample          `json:"samples"`
 	LastErrors          []string                        `json:"last_errors"`
+	WALPaths            map[uint64]string               `json:"wal_paths"`
 }
 
 type acceptanceLoadMetrics struct {
@@ -256,8 +258,9 @@ func acceptanceLoadSettings(t *testing.T) (time.Duration, int, int, int64) {
 func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 	duration, actorCount, workers, seed := acceptanceLoadSettings(t)
 	n, members := newFailoverNetwork(t)
+	t.Logf("continuous load WAL paths: %v", n.paths)
 	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: time.Second, HeartbeatInterval: 150 * time.Millisecond, FailureTimeout: 750 * time.Millisecond}
-	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(acceptanceLoadActor) })
+	provider := virtualActorTestFactory(func(string, string) vivid.Actor { return new(acceptanceLoadActor) })
 	hosts := []*System{acceptanceLoadSystem(t, n, 4, options, provider), acceptanceLoadSystem(t, n, 5, options, provider)}
 	caller := acceptanceLoadSystem(t, n, 6, options, nil)
 	for _, host := range hosts {
@@ -266,7 +269,8 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 	waitPlacementMembers(t, caller, hosts[0].Ref().GetAddress(), hosts[1].Ref().GetAddress())
 	metrics := &acceptanceLoadMetrics{phase: "baseline", report: acceptanceLoadReport{
 		DurationSeconds: duration.Seconds(), Actors: actorCount, Workers: workers, Seed: seed,
-		Phases: make(map[string]acceptanceLoadCounts), LastErrors: make([]string, workers),
+		WALPaths: n.paths,
+		Phases:   make(map[string]acceptanceLoadCounts), LastErrors: make([]string, workers),
 	}}
 	started := time.Now()
 	defer func() {
@@ -285,8 +289,10 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 		seq     uint64
 		acked   uint64
 		checks  uint64
+		ready   bool
 	}
 	models := make([]model, actorCount)
+	var readyActors atomic.Int64
 	for i := range models {
 		models[i].ref = caller.Cluster().VirtualRef("worker", fmt.Sprintf("load-%d-%d", seed, i))
 	}
@@ -352,6 +358,10 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 						}
 						m.state, m.pending, m.read = reply.State, nil, false
 						m.checks++
+						if !m.ready && m.acked > 0 {
+							m.ready = true
+							readyActors.Add(1)
+						}
 						metrics.add(phase, func(c *acceptanceLoadCounts) { c.ReadChecks++ })
 						continue
 					}
@@ -425,12 +435,12 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 			time.Sleep(min(250*time.Millisecond, time.Until(deadline)))
 		}
 	}
-	progress := func(before acceptanceLoadCounts) {
+	progress := func(before acceptanceLoadCounts, baseline bool) {
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			checkFailure()
 			_, after := metrics.current()
-			if after.Acked > before.Acked && after.ReadChecks > before.ReadChecks {
+			if after.Acked > before.Acked && after.ReadChecks > before.ReadChecks && (!baseline || readyActors.Load() == int64(actorCount)) {
 				return
 			}
 			if !time.Now().Before(deadline) {
@@ -458,12 +468,13 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 				for id := uint64(1); id <= 3; id++ {
 					t.Logf("load progress diagnosis coordinator=%d status=%+v", id, n.status(t, id))
 				}
-				t.Fatal("故障恢复后业务必须继续确认写入并核对读取")
+				t.Fatalf("业务必须继续确认写入并核对读取: baseline=%v ready_actors=%d/%d", baseline, readyActors.Load(), actorCount)
 			}
 			wait(100 * time.Millisecond)
 		}
 	}
-	progress(acceptanceLoadCounts{})
+	// 每个身份先取得确认写入并完成模型读取，再开始故障；全局首条进展不能代表所有身份已建立基线。
+	progress(acceptanceLoadCounts{}, true)
 	wait(500 * time.Millisecond)
 	sample(true, true)
 	faultRandom := rand.New(rand.NewSource(seed))
@@ -488,7 +499,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 		n.partition()
 		before = metrics.setPhase("host_recovery")
 		sample(true, false)
-		progress(before)
+		progress(before, false)
 		for _, index := range faultRandom.Perm(3) {
 			id := uint64(index + 1)
 			before = metrics.setPhase("coordination_stop")
@@ -521,7 +532,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 			n.leader(t, 1, 2, 3)
 			before = metrics.setPhase("coordination_recovery")
 			sample(true, false)
-			progress(before)
+			progress(before, false)
 			metrics.report.CoordinatorRestarts++
 		}
 		metrics.report.FaultCycles++

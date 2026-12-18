@@ -14,6 +14,8 @@ Actor 系统可选的指标能力用于观察 Actor 数量、失败、重启、�
 
 生命周期指标异步更新，业务应答完成不表示对应指标已处理。默认 Histogram 的 Count、Sum、Min、Max 在同一次观察边界采集；不同指标之间不构成事务快照。Values 仅保留最初最多 1000 个样本，不能据此计算完整分布或当前窗口的分位数。
 
+`messages_processed_total` 同时包含框架内部和应用 Actor 消息，不是业务 TPS。使用 UDP Gossip 时，应将 `gossip_udp_sent_total`、`gossip_udp_bytes_sent_total` 与 Remoting 计数一起考虑，避免遗漏另一种传输的流量。`gossip_udp_received_total` 包含收到的无效数据报，`gossip_udp_validated_total` 只计通过成员和重放检查的报文；有界读取缓冲会截断超长无效报文，字节计数不等于网卡流量。`gossip_udp_dropped_total`、`gossip_udp_replayed_total`、`gossip_udp_reliable_checks_total` 和 `gossip_full_repairs_total` 分别帮助观察丢弃、重放、可靠复核和视图修复，见[集群运行时测量](/zh/docs/cluster-runtime)。
+
 ## Prometheus 抓取
 
 `pkg/metrics/prometheus` 提供标准 text 0.0.4 格式的 `http.Handler`，只在抓取时读取快照。它不自动监听端口、不启动轮询任务，也不登记到全局 Registry。

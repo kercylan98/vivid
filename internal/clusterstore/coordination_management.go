@@ -8,11 +8,12 @@ import (
 )
 
 // CoordinationLearnerRequest 请求 Leader 登记目标地址并预留不可替换的 Learner 身份。
-// Timeout 默认 5 秒且包含排队时间；超时后先查询，再用相同编号和地址继续。
+// Timeout 默认 5 秒且包含排队时间；超时后先查询，再用相同编号、地址和地域继续。
 type CoordinationLearnerRequest struct {
-	ID      uint64
-	Address string
-	Timeout time.Duration
+	ID         uint64
+	Address    string
+	DataCenter string
+	Timeout    time.Duration
 }
 
 // CoordinationLearnerAdmission 等待目标在本任确认指定预留，再提交正式Learner接纳。
@@ -30,8 +31,8 @@ func (r CoordinationLearnerAdmission) Validate() error {
 }
 
 func (r CoordinationLearnerRequest) Validate() error {
-	if r.ID == 0 || r.Timeout < 0 {
-		return vivid.ErrorIllegalArgument.WithMessage("learner preparation requires a nonzero ID and nonnegative timeout")
+	if r.ID == 0 || r.Timeout < 0 || !validMemberDataCenter(r.DataCenter) {
+		return vivid.ErrorIllegalArgument.WithMessage("learner preparation requires a nonzero ID, valid data center and nonnegative timeout")
 	}
 	if _, ok := utils.NormalizeRemoteAddress(r.Address); !ok {
 		return vivid.ErrorIllegalArgument.WithMessage("learner preparation requires a remote address")
@@ -55,6 +56,7 @@ const (
 type CoordinationLearnerPreparation struct {
 	ID, Applied, RegistrationRevision, ReservationRevision uint64
 	Address                                                string
+	DataCenter                                             string
 	Phase                                                  CoordinationLearnerPhase
 	Bootstrap                                              *vivid.CoordinationBootstrap
 }

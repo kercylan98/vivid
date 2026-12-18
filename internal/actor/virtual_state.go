@@ -9,6 +9,7 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 // virtualState 绑定单个实例，不能从可能被下一次激活复用的登记中取归属。
@@ -21,9 +22,10 @@ type virtualState struct {
 	ctx       context.Context
 	active    bool
 	invalid   atomic.Bool
+	observer  *observability.Observer
 }
 
-func (v *virtualCoordinator) restoreVirtualState(entry *virtualActivation, actor vivid.Actor) (*virtualState, error) {
+func (v *virtualCoordinator) restoreVirtualState(entry *virtualActivation, actor vivid.Actor) (_ *virtualState, resultErr error) {
 	target, ok := actor.(vivid.StatefulVirtualActor)
 	if !ok {
 		return nil, nil
@@ -35,12 +37,22 @@ func (v *virtualCoordinator) restoreVirtualState(entry *virtualActivation, actor
 	if !ok {
 		return nil, vivid.ErrorVirtualRouteUnavailable
 	}
+	parentCtx := v.gate.ctx
+	if v.system.observer.Enabled() {
+		parentCtx = virtualObservationContext(parentCtx, entry.observation)
+	}
+	observationCtx, trace, started := beginStoreObservation(v.system.observer, parentCtx)
+	if !started.IsZero() {
+		defer func() {
+			recordStoreObservation(v.system.observer, trace, started, observability.KindVirtual, observability.PhaseRestore, "virtual.state.restore", resultErr)
+		}()
+	}
 	ownership := entry.ownership.value
 	key, err := clusterstore.VirtualStateKey(ownership.Kind, ownership.Name)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(v.gate.ctx, v.gate.timeout)
+	ctx, cancel := context.WithTimeout(observationCtx, v.gate.timeout)
 	defer cancel()
 	result, err := client.control.call(ctx, clusterstore.RaftControlGet, clusterstore.Command{}, key)
 	if err != nil {
@@ -50,7 +62,7 @@ func (v *virtualCoordinator) restoreVirtualState(entry *virtualActivation, actor
 	if err != nil {
 		return nil, err
 	}
-	state := &virtualState{client: client, ownership: ownership, revision: revision, ctx: v.gate.ctx, timeout: v.gate.timeout}
+	state := &virtualState{client: client, ownership: ownership, revision: revision, ctx: v.gate.ctx, timeout: v.gate.timeout, observer: v.system.observer}
 	if err = target.OnRestoreVirtualState(data, state.save); err != nil {
 		return nil, err
 	}
@@ -66,7 +78,15 @@ func (s *virtualState) setActive(active bool) {
 	}
 }
 
-func (s *virtualState) save(data []byte) error {
+func (s *virtualState) save(data []byte) (resultErr error) {
+	// Saver 可由异步任务调用且不携带 Context，不能把同时执行的另一条消息误当成父请求。
+	// 每次保存创建独立链路；本次控制请求和完成结果仍共享该身份。
+	operationCtx, trace, started := beginStoreObservation(s.observer, s.ctx)
+	if !started.IsZero() {
+		defer func() {
+			recordStoreObservation(s.observer, trace, started, observability.KindVirtual, observability.PhaseStateSave, "virtual.state.save", resultErr)
+		}()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.active {
@@ -79,7 +99,7 @@ func (s *virtualState) save(data []byte) error {
 	if err != nil {
 		return vivid.ErrorIllegalArgument.With(err)
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, s.timeout)
+	ctx, cancel := context.WithTimeout(operationCtx, s.timeout)
 	defer cancel()
 	result, err := s.client.control.call(ctx, clusterstore.RaftControlExecute, command, "")
 	if err != nil {

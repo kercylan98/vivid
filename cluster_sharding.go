@@ -19,7 +19,7 @@ type ClusterShardOptions struct {
 // NodeID/Path/Create/Bootstraps 仅描述本地托管，不属于全群目录；零 NodeID 表示只调用。
 type ClusterShardingOptions struct {
 	Shards      []ClusterShardOptions
-	DataCenters map[uint64]string                 // 稳定成员地域声明，允许预声明后续加入的编号
+	DataCenters map[uint64]string                 // 初始成员地域；后续成员通过运维登记地域
 	NodeID      uint64                            // 当前进程托管的稳定成员编号
 	Path        string                            // 各片 WAL 的父目录
 	Create      bool                              // 仅首次创建；恢复不得自动补建丢失副本
@@ -88,6 +88,9 @@ func (o *ClusterShardingOptions) validate(cluster *ActorSystemClusterOptions) er
 			}
 			if _, ok := utils.NormalizeRemoteAddress(bootstrap.Address); !ok {
 				return ErrorIllegalArgument.WithMessage("invalid shard bootstrap address")
+			}
+			if bootstrap.DataCenter != "" && (!utils.IsValidClusterLabel(bootstrap.DataCenter) || bootstrap.DataCenter != cluster.DataCenter) || o.DataCenters[o.NodeID] != "" && o.DataCenters[o.NodeID] != bootstrap.DataCenter {
+				return ErrorIllegalArgument.WithMessage("local data center differs from the shard bootstrap identity")
 			}
 		}
 	}

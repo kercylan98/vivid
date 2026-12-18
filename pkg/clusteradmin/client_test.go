@@ -102,14 +102,13 @@ func TestClient_InvalidAndDisabled(t *testing.T) {
 }
 
 func TestClient_LocalVirtualActorDrain(t *testing.T) {
-	system := bootstrap.NewActorSystem(vivid.WithActorSystemVirtualActorProvider("worker",
-		vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
-			return vivid.ActorFN(func(ctx vivid.ActorContext) {
-				if value, ok := ctx.Message().(string); ok {
-					ctx.Reply(value)
-				}
-			})
-		})))
+	system := bootstrap.NewActorSystem(vivid.WithActorSystemVirtualActor(vivid.NewVirtualActorKind[string]("worker"), func(string) (vivid.Actor, error) {
+		return vivid.ActorFN(func(ctx vivid.ActorContext) {
+			if value, ok := ctx.Message().(string); ok {
+				ctx.Reply(value)
+			}
+		}), nil
+	}))
 	admin, err := clusteradmin.New(system)
 	require.NoError(t, err)
 	cluster := system.Cluster()

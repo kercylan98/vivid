@@ -17,7 +17,7 @@ import (
 )
 
 func recoveryProvider() vivid.ActorSystemOption {
-	return vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	return withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			if _, ok := ctx.Message().(*Ref); ok {
 				ctx.Reply(ctx.Ref())

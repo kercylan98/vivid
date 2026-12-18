@@ -50,6 +50,11 @@ func (b *endpointOutboundBuffer) Peek() vivid.Envelop {
 	return b.items[0]
 }
 
+// Batch 复制有界前缀，父端点可以继续接纳新消息而不与 writer 共享可变切片。
+func (b *endpointOutboundBuffer) Batch() []vivid.Envelop {
+	return append([]vivid.Envelop(nil), b.items[:min(len(b.items), endpointWriteBatchCount)]...)
+}
+
 func (b *endpointOutboundBuffer) Pop() vivid.Envelop {
 	if len(b.items) == 0 {
 		return nil

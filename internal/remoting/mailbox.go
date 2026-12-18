@@ -48,7 +48,7 @@ func (m *Mailbox) Enqueue(envelop vivid.Envelop) {
 		m.admission.reject(envelop, err)
 		return
 	}
-	m.actorLiaison.Tell(m.remotingRef, pending)
+	m.actorLiaison.Tell(m.admission.ingress(pending, m.remotingRef), pending)
 }
 
 func (m *Mailbox) Pause() {}

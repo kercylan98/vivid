@@ -119,6 +119,7 @@ func (a *Actor) tryNextSeed(ctx vivid.ActorContext) {
 	attempt := a.joinAttempt
 	self := ctx.Ref()
 	request := ctx.Ask(a.seeds[index], a.preparePing(gossipmessages.GossipTypeJoin), timeout)
+	a.recordTraffic(a.seeds[index].GetAddress(), "dispatch", "remoting", "ping", gossipmessages.GossipTypeJoin)
 	a.joinRequest = request
 	// 后台仅等待 Future，将结果交回消息线程；不读写成员状态。
 	go func() {
@@ -138,6 +139,9 @@ func (a *Actor) onJoinReply(ctx vivid.ActorContext, reply joinReply) {
 		return
 	}
 	pong, ok := reply.message.(*gossipmessages.Pong)
+	if ok && a.validJoinPong(pong) && pong.ClusterName == a.opts.Name {
+		a.recordTraffic(pong.Info.ActorRef.GetAddress(), "receive", "remoting", "pong", gossipmessages.GossipTypeJoin)
+	}
 	rejected, isRejection := reply.message.(*gossipmessages.JoinRejected)
 	err := reply.err
 	if err == nil {
@@ -160,6 +164,7 @@ func (a *Actor) onJoinReply(ctx vivid.ActorContext, reply joinReply) {
 	if err != nil {
 		remaining := time.Until(a.joinDeadline)
 		if errors.Is(err, vivid.ErrorFutureTimeout) {
+			a.recordTraffic(a.seeds[a.joinIndex].GetAddress(), "timeout", "remoting", "probe", gossipmessages.GossipTypeJoin)
 			if a.joinAttempt < joinAttemptsPerSeed && remaining > 0 {
 				a.tryNextSeed(ctx)
 			} else {

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newExecutionTestSystem(t *testing.T, validate func(context.Context, clusterstore.VirtualOwnership) error, provider vivid.VirtualActorProvider, concurrency int, timeout time.Duration) *System {
+func newExecutionTestSystem(t *testing.T, validate func(context.Context, clusterstore.VirtualOwnership) error, provider virtualTestFactory, concurrency int, timeout time.Duration) *System {
 	t.Helper()
 	owner, err := clusterstore.NewVirtualOwner("owner.example:9000")
 	require.NoError(t, err)
@@ -44,7 +44,7 @@ func TestOwnedVirtual_ExecutionRejectsQueuedSources(t *testing.T) {
 					return clusterstore.ErrVirtualOwnershipConflict
 				}
 				return nil
-			}, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+			}, virtualActorTestFactory(func(string, string) vivid.Actor {
 				prepared := false
 				return vivid.ActorFN(func(ctx vivid.ActorContext) {
 					switch ctx.Message() {
@@ -131,7 +131,7 @@ func TestOwnedVirtual_ExecutionTemporaryFailureAndCleanup(t *testing.T) {
 			return ctx.Err()
 		}
 		return nil
-	}, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	}, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			if _, ok := ctx.Message().(int); ok {
 				executed.Add(1)
@@ -184,7 +184,7 @@ func TestOwnedVirtual_ExecutionConcurrencyAndLateSuccess(t *testing.T) {
 		entered <- struct{}{}
 		<-resume // 模拟后端迟到成功，消费端仍须检查总预算。
 		return nil
-	}, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) }), concurrency, 60*time.Millisecond)
+	}, virtualActorTestFactory(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) }), concurrency, 60*time.Millisecond)
 	var refs []vivid.ActorRef
 	for i := range count {
 		result, err := s.Ask(s.Cluster().VirtualRef("worker", fmt.Sprint(i)), 1).Result()
@@ -234,7 +234,7 @@ func TestOwnedVirtual_ExecutionLateRouteFence(t *testing.T) {
 			<-resume
 		}
 		return nil
-	}, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) }), 1, time.Second)
+	}, virtualActorTestFactory(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) }), 1, time.Second)
 	ref, err := s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Result()
 	require.NoError(t, err)
 	m := waitVirtualMailbox(t, s, "one")
@@ -275,7 +275,7 @@ func TestOwnedVirtual_ExecutionRejectsUnconfirmedLaunch(t *testing.T) {
 			return context.DeadlineExceeded
 		}
 		return nil
-	}, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	}, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			if _, ok := ctx.Message().(*vivid.OnLaunch); ok {
 				launches.Add(1)
@@ -303,7 +303,7 @@ func TestOwnedVirtual_ExecutionKeepsPhaseCleanupButRejectsRestart(t *testing.T) 
 			return clusterstore.ErrVirtualOwnershipConflict
 		}
 		return nil
-	}, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	}, virtualActorTestFactory(func(string, string) vivid.Actor {
 		providers.Add(1)
 		behavior := vivid.Behavior(func(ctx vivid.ActorContext) {
 			switch message := ctx.Message().(type) {

@@ -88,6 +88,12 @@ func (r *Remoting) OnReceive(ctx vivid.ActorContext) {
 }
 
 func (r *Remoting) onLaunch(ctx vivid.ActorContext) {
+	control, err := ctx.ActorOf(&endpointRouter{remoting: r}, vivid.WithActorName("control"))
+	if err != nil {
+		ctx.Failed(vivid.ParseError(err))
+		return
+	}
+	r.admission.setControlRef(control)
 	if _, err := ctx.ActorOf(newAcceptor(r.availableSignal, r.listener, r.endpointManager, r.advertiseAddr, r.codec, r.envelopHandler, r.bufferPolicy, r.retryPolicy, r.associationPolicy), vivid.WithActorName("acceptor")); err != nil {
 		ctx.Failed(vivid.ParseError(err))
 		return
@@ -106,6 +112,20 @@ func (r *Remoting) onEnvelop(ctx vivid.ActorContext, envelop vivid.Envelop) {
 		failOutboundEnvelop(r.envelopHandler, envelop)
 		return
 	}
+	r.routeEnvelop(ctx, envelop)
+}
+
+// endpointRouter 为控制信封提供独立入口邮箱，端点、写入和 TCP 也独立于业务通道。
+// 共享字段只读，关闭由 EndpointManager 与 OutboundAdmission 的锁协调。
+type endpointRouter struct{ remoting *Remoting }
+
+func (r *endpointRouter) OnReceive(ctx vivid.ActorContext) {
+	if envelop, ok := ctx.Message().(vivid.Envelop); ok && outboundEnvelopActive(envelop) {
+		r.remoting.routeEnvelop(ctx, envelop)
+	}
+}
+
+func (r *Remoting) routeEnvelop(ctx vivid.ActorContext, envelop vivid.Envelop) {
 	if err := r.endpointManager.EmitToEndpoint(ctx, envelop, func(address string) (vivid.ActorRef, error) {
 		endpointRef, err := ctx.ActorOf(newEndpoint(r.availableSignal, address, r.endpointManager, r.codec, r.envelopHandler, r.advertiseAddr, r.bufferPolicy, r.retryPolicy, r.associationPolicy))
 		if err != nil {

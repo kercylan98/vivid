@@ -196,10 +196,10 @@ func TestRaftControl_RemoteVirtualFailsClosedAndRecovers(t *testing.T) {
 		require.NoError(t, err)
 		// 激活包含会话初始化、归属提交及验证，不用短超时衡量恢复后的真实 TCP/WAL。
 		require.NoError(t, system.virtualCoordinator.configureOwnership(client, 2*time.Second))
-		system.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		system.options.VirtualActors = map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			providers.Add(1)
 			return vivid.ActorFN(virtualReply)
-		})}
+		}))}
 	})
 	n.partition(4)
 	ref := system.Cluster().VirtualRef("worker", "one")

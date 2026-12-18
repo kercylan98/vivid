@@ -26,6 +26,14 @@ When full:
 
 Enqueue success means admission only. Termination before handling and failed side effects still require application agreements. Existing [Ask timeout](/docs/basics/message-delivery) and remote error semantics apply: losing a rejection reply over the network does not establish that business logic never ran.
 
+## Remote receive limits
+
+Remote business messages entering framework mailboxes have receive budgets even when the target uses the default unbounded mailbox. The defaults are 8192 messages / 64 MiB per system and 256 messages / 8 MiB per target mailbox. Configure `ReceiveCapacity`, `ReceiveMaxBytes`, `ReceiveActorCapacity`, and `ReceiveActorMaxBytes` in `ActorSystemRemotingOptions`; non-positive values select defaults.
+
+Capacity remains occupied through queueing, virtual ownership checks, and the first business callback. Reconnecting does not release queued work. Full budgets reject the new message without blocking the network reader: Ask receives `ErrorRemotingReceiveOverloaded`, while Tell produces a dead letter. A lost rejection reply still leaves the caller with an unknown outcome. There is no implicit retry or business-completion acknowledgment; callers must slow or stop their own input.
+
+Bytes measure encoded envelopes, not decoded object size or total heap usage. Decoding limits remain separate. Local messages, Stash retention, asynchronous work after the callback, custom mailboxes, and framework control traffic are outside this budget. Bound those resources separately. Remote messages to a bounded Actor mailbox must satisfy both limits.
+
 ## Local admission checks
 
 ```go

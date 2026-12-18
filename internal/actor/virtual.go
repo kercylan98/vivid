@@ -15,6 +15,7 @@ import (
 	"github.com/kercylan98/vivid/internal/scheduler"
 	"github.com/kercylan98/vivid/internal/virtual"
 	"github.com/kercylan98/vivid/pkg/log"
+	"github.com/kercylan98/vivid/pkg/observability"
 	"github.com/kercylan98/vivid/pkg/ves"
 )
 
@@ -24,27 +25,43 @@ type virtualKey struct {
 }
 
 type virtualDelivery struct {
-	system    bool
-	sender    vivid.ActorRef
-	recipient vivid.ActorRef
-	message   vivid.Message
-	request   *future.Future[vivid.Message] // Tell 不持有请求；已结束的排队 Ask 不再投递
+	trace                observability.TraceContext
+	requestID, messageID string
+	system               bool
+	sender               vivid.ActorRef
+	recipient            vivid.ActorRef
+	message              vivid.Message
+	request              *future.Future[vivid.Message] // Tell 不持有请求；已结束的排队 Ask 不再投递
 }
 
 type virtualActivation struct {
-	key        virtualKey
-	provider   vivid.ActorProvider
-	mailbox    *virtualMailbox
-	queue      []virtualDelivery
-	creating   bool
-	ownership  *virtualOwnershipState
-	activating []virtualRouteDelivery // 只等待初始化与归属复核，不持有业务消息
+	observation  virtualObservation // 首次触发激活的值身份，后续排队请求不改写
+	key          virtualKey
+	registration vivid.VirtualActorRegistration
+	mailbox      *virtualMailbox
+	queue        []virtualDelivery
+	creating     bool
+	ownership    *virtualOwnershipState
+	activating   []virtualRouteDelivery // 只等待初始化与归属复核，不持有业务消息
 }
 
-func newVirtualActivation(key virtualKey, provider vivid.VirtualActorProvider) *virtualActivation {
-	return &virtualActivation{key: key, provider: vivid.ActorProviderFN(func() vivid.Actor {
-		return provider.Provide(key.kind, key.name)
-	})}
+func newVirtualActivation(key virtualKey, registration vivid.VirtualActorRegistration) *virtualActivation {
+	return &virtualActivation{key: key, registration: registration}
+}
+
+// provide 在首次构造与重启中共用失败边界，保留 panic(error) 的原始原因。
+func (a *virtualActivation) provide() (actor vivid.Actor, err error) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			actor = nil
+			if cause, ok := failure.(error); ok {
+				err = fmt.Errorf("virtual actor provider panicked: %w", cause)
+			} else {
+				err = fmt.Errorf("virtual actor provider panicked (%T)", failure)
+			}
+		}
+	}()
+	return a.registration.Provide(a.key.name)
 }
 
 // virtualCoordinator 只协调本系统的逻辑身份与物理实例，不保存业务 ActorContext 供外部调用。
@@ -88,6 +105,10 @@ func newVirtualCoordinator(system *System) *virtualCoordinator {
 }
 
 func (s *System) dispatchVirtual(system bool, sender, recipient vivid.ActorRef, message vivid.Message, request *future.Future[vivid.Message]) error {
+	return s.dispatchVirtualObserved(system, sender, recipient, message, request, observability.TraceContext{}, "", "")
+}
+
+func (s *System) dispatchVirtualObserved(system bool, sender, recipient vivid.ActorRef, message vivid.Message, request *future.Future[vivid.Message], trace observability.TraceContext, requestID, messageID string) error {
 	if s.virtualCoordinator == nil {
 		return vivid.ErrorVirtualActorProviderNotFound
 	}
@@ -96,9 +117,9 @@ func (s *System) dispatchVirtual(system bool, sender, recipient vivid.ActorRef, 
 		if !ok || identity == nil {
 			return vivid.ErrorIllegalArgument
 		}
-		return s.virtualCoordinatorFor(identity.Kind(), identity.Name()).dispatchCluster(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request})
+		return s.virtualCoordinatorFor(identity.Kind(), identity.Name()).dispatchCluster(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request, trace: trace, requestID: requestID, messageID: messageID})
 	}
-	return s.virtualCoordinator.dispatch(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request})
+	return s.virtualCoordinator.dispatch(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request, trace: trace, requestID: requestID, messageID: messageID})
 }
 
 func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
@@ -110,8 +131,8 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 	if key.kind == "" || key.name == "" {
 		return vivid.ErrorIllegalArgument.WithMessage("virtual actor kind and name are required")
 	}
-	provider := v.system.options.VirtualActorProviders[key.kind]
-	if provider == nil {
+	registration := v.system.options.VirtualActors[key.kind]
+	if registration == nil {
 		return vivid.ErrorVirtualActorProviderNotFound.WithMessage(key.kind)
 	}
 	v.mu.Lock()
@@ -139,7 +160,8 @@ func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
 		if len(v.entries) >= v.options.ActivationLimit {
 			return vivid.ErrorVirtualActivationLimitReached
 		}
-		entry = newVirtualActivation(key, provider)
+		entry = newVirtualActivation(key, registration)
+		entry.observation = virtualObservation{delivery.trace, delivery.requestID, delivery.messageID}
 		v.entries[key] = entry
 		v.waiting = append(v.waiting, entry)
 	}
@@ -190,18 +212,26 @@ func (v *virtualCoordinator) startLocked() {
 
 func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 	var err error
+	started := virtualObservationStart(v.system.observer)
 	defer func() {
 		if fault := recover(); fault != nil {
 			err = vivid.ErrorActorSpawnFailed.With(fmt.Errorf("virtual actor initialization panic: %v", fault))
 		}
 		v.complete(entry, err)
+		if !started.IsZero() {
+			recordVirtualObservation(v.system.observer, virtualObservationContext(v.system.options.Context, entry.observation), started, observability.PhaseActivate, "virtual.create", 0, err)
+		}
 	}()
 	if v.gate != nil {
 		if err = v.claimOwnership(entry); err != nil {
 			return
 		}
 	}
-	actor := entry.provider.Provide()
+	actor, err := entry.provide()
+	if err != nil {
+		err = vivid.ErrorActorSpawnFailed.With(err)
+		return
+	}
 	if actor == nil {
 		err = vivid.ErrorActorSpawnFailed.WithMessage("virtual actor provider returned nil")
 		return
@@ -228,10 +258,9 @@ func (v *virtualCoordinator) create(parent *Context, entry *virtualActivation) {
 			}
 			return nil
 		}
-		// 业务固定选项仍生效；物理名称与重启 Provider 由虚拟激活统一管理。
+		// 业务固定选项仍生效；物理名称由激活管理，重启直接使用逻辑身份绑定的虚拟工厂。
 		initializer.options = append(initializer.options,
 			vivid.WithActorName(fmt.Sprintf("@virtual-%d", actorIncrementId.Add(1))),
-			vivid.WithActorProvider(entry.provider),
 		)
 		initializer.mailboxFactory = func(ctx *Context) vivid.Mailbox {
 			m := &virtualMailbox{coordinator: v, entry: entry, ctx: ctx, state: state, lastActivity: time.Now()}
@@ -403,8 +432,9 @@ type virtualMailbox struct {
 	coordinator  *virtualCoordinator
 	entry        *virtualActivation
 	ctx          *Context
-	state        *virtualState // 仅由邮箱消费者切换；保存句柄绑定当前实例
-	generation   uint64        // 构造期固定，释放或复用激活登记不得改变已发布的代次
+	state        *virtualState               // 仅由邮箱消费者切换；保存句柄绑定当前实例
+	generation   uint64                      // 构造期固定，释放或复用激活登记不得改变已发布的代次
+	validation   *virtualExecutionValidation // 仅缓存固定条件的编码，不缓存多数派确认。
 	pending      int
 	lastActivity time.Time
 	closing      bool
@@ -428,7 +458,11 @@ func (c *Context) VirtualActivation() (vivid.VirtualActorActivation, bool) {
 }
 
 func (m *virtualMailbox) deliverLocked(delivery virtualDelivery) error {
-	return m.enqueueLocked(mailbox.NewEnvelop(delivery.system, delivery.sender, m.ctx.ref, delivery.message))
+	var e vivid.Envelop = mailbox.NewEnvelop(delivery.system, delivery.sender, m.ctx.ref, delivery.message)
+	if m.ctx.observation != nil {
+		e = &observedEnvelop{Envelop: e, trace: delivery.trace, requestID: delivery.requestID, messageID: delivery.messageID}
+	}
+	return m.enqueueLocked(e)
 }
 func (m *virtualMailbox) enqueueLocked(envelope vivid.Envelop) error {
 	counted := !envelope.System()
@@ -449,7 +483,8 @@ func (m *virtualMailbox) enqueueLocked(envelope vivid.Envelop) error {
 	return nil
 }
 func (m *virtualMailbox) TryEnqueue(envelope vivid.Envelop) error {
-	if _, ok := envelope.(*mailbox.Envelop); !ok && !mailbox.IsContinuation(envelope) {
+	_, observed := envelope.(observationCarrier)
+	if _, ok := envelope.(*mailbox.Envelop); !ok && !observed && !mailbox.IsContinuation(envelope) && !mailbox.IsReceived(envelope) {
 		envelope = mailbox.NewEnvelop(envelope.System(), envelope.Sender(), envelope.Receiver(), envelope.Message())
 	}
 	v := m.coordinator
@@ -467,6 +502,9 @@ func (m *virtualMailbox) Enqueue(envelope vivid.Envelop) {
 }
 
 func (m *virtualMailbox) HandleEnvelop(envelope vivid.Envelop) {
+	if mailbox.IsReceived(envelope) {
+		defer mailbox.ReleaseReceived(envelope)
+	}
 	if check, ok := envelope.Message().(*virtualMove); ok {
 		m.prepareMove(check)
 		return

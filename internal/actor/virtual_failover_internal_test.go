@@ -125,14 +125,14 @@ func newFailoverNetwork(t *testing.T) (*raftRuntimeNetwork, map[uint64]string) {
 	return n, members
 }
 
-func newFailoverSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, options virtualClusterTestOptions, provider vivid.VirtualActorProvider) *System {
+func newFailoverSystem(t *testing.T, n *raftRuntimeNetwork, id uint64, options virtualClusterTestOptions, provider virtualTestFactory) *System {
 	t.Helper()
 	return newRemoteControlSystemAt(t, n, id, nil, func(s *System) {
 		testVirtualRoutingOption(options)(s.options)
 		// 故障场景验证收敛，不以五毫秒全量成员传播构造额外负载。
 		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterGossipInterval(50 * time.Millisecond))(s.options)
 		if provider != nil {
-			s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": provider}
+			s.options.VirtualActors = map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", provider)}
 		}
 		s.virtualCoordinator.clusterError = s.initializeVirtualCluster()
 	})
@@ -149,7 +149,7 @@ func TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins(t *te
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	lateWrite := make(chan bool, 1)
-	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	provider := virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch ctx.Message().(type) {
 			case *Ref:
@@ -508,9 +508,9 @@ func TestVirtualFailover_TCPFencedSessionClearsQuiescentRecovery(t *testing.T) {
 		client.session.interval = time.Hour
 		s.virtualCoordinator.options.IdleTimeout = time.Hour
 		s.virtualCoordinator.options.ActivationLimit = 1
-		s.options.VirtualActorProviders = map[string]vivid.VirtualActorProvider{"worker": vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+		s.options.VirtualActors = map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor {
 			return vivid.ActorFN(virtualReply)
-		})}
+		}))}
 	})
 	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1, 3*time.Second).Wait())
 	owner := client.currentOwner()

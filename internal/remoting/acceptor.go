@@ -60,6 +60,7 @@ type acceptHandshakeCompleted struct {
 	seq      uint64
 	conn     net.Conn
 	peerAddr string
+	channel  uint8
 	err      error
 }
 
@@ -80,17 +81,22 @@ func (a *acceptor) onLaunch(ctx vivid.ActorContext) {
 	if a.pendingHandshakes == nil {
 		a.pendingHandshakes = make(map[uint64]*pendingConnection)
 	}
+	ref, system := ctx.Ref(), ctx.System()
+	a.endpointManager.setInboundNotify(func() { system.Tell(ref, acceptConnection{}) })
 	ctx.Tell(ctx.Ref(), acceptConnection{})
 }
 
 func (a *acceptor) onAccept(ctx vivid.ActorContext) {
-	if a.stopping || a.accepting || len(a.pendingHandshakes) >= maxPendingHandshakes {
+	if a.stopping || a.accepting {
+		return
+	}
+	task := a.endpointManager.newInboundConnection()
+	if task == nil {
 		return
 	}
 	a.accepting = true
 	a.acceptAttempt++
 	attempt := a.acceptAttempt
-	task := a.endpointManager.newPendingConnection(0)
 	a.acceptTask = task
 	ctx.Entrust(0, vivid.EntrustTaskFN(func() (vivid.Message, error) {
 		conn, err := a.listener.Accept()
@@ -187,14 +193,15 @@ func (a *acceptor) startHandshake(ctx vivid.ActorContext, conn net.Conn, task *p
 	seq := a.handshakeSeq
 	a.pendingHandshakes[seq] = task
 	ctx.Entrust(0, vivid.EntrustTaskFN(func() (vivid.Message, error) {
-		peerAddr, err := a.doHandshake(conn)
+		request, err := a.doHandshake(conn)
 		if err != nil {
 			task.close()
 		}
 		return &acceptHandshakeCompleted{
 			seq:      seq,
 			conn:     conn,
-			peerAddr: peerAddr,
+			peerAddr: request.AdvertiseAddr,
+			channel:  request.Channel,
 			err:      err,
 		}, nil
 	})).PipeTo(ctx.Ref().ToActorRefs())
@@ -241,7 +248,7 @@ func (a *acceptor) onHandshakeCompleted(ctx vivid.ActorContext, message *acceptH
 	}
 	session := newSession(message.peerAddr, localAddr, conn, sessionRoleInbound)
 	session.pending = task
-	ensureErr := a.endpointManager.emitToAddress(ctx, message.peerAddr, endpointAttachSession{session: session}, func(address string) (vivid.ActorRef, error) {
+	ensureErr := a.endpointManager.emitToAddress(ctx, channelKey(message.peerAddr, message.channel), endpointAttachSession{session: session}, func(address string) (vivid.ActorRef, error) {
 		endpointRef, err := ctx.ActorOf(newEndpoint(a.availableSignal, address, a.endpointManager, a.codec, a.envelopHandler, a.advertiseAddr, a.bufferPolicy, a.retryPolicy, a.associationPolicy))
 		if err != nil {
 			return nil, err
@@ -258,14 +265,17 @@ func (a *acceptor) onHandshakeCompleted(ctx vivid.ActorContext, message *acceptH
 	}
 }
 
-func (a *acceptor) doHandshake(conn net.Conn) (string, error) {
+func (a *acceptor) doHandshake(conn net.Conn) (Handshake, error) {
 	request := &Handshake{}
 	if err := request.Wait(conn); err != nil {
 		if closeErr := closeConnection(conn); closeErr != nil {
-			return "", errors.Join(err, closeErr)
+			return Handshake{}, errors.Join(err, closeErr)
 		}
-		return "", err
+		return Handshake{}, err
+	}
+	if int(request.Channels) != businessChannels(a.associationPolicy.channels) {
+		return Handshake{}, vivid.ErrorRemotingHandshake.WithMessage("remoting channel count mismatch")
 	}
 	// 由 Endpoint 完成连接仲裁后再回复握手，避免对端提前发送的数据随连接替换丢失。
-	return request.AdvertiseAddr, nil
+	return *request, nil
 }

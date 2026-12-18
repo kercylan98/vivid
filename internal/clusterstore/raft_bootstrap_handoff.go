@@ -44,7 +44,7 @@ func (s *Store) reservedRaftBootstrap(initial RaftConfig, id uint64) (RaftConfig
 		return RaftConfig{}, 0, ErrInvalidRaftBootstrap
 	}
 	config.NodeID = id
-	config.Bootstrap = &RaftBootstrap{Address: r.Address, Revision: r.RegistrationRevision, Digest: r.RegistrationDigest}
+	config.Bootstrap = &RaftBootstrap{Address: r.Address, DataCenter: r.DataCenter, Revision: r.RegistrationRevision, Digest: r.RegistrationDigest}
 	return config, record.Revision, nil
 }
 

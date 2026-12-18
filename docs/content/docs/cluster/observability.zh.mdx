@@ -1,0 +1,69 @@
+---
+title: 分片诊断
+description: 定位业务身份、查看副本进度并检查多数派访问
+---
+
+业务继续使用 `Cluster().VirtualRef(kind, name)` 和 `Cluster().Store(namespace)`。诊断与管理程序显式引入 `pkg/clusteradmin`，无需为 ActorSystem 增加额外方法。
+
+## 定位身份或键
+
+```go
+admin, err := clusteradmin.New(system)
+if err != nil {
+    return err
+}
+actorShard, err := admin.LocateActor("order", "order-123")
+if err != nil {
+    return err
+}
+storeShard, err := admin.LocateStore("orders", "order-123")
+```
+
+这些调用只计算固定映射，不激活 Actor、不读取值，也不联络副本。Actor 身份和存储键使用不同映射域，相同文字不保证落在同一片。`Shards()` 列出初始目录、放置策略和初始副本；运行期成员以副本观察为准。
+
+## 区分观察与可用性
+
+```go
+shard, err := admin.Shard(actorShard.ID)
+if err != nil {
+    return err
+}
+observation, err := shard.Observe(time.Second).Result()
+// 确认 err 与 observation.Error 后再使用本地副本样本。
+
+ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+defer cancel()
+check, checkErr := shard.Check(ctx)
+```
+
+`Observe` 要求本地托管该片副本，排队到安全状态边界后采样，可能因持久化等待而超时。它返回独立样本，包括当前成员、副本进度、逻辑容量及已完成请求统计。Follower 对其他副本的复制位置保持未知；Leader 记忆的 Match 也不是实时连接检查。
+
+`Check` 使用所选组已有客户端，独立完成一次多数派读取，纯调用节点也可执行。应同时读取 `State`、`CheckedAt` 和返回错误：
+
+| 结果 | 含义 |
+| --- | --- |
+| `available` | 本次多数派读取在报告的任期和位置成功 |
+| `unavailable` | 本次未能完成，结合错误及副本观察定位 |
+| `unknown` | 无法形成有效结论，例如调用取消或系统停止 |
+
+本地仍显示 Leader 的节点可能已与多数派失联。检查失败不能证明永久失去多数派，也不能授权接管；成功结果不是租约或后续写入许可。不选择 `Shard(id)` 时仍访问控制组，不代表分片 0 或全群汇总。
+
+## 阅读容量与请求统计
+
+共享存储字节和条目与协调数据分别计量，表示状态机逻辑用量，不是堆内存或磁盘占用。额度按片生效，见[容量策略](/zh/docs/cluster/store#容量与持久化)。
+
+读取、写入及归属复核分别记录本副本启动以来的完成次数、错误分类、总耗时和最大耗时。从服务端接纳计时至产生回执，包含排队与共识等待，不含客户端发现和网络传输，不能当作端到端分位数。排队拒绝计入统计，未完成请求不计入完成样本。
+
+## 使用 Console
+
+[Vivid Console](/zh/docs/integrations/console) 提供分片视图、身份或键定位与显式多数派检查。本地管理须连接到预期副本节点的网关；网关不负责部署进程，也不会静默转发写入到 Leader。成员变更应观察其已提交阶段；结果未知时，先查询状态，再决定后续动作。
+
+通过[分片负载与恢复验收](/zh/docs/cluster/sharding-capacity)，验证不可用片能被明确区分，同时看到健康片仍有业务确认进展。
+
+## Gossip 逐边操作观测
+
+使用 `WithActorSystemClusterGossipTrafficObservation(true)` 显式开启，在事件流订阅 `ves.ClusterGossipTrafficEvent{}`。默认关闭；开启后仅聚合目标地址、方向、传输、消息类型和原有传播原因，不记录载荷。每批最多 128 条，至多每秒发布一次；`Dropped` 报告超出条目上限的操作数，下游仍需有界处理。
+
+`dispatch` 表示已交给 Remoting 或 UDP 有界发送队列，不保证已经写入网络或对端收到；`receive` 表示本地完成协议校验；`timeout` 表示直接探测预算耗尽。TCP 探测超时只记录一次，不代表节点已退出。UDP 观察不改变公开可达性判断。
+
+结合 `LocalID`、本地时间窗口和计数识别观测来源；地址不能单独证明远端启动实例身份。启动、停止和批次丢失可能形成观测缺口；这些事件不构成所有 TCP 会话或全网报文的完整清单。

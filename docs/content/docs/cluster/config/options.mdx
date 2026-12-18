@@ -28,6 +28,7 @@ Configure and enable clustering with **WithActorSystemClusterOptions(opts...)**,
 | **WithActorSystemClusterLaunchDelay** | `time.Duration` | Random 50–999ms | Delay before Gossip starts to spread simultaneous startup load |
 | **WithActorSystemClusterGossipInterval** | `time.Duration` | 200ms | Periodic membership exchange and local stability sampling interval; must be positive |
 | **WithActorSystemClusterGossipPeersCount** | `int` | 5 | Gossip targets per round; must be positive |
+| **WithActorSystemClusterGossipUDP** | `*ClusterGossipUDPOptions` | Disabled (`nil`) | Authenticated UDP summaries and bounded changes; joins and full repair still use Remoting |
 | **WithActorSystemClusterGracefulShutdownTimeout** | `time.Duration` | 10s | Waiting timeout for the cluster Actor's staged departure |
 
 The name must be 1–128 bytes of valid UTF-8 without whitespace or control characters. It is case-sensitive and is not trimmed or normalized. Launch delay must be nonnegative. Gossip interval, target count, observation concurrency, join timeout, departure timeout, probe budget, and observation validity must be positive. Seeds must be usable `host:port` addresses with a port and no wildcard host. Invalid settings make `Start()` return an error. Configuring only self as a seed without explicit Bootstrap also fails.
@@ -35,6 +36,26 @@ The name must be 1–128 bytes of valid UTF-8 without whitespace or control char
 A data center ID may be empty; otherwise it follows the name's format restrictions. It is fixed for this startup; changing it requires recreating the system. Different data centers can belong to the same named cluster. See [Multiple data centers](/docs/cluster/topology/multi-datacenter).
 
 Configure the coordination member table and cluster name once; coordination storage and virtual routing use this same identity. Without explicit Seeds, non-local coordination member addresses also serve as default discovery entries. Without a coordination table, normal seed behavior applies. See [Coordination nodes](/docs/cluster/coordination) and [Virtual Actors](/docs/basics/virtual-actor).
+
+## Optional UDP exchange
+
+Stable membership exchanges use a digest instead of a complete member list. A changed view carries bounded recent changes; a persistent mismatch schedules a rate-limited full repair over Remoting. Changing transport does not change membership authority or virtual Actor ownership.
+
+To enable UDP, provision the same random 32-byte secret on trusted cluster nodes and pass it in `ClusterGossipUDPOptions.Key`. Load it from your deployment's secret store; do not derive it from a cluster name or human password. Addresses require IP literals and nonzero ports. Binding permits wildcard addresses; the advertised address must be unicast and reachable by peers. Omitted addresses use the local Remoting bind and advertised addresses, respectively. TCP and UDP can use the same numeric port, but both must be permitted by the network configuration.
+
+```go
+vivid.WithActorSystemClusterGossipUDP(&vivid.ClusterGossipUDPOptions{
+    Key:              key, // Random 32-byte secret loaded by the application.
+    BindAddress:      "0.0.0.0:9100",
+    AdvertiseAddress: "10.0.0.1:9100",
+})
+```
+
+UDP is optional per node; peers without a valid UDP declaration continue using Remoting. Packets are authenticated and encrypted with a per-start derived key, bound to the cluster and source/target sessions, and checked for replay. Packets are limited to 1200 bytes and queues are bounded. Full views and unknown-member verification never move to UDP. All secret holders share trust; this is not per-node authorization.
+
+A UDP response does not renew public TCP reachability. Reliable checks continue at intervals, at least once per second for a selected peer under default validity settings. UDP failure retains reliable exchange; TCP failure remains observable even when UDP works. Probe scheduling, queue contention and network delay can extend observation time. Missing UDP replies do not authorize Actor takeover.
+
+UDP configuration does not enable, disable or downgrade Remoting TLS. Changing the secret requires recreating the participating systems; live key rotation is not provided. Individual startup sessions stop using UDP after their packet nonce budget is exhausted and retain reliable exchange. See [runtime measurements](/docs/cluster-runtime) and [reachability](/docs/cluster/runtime/reachability).
 
 ## Compose configuration
 

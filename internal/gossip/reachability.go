@@ -155,6 +155,13 @@ func (r *localReachability) reset() {
 
 func (a *Actor) refreshReachability(ctx vivid.ActorContext, now time.Time) {
 	if a.reachability != nil && !a.stopping {
+		if a.opts.ObserveGossipTraffic {
+			for peer, probe := range a.reachability.pending {
+				if !now.Before(probe.deadline) && now.Before(probe.deadline.Add(a.opts.ReachabilityTTL)) {
+					a.recordTraffic(peer, "timeout", "remoting", "probe", "")
+				}
+			}
+		}
 		a.reachability.expire(now, a.opts.ReachabilityTTL)
 		a.publishReachabilityChanged(ctx)
 	}

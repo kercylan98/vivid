@@ -103,7 +103,7 @@ func TestOwnedVirtual_UnknownOwnershipRecoversOnlyOnNewRequest(t *testing.T) {
 					current = clusterstore.VirtualOwnership{Kind: previous.Kind, Name: previous.Name, Owner: owner, Generation: generation}
 					return current, nil
 				}
-				system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+				system := newOwnedVirtualSystem(t, backend, time.Second, virtualActorTestFactory(func(string, string) vivid.Actor {
 					providers.Add(1)
 					return vivid.ActorFN(virtualReply)
 				}), vivid.VirtualActorOptions{IdleTimeout: time.Hour, ActivationLimit: 1})
@@ -162,7 +162,7 @@ func TestOwnedVirtual_StopClearsRecoveryEvidence(t *testing.T) {
 				<-ctx.Done()
 				return clusterstore.VirtualOwnership{}, ctx.Err()
 			}}
-			system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+			system := newOwnedVirtualSystem(t, backend, time.Second, virtualActorTestFactory(func(string, string) vivid.Actor {
 				providers.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{})
@@ -252,7 +252,7 @@ func TestOwnedVirtual_DrainReportsUnresolvedOwnership(t *testing.T) {
 		reclaims.Add(1)
 		return clusterstore.VirtualOwnership{}, nil
 	}}
-	system := newOwnedVirtualSystem(t, backend, time.Second, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	system := newOwnedVirtualSystem(t, backend, time.Second, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{})
 	require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("worker", "one"), 1).Wait(), clusterstore.ErrRaftOutcomeUnknown)

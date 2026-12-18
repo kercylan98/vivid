@@ -9,7 +9,7 @@ const (
 	raftCheckpointConfigurationMagic        = "VIVIDSC1"
 	raftCheckpointConfigurationBytes        = 64
 	maxRaftBaseCheckpointConfigurationBytes = raftCheckpointConfigurationBytes + maxRaftMembers*8 + raftConfigurationChangeBytes + maxRaftMembers*8
-	maxRaftCheckpointConfigurationBytes     = maxRaftBaseCheckpointConfigurationBytes + 16 + maxRaftMembers*(4+48+learnerReservationHeader+maxMemberAddressBytes)
+	maxRaftCheckpointConfigurationBytes     = maxRaftBaseCheckpointConfigurationBytes + 16 + maxRaftMembers*(4+48+learnerReservationHeader+maxMemberAddressBytes+maxMemberDataCenterBytes)
 )
 
 // configurationAt 只重放快照位置以内的配置，不复制业务负载，不使用其后的提交或在途进度。

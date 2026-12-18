@@ -5,6 +5,8 @@ description: Query direct round-trip observations of member instances and distin
 
 Diagnostic tools read member `Reachability` through `clusteradmin.Client.Snapshot()` without starting separate probes. Observations reuse existing Gossip round trips and add no separate probe messages; queries only read local results. Lightweight responses for matching views use the same direct-observation validation and do not update members or state versions.
 
+With optional UDP enabled, these public observations still come from reliable Remoting round trips. UDP replies do not refresh them; TCP can be Unreachable while UDP exchanges continue. See [UDP configuration](/docs/cluster/config/options#optional-udp-exchange).
+
 The example requires `github.com/kercylan98/vivid/pkg/clusteradmin`:
 
 ```go

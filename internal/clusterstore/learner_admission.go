@@ -12,7 +12,7 @@ import (
 const (
 	learnerAdmissionMagic    = "VIVIDLA1"
 	learnerAdmissionHeader   = 8 + 8*4 + 4
-	maxLearnerAdmissionBytes = learnerAdmissionHeader + raftConfigurationChangeBytes + maxRaftMembers*8 + learnerReservationHeader + maxMemberAddressBytes
+	maxLearnerAdmissionBytes = learnerAdmissionHeader + raftConfigurationChangeBytes + maxRaftMembers*8 + learnerReservationHeader + maxMemberAddressBytes + maxMemberDataCenterBytes
 )
 
 var ErrRaftLearnerUnconfirmed = errors.New("raft learner reservation has not been confirmed in this term")
@@ -36,7 +36,7 @@ type raftLearnerAdmission struct {
 
 func (r raftLearnerAdmission) encode() []byte {
 	change := r.change.encode()
-	data := make([]byte, 0, learnerAdmissionHeader+len(change)+learnerReservationHeader+len(r.reservation.Address))
+	data := make([]byte, 0, learnerAdmissionHeader+len(change)+learnerReservationHeader+len(r.reservation.Address)+len(r.reservation.DataCenter))
 	data = append(data, learnerAdmissionMagic...)
 	for _, value := range []uint64{r.revision, r.term, r.request, r.applied} {
 		data = binary.LittleEndian.AppendUint64(data, value)
@@ -123,7 +123,7 @@ func checkAdmissionBinding(config RaftConfig, store *Store, r raftLearnerAdmissi
 	if !exists || record.Revision != r.revision || !bytes.Equal(record.Value, r.reservation.encode()) || store.Index() < r.revision {
 		return ErrRaftIdentity
 	}
-	if config.Bootstrap != nil && config.NodeID == r.reservation.ID && (config.Bootstrap.Address != r.reservation.Address || store.Index() < config.Bootstrap.Revision) {
+	if config.Bootstrap != nil && config.NodeID == r.reservation.ID && (config.Bootstrap.Address != r.reservation.Address || config.Bootstrap.DataCenter != r.reservation.DataCenter || store.Index() < config.Bootstrap.Revision) {
 		return ErrRaftIdentity
 	}
 	return nil

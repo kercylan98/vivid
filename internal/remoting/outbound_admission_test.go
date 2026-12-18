@@ -240,7 +240,10 @@ func TestOutboundAdmission_RetryKeepsPermit(t *testing.T) {
 	admission.Stop()
 	// 停止后投递至端点或 Writer 的旧消息不得再编码或拨号。
 	e.onEnvelop(nil, pending)
-	(&endpointWriter{}).onSend(nil, endpointWriterSend{envelop: pending})
+	writerContext := &ownedWriterContext{notices: make(chan vivid.Message, 1)}
+	(&endpointWriter{}).onSend(writerContext, endpointWriterSend{envelop: pending})
+	require.Equal(t, 1, (<-writerContext.notices).(endpointWriterAck).count, "批次跳过已结束项后仍须归还前缀，让端点继续推进")
+	require.Empty(t, admission.pending)
 	(&Remoting{}).onEnvelop(nil, pending)
 }
 

@@ -1,0 +1,74 @@
+---
+title: 在线扩容与节点退出
+description: 登记新副本地域、恢复成员替换流程并检查本机退出条件
+---
+
+副本成员变化时，业务继续使用原有虚拟引用和共享存储命名空间。部署或运维程序显式引入 `pkg/clusteradmin`，操作本地副本；修改需连接当前 Leader。工具不部署远程进程。
+
+## 加入新地域副本
+
+保留原始分片和初始副本声明，在所选分片的 Leader 上登记新编号、广告地址和地域：
+
+```go
+shard, err := admin.Shard(0)
+if err != nil {
+    return err
+}
+prepared, err := shard.PrepareNode(clusteradmin.NodeRequest{
+    ID: 9, Address: "west-3:9101", DataCenter: "west",
+}).Result()
+if err != nil {
+    return err
+}
+```
+
+新编号和地域无需写入初始目录。登记先提交，再提供首次启动凭据。已有编号绑定的地址及地域不可更改，退出后也不复用；不同副本使用新编号。地域标签来自部署声明，不验证物理位置。
+
+通过可信通道传递 `prepared.Bootstrap`。目标使用原始集群声明，配置自己的 `NodeID` 和存储路径、`Bootstraps[0] = prepared.Bootstrap`，以及 `WithActorSystemClusterDataCenter(prepared.DataCenter)`。广告地址和地域须与凭据一致。仅首次启动使用 `Create: true`；保留凭据、WAL 和快照目录，恢复时使用 `Create: false`。
+
+目标启动后调用 `shard.AddNode(9).Result()`，接纳为不投票的 Learner。完整角色变更使用 `ChangeMembers`，迁移副本使用下述替换流程。新投票组仍须满足 `PrimaryDataCenter` 和 `MinDataCenters`。
+
+## 迁移副本
+
+准备目标后声明替换意图：
+
+```go
+intent, err := shard.ReplaceMember(vivid.CoordinationMemberReplacement{
+    OldID: 1, LearnerID: prepared.ID,
+}).Result()
+if err != nil {
+    return err
+}
+```
+
+成功表示意图已经提交。按需启动并接纳目标后，已有协议等待复制进度，提交联合配置并移除旧成员。原 WAL 重启或 Leader 变化后，已提交意图可继续推进。逻辑分片组身份、共享存储版本和 Actor 状态历史保持不变。
+
+通过只读计划查看进度：
+
+```go
+plan, err := shard.PlanMigration(1, prepared.ID, 2*time.Second)
+```
+
+结合 `NextAction`、`Blockers`、`ConfigurationVersion` 与 `ExpectedRevision` 阅读。计划区分准备目标、声明意图、启动接纳、等待追平、等待联合配置、完成、阻塞及观察未知。计划是本地样本，不授权后续修改。请求结果未知后按查询到的实际状态处理，不能因为回执超时就重发管理写入。
+
+每组同时只有一个替换意图；不兼容的并发变更可能使意图失效。取消使用已观察的意图版本，进入联合配置后可能拒绝。不能丢弃失联的旧多数派来建立新多数派。
+
+## 退出整个进程
+
+先迁移本机托管的全部控制及数据副本，再在 Actor 回调之外调用 `admin.DrainVirtualActors(...)`，关闭虚拟准入并释放本地激活。状态保留在分片中，后续访问由其他合格宿主恢复。保留调用方可用的成员发现入口。
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+defer cancel()
+report, err := admin.Retirement(ctx)
+```
+
+报告列出本机各组、残留投票或接收角色、在途配置变更及虚拟排空完成情况。观察未知会阻止 `ReadyToStop`。检查不启动排空或停止进程；`ReadyToStop` 只描述本次框架状态，不终止外部任务，也不锁定后续配置。
+
+新的调用节点保留原分片身份，通过指向存活成员的 Seeds 加入。发现仅提供联络线索，不授予投票资格；已有调用方按需学习新副本。副本扩容与逻辑分片拆分、合并不同，当前不提供后者。
+
+## 带负载验证
+
+显式运行 `ShardingExpansion`，在副本替换、来源重启、宿主排空与目标 WAL 恢复期间持续执行共享存储更新、Actor 状态保存和归属复核。入口见[集群验证](/zh/docs/cluster/validation)，实测图表如下。演练使用本地 TCP 和 WAL，不代表真实跨地域部署。
+
+<ShardingExpansionResults locale="zh" />

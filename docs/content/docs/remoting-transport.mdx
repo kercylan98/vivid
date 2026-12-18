@@ -1,0 +1,32 @@
+---
+title: Remoting TCP measurements
+description: End-to-end Actor round trips over real TCP with bounded concurrent flows
+---
+
+These measurements use two ActorSystems in one process over local TCP. Source Actors send registered messages, target Actors verify each flow's sequence and echo the payload, and sources verify replies. RTT includes both directions of encoding, TCP, mailbox scheduling, and message validation. This is a transport workload, not a gateway or business-capacity estimate.
+
+## Workload and results
+
+Each logical flow has at most one request in flight. Distributed scenarios use separate targets; the concentrated scenario shares one target Actor. Payloads are 64 B, 4 KiB, 64 KiB, or a mixture of four 64 KiB flows with sixty 64 B flows. The bidirectional scenario sends requests from both nodes. The graph shows every repeated sample; the table includes all scenarios, observed failures, and confirmed-request RTT percentiles. The selected sample also groups RTT by payload size, so small messages are visible separately in the mixed workload.
+
+<RemotingTransportResults />
+
+Each profile changes only the configured business connection count. The control connection and total pending-message limits remain enabled. These short closed-loop runs do not model thousands of clients, open-loop arrival bursts, TLS cost, real network latency, or persistent business state. Lower queue samples in this workload do not prove adequate capacity under unbounded arrival rates. Remeasure with the intended application and network.
+
+Heap and working-set observations include both ActorSystems, the measurement fixture, retained RTT arrays, and sampling overhead. They do not measure the framework's idle memory footprint. RTT is a complete request-and-reply measurement, not one-way network latency.
+
+Each sample warms up its flows before timing. The displayed RTT therefore measures established connections, excluding initial dialing and handshake latency.
+
+## Reproduce
+
+Run PowerShell 7 and Go 1.27 from the repository root, with no other builds, tests, or profiling running:
+
+```powershell
+./scripts/remoting-benchmark.ps1 -Seconds 2 -Samples 3 -MaxProcs 4 `
+  -RemotingOptions '{"ConnectionsPerAddress":4}' -Label four `
+  -OutputDirectory ./validation/remoting-four
+```
+
+Use `ConnectionsPerAddress: 1` and a different output directory for the single-business-connection profile. The script compiles before starting the measured test process and records the source fingerprint, toolchain, full per-flow RTT samples, resource samples, process CPU time, and working-set observations. Preserve the entire output directory when evaluating changes. CPU and working-set evidence covers the whole test process, including setup, warmup, and cleanup; scenario RTT timing has a narrower scope.
+
+See [Remoting](/docs/config/remoting#connections-and-ordering) for connection ordering, admission budgets, and unknown outcomes. The [benchmark index](/docs/benchmarks) covers other measurement scopes.

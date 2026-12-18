@@ -14,11 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newVirtualTestSystem(t *testing.T, provider vivid.VirtualActorProvider, options vivid.VirtualActorOptions) *TestSystem {
+func newVirtualTestSystem(t *testing.T, provider virtualTestFactory, options vivid.VirtualActorOptions) *TestSystem {
 	t.Helper()
 	system := NewTestSystem(t,
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("worker", provider),
+		withVirtualActorForTest("worker", provider),
 		vivid.WithActorSystemVirtualActorOptions(options),
 	)
 	t.Cleanup(func() { require.NoError(t, system.Stop(time.Second)) })
@@ -62,7 +62,7 @@ func TestVirtual_ConcurrentActivation(t *testing.T) {
 	var calls, received atomic.Int32
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		calls.Add(1)
 		close(entered)
 		<-release
@@ -102,14 +102,14 @@ func TestVirtual_IndependentAndReentrantInitialization(t *testing.T) {
 	var system *System
 	system = NewSystem(
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("slow", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("slow", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			close(entered)
 			<-release
 			return vivid.NewPrelaunchActor(func(ctx vivid.PrelaunchContext) error {
 				return system.Ask(system.Cluster().VirtualRef("fast", "one"), 1).Wait()
 			}, vivid.ActorFN(virtualReply))
 		})),
-		vivid.WithActorSystemVirtualActorProvider("fast", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("fast", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(virtualReply)
 		})),
 	)
@@ -127,7 +127,7 @@ func TestVirtual_ActivationFailureRetry(t *testing.T) {
 	for _, failure := range []string{"panic", "nil", "typed nil", "prelaunch"} {
 		t.Run(failure, func(t *testing.T) {
 			var calls atomic.Int32
-			system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+			system := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 				if calls.Add(1) == 1 {
 					switch failure {
 					case "panic":
@@ -160,7 +160,7 @@ func TestVirtual_ActivationBudgetAndStop(t *testing.T) {
 	system := NewTestSystem(t,
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
 		vivid.WithActorSystemVirtualActorOptions(vivid.VirtualActorOptions{ActivationConcurrency: 1, PendingMessageLimit: 2}),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			calls.Add(1)
 			close(entered)
 			<-release
@@ -192,7 +192,7 @@ func TestVirtual_AskTimeoutIncludesActivation(t *testing.T) {
 	var received atomic.Int32
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		close(entered)
 		<-release
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
@@ -218,7 +218,7 @@ func TestVirtual_PassivationWaitsForCleanup(t *testing.T) {
 			var calls atomic.Int32
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
-			system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+			system := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 				generation := calls.Add(1)
 				return vivid.ActorFN(func(ctx vivid.ActorContext) {
 					if message, ok := ctx.Message().(*vivid.OnKilled); ok && message.Ref == ctx.Ref() && generation == 1 {
@@ -258,7 +258,7 @@ func TestVirtual_PassivationWaitsForCleanup(t *testing.T) {
 
 func TestVirtual_IdleTimerAndDisabledPassivation(t *testing.T) {
 	killed := make(chan vivid.ActorRef, 2)
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			if message, ok := ctx.Message().(*vivid.OnKilled); ok && message.Ref == ctx.Ref() {
 				killed <- ctx.Ref()
@@ -274,7 +274,7 @@ func TestVirtual_IdleTimerAndDisabledPassivation(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, first.(vivid.ActorRef).Equals(second.(vivid.ActorRef)))
 
-	disabled := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	disabled := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{IdleTimeout: -1})
 	require.NoError(t, disabled.Ask(disabled.Cluster().VirtualRef("worker", "one"), 1).Wait())
@@ -283,7 +283,7 @@ func TestVirtual_IdleTimerAndDisabledPassivation(t *testing.T) {
 }
 
 func TestVirtual_PausedMailboxKeepsPendingMessages(t *testing.T) {
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
 	ref := system.Cluster().VirtualRef("worker", "one")
@@ -300,14 +300,14 @@ func TestVirtual_PausedMailboxKeepsPendingMessages(t *testing.T) {
 
 func TestVirtual_IdentityKeyAndInvalidRecipient(t *testing.T) {
 	var calls atomic.Int32
-	provider := vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	provider := virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		calls.Add(1)
 		return vivid.ActorFN(virtualReply)
 	})
 	system := NewTestSystem(t,
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("a/b", provider),
-		vivid.WithActorSystemVirtualActorProvider("a", provider),
+		withVirtualActorForTest("a/b", provider),
+		withVirtualActorForTest("a", provider),
 	)
 	t.Cleanup(func() { require.NoError(t, system.Stop(time.Second)) })
 	first, err := system.Ask(system.Cluster().VirtualRef("a/b", "c"), 1).Result()
@@ -367,7 +367,7 @@ func TestVirtual_NativeLifecycleAndRestart(t *testing.T) {
 	var providers, fixed, prelaunch, preRestart, restarted atomic.Int32
 	launched := make(chan *Context, 3)
 	identities := make(chan virtualKey, 3)
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		identities <- virtualKey{kind: kind, name: name}
 		return &virtualLifecycleActor{
 			generation: providers.Add(1), fixed: &fixed,
@@ -417,7 +417,7 @@ func TestVirtual_InvalidConfiguration(t *testing.T) {
 }
 
 func TestVirtual_ActivationLimitRetainsExistingIdentity(t *testing.T) {
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{ActivationLimit: 1, IdleTimeout: time.Hour})
 	require.NoError(t, system.Ask(system.Cluster().VirtualRef("worker", "one"), 1).Wait())
@@ -426,7 +426,7 @@ func TestVirtual_ActivationLimitRetainsExistingIdentity(t *testing.T) {
 }
 
 func TestVirtual_ActivationLimitReleasesAfterPassivation(t *testing.T) {
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{ActivationLimit: 1, IdleTimeout: time.Hour})
 	ref := system.Cluster().VirtualRef("worker", "one")
@@ -446,7 +446,7 @@ func TestVirtual_StopWaitsForFinalRelease(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	system := NewSystem(
 		vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
-		vivid.WithActorSystemVirtualActorProvider("worker", vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(virtualReply)
 		})),
 	)
@@ -479,7 +479,7 @@ func TestVirtual_BecomeStashAndSender(t *testing.T) {
 	stashed, replayed := make(chan vivid.ActorRef, 1), make(chan vivid.ActorRef, 1)
 	killed := make(chan struct{}, 1)
 	unexpected := make(chan vivid.Message, 8)
-	system := newVirtualTestSystem(t, vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+	system := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		return vivid.ActorFN(func(ctx vivid.ActorContext) {
 			switch ctx.Message() {
 			case "stash":

@@ -18,7 +18,13 @@ func EnqueueMessage[R vivid.ActorRef](m *UnboundedMailbox, sender, receiver R, m
 	envelop := &block[m.envelopIndex]
 	m.envelopIndex++
 	*envelop = messageEnvelop[R]{sender: sender, receiver: receiver, message: message}
-	start := m.enqueueLocked(envelop, false)
+	var start bool
+	if m.observer == nil {
+		start = m.enqueueUserLocked(envelop)
+	} else {
+		queued := m.observer.Enqueued(envelop)
+		start = m.enqueueLocked(queued, false)
+	}
 	m.lock.Unlock()
 	if start {
 		go m.process()

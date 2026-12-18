@@ -127,10 +127,10 @@ func TestMemberRegistration_CorruptEncodingAndSnapshot(t *testing.T) {
 		func(data []byte) []byte { binary.LittleEndian.PutUint16(data[8:], 0); return data },
 		func(data []byte) []byte { binary.LittleEndian.PutUint16(data[8:], maxRaftMembers+1); return data },
 		func(data []byte) []byte { binary.LittleEndian.PutUint64(data[10:], 0); return data },
-		func(data []byte) []byte { binary.LittleEndian.PutUint64(data[30:], 1); return data },
-		func(data []byte) []byte { copy(data[40:], data[20:30]); return data },
+		func(data []byte) []byte { binary.LittleEndian.PutUint64(data[33:], 1); return data },
+		func(data []byte) []byte { copy(data[45:], data[22:33]); return data },
 		func(data []byte) []byte { binary.LittleEndian.PutUint16(data[18:], 65535); return data },
-		func(data []byte) []byte { data[20] = 255; return data },
+		func(data []byte) []byte { data[22] = 255; return data },
 		func(data []byte) []byte { return append(data, 0) },
 	} {
 		data := mutate(bytes.Clone(command.Value))

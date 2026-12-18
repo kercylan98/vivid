@@ -111,7 +111,7 @@ func TestSystem_RemotingRetireAndSimultaneousReconnect(t *testing.T) {
 		proxies = append(proxies, proxy)
 		system := startRemotingTLSSystem(t, nil,
 			vivid.WithActorSystemRemoting(backend, proxy.listener.Addr().String()),
-			vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingReconnectLimit(0)),
+			vivid.WithActorSystemRemotingOption(vivid.WithActorSystemRemotingConnectionsPerAddress(1), vivid.WithActorSystemRemotingReconnectLimit(0)),
 			vivid.WithActorSystemEnableMetrics(true),
 		)
 		systems = append(systems, system)

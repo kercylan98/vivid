@@ -100,7 +100,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 		}
 		return ""
 	}
-	providers := map[string]vivid.VirtualActorProvider{"worker": vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(acceptanceLoadActor) })}
+	providers := map[string]vivid.VirtualActorRegistration{"worker": virtualRegistrationForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor { return new(acceptanceLoadActor) }))}
 	coordinator := func(id uint64, create bool) {
 		o := coordinationTestConfig{GroupID: "runtime", NodeID: id, Members: members, Path: n.paths[id], Create: create,
 			HeartbeatInterval: 200 * time.Millisecond, ElectionMin: 1500 * time.Millisecond, ElectionMax: 2500 * time.Millisecond}
@@ -127,7 +127,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 				vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{Timeout: routingTimeout,
 					HeartbeatInterval: 2 * time.Second, FailureTimeout: 12 * time.Second, RebalanceInterval: 2 * time.Second, PreferredDataCenter: preferred}))(s.options)
 			s.options.RemotingCodec = acceptanceLoadCodec{}
-			s.options.VirtualActorProviders = providers
+			s.options.VirtualActors = providers
 			s.virtualCoordinator.clusterError = s.initializeVirtualCluster()
 			s.cluster.storeError = s.cluster.initializeStore()
 			require.NoError(t, s.cluster.storeError)

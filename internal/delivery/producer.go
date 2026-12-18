@@ -5,30 +5,53 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/topic"
+	"github.com/kercylan98/vivid/pkg/observability"
 )
 
 type RPC func(context.Context, *Request) (*Response, error)
 type Encoder func(vivid.Message) ([]byte, error)
 type entry struct {
-	data    []byte
-	receipt *receipt
+	data        []byte
+	receipt     *receipt
+	observation *producerObservation
+	admittedAt  time.Time
+	restored    bool
 }
 type receipt struct {
-	id       string
-	sequence uint64
-	done     chan struct{}
-	err      error
+	attempts    atomic.Uint64
+	id          string
+	sequence    uint64
+	done        chan struct{}
+	err         error
+	observation *producerObservation
 }
 
 func (r *receipt) ProducerID() string    { return r.id }
 func (r *receipt) Sequence() uint64      { return r.sequence }
 func (r *receipt) Done() <-chan struct{} { return r.done }
-func (r *receipt) Wait(ctx context.Context) error {
+func (r *receipt) Wait(ctx context.Context) (err error) {
+	var started time.Time
+	if r.observation != nil {
+		started = time.Now()
+		defer func() {
+			if err == nil || ctx == nil || ctx.Err() == nil {
+				return
+			}
+			phase, reason := observability.PhaseCancel, observability.ReasonCancelled
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				phase, reason = observability.PhaseTimeout, observability.ReasonTimeout
+			}
+			wait := *r.observation
+			wait.started = started
+			wait.record(r, phase, observability.OutcomeUnknown, reason, true)
+		}()
+	}
 	if ctx == nil {
 		return vivid.ErrorIllegalArgument
 	}
@@ -61,9 +84,11 @@ type Producer struct {
 	admission             chan struct{}
 	rpc                   RPC
 	encode                Encoder
+	observer              *observability.Observer
+	attempts              atomic.Uint64
 }
 
-func NewProducer(parent context.Context, address, consumer string, o vivid.DeliveryProducerOptions, rpc RPC, encode Encoder) (*Producer, error) {
+func NewProducer(parent context.Context, address, consumer string, o vivid.DeliveryProducerOptions, rpc RPC, encode Encoder, observers ...*observability.Observer) (*Producer, error) {
 	state := Snapshot{ID: uuid.NewString(), Address: address, Consumer: consumer}
 	var box *Outbox
 	var err error
@@ -74,9 +99,20 @@ func NewProducer(parent context.Context, address, consumer string, o vivid.Deliv
 		}
 	}
 	p := &Producer{options: o, id: state.ID, address: address, consumer: consumer, confirmed: state.Confirmed, box: box, done: make(chan struct{}), wake: make(chan struct{}, 1), admission: make(chan struct{}, 1), rpc: rpc, encode: encode}
+	if len(observers) > 0 && observers[0] != nil && observers[0].Mode() != observability.Off {
+		p.observer = observers[0]
+	}
 	p.ctx, p.cancel = context.WithCancel(parent)
 	for i, data := range state.Entries {
-		p.queue = append(p.queue, &entry{data, p.receipt(state.Confirmed + uint64(i) + 1)})
+		r := p.receipt(state.Confirmed + uint64(i) + 1)
+		observation := p.observe(parent)
+		r.observation = observation
+		observation.record(r, observability.PhaseRestore, observability.OutcomeUnknown, observability.ReasonNone, false)
+		p.queue = append(p.queue, &entry{data: data, receipt: r, observation: observation})
+		if p.observer != nil {
+			p.queue[len(p.queue)-1].admittedAt = time.Now()
+			p.queue[len(p.queue)-1].restored = true
+		}
 		p.bytes += len(data)
 	}
 	if len(p.queue) > o.Capacity || p.bytes > o.MaxBytes {
@@ -84,6 +120,7 @@ func NewProducer(parent context.Context, address, consumer string, o vivid.Deliv
 		box.Close()
 		return nil, vivid.ErrorDeliveryOverloaded
 	}
+	p.publishPressureLocked()
 	go p.run()
 	return p, nil
 }
@@ -114,7 +151,19 @@ func (p *Producer) Send(ctx context.Context, message vivid.Message) error {
 	return r.Wait(ctx)
 }
 
-func (p *Producer) Enqueue(ctx context.Context, message vivid.Message) (vivid.DeliveryReceipt, error) {
+func (p *Producer) Enqueue(ctx context.Context, message vivid.Message) (result vivid.DeliveryReceipt, err error) {
+	observation := p.observe(ctx)
+	defer func() {
+		if err == nil {
+			return
+		}
+		outcome, reason := producerObservationError(err)
+		var capturedReceipt *receipt
+		if result != nil {
+			capturedReceipt, _ = result.(*receipt)
+		}
+		observation.record(capturedReceipt, observability.PhaseAdmission, outcome, reason, false)
+	}()
 	if ctx == nil {
 		return nil, vivid.ErrorIllegalArgument
 	}
@@ -129,7 +178,7 @@ func (p *Producer) Enqueue(ctx context.Context, message vivid.Message) (vivid.De
 	}
 	defer func() { <-p.admission }()
 	p.mu.Lock()
-	err := p.admissionError()
+	err = p.admissionError()
 	p.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -156,7 +205,11 @@ func (p *Producer) Enqueue(ctx context.Context, message vivid.Message) (vivid.De
 	if seq >= ^uint64(0)-1 {
 		return nil, vivid.ErrorIllegalArgument.WithMessage("delivery sequence exhausted")
 	}
-	next := &entry{data, p.receipt(seq)}
+	next := &entry{data: data, receipt: p.receipt(seq), observation: observation}
+	if p.observer != nil {
+		next.admittedAt = time.Now()
+	}
+	next.receipt.observation = observation
 	// Save 失败后不能声称未接纳：替换可能已发生，停止实例并保留磁盘供重新打开。
 	if p.box != nil {
 		snapshot := p.snapshot()
@@ -171,6 +224,8 @@ func (p *Producer) Enqueue(ctx context.Context, message vivid.Message) (vivid.De
 	}
 	p.queue = append(p.queue, next)
 	p.bytes += len(data)
+	p.publishPressureLocked()
+	observation.record(next.receipt, observability.PhaseAdmission, observability.OutcomeOK, observability.ReasonNone, false)
 	select {
 	case p.wake <- struct{}{}:
 	default:
@@ -220,6 +275,7 @@ func (p *Producer) acknowledge(seq uint64) error {
 		}
 	}
 	for _, e := range p.queue[:n] {
+		e.observation.record(e.receipt, observability.PhaseComplete, observability.OutcomeOK, observability.ReasonNone, true)
 		p.bytes -= len(e.data)
 		close(e.receipt.done)
 	}
@@ -227,6 +283,7 @@ func (p *Producer) acknowledge(seq uint64) error {
 	p.queue = p.queue[n:]
 	p.confirmed = seq
 	p.last = nil
+	p.publishPressureLocked()
 	return nil
 }
 func (p *Producer) finish() {
@@ -239,11 +296,15 @@ func (p *Producer) finish() {
 		p.terminal = vivid.ErrorDeliveryStorage.With(err)
 	}
 	for _, e := range p.queue {
+		e.observation.record(e.receipt, observability.PhaseComplete, observability.OutcomeUnknown, observability.ReasonStopped, true)
 		e.receipt.err = vivid.ErrorDeliveryOutcomeUnknown.With(p.terminal)
 		close(e.receipt.done)
 	}
 	p.queue = nil
 	p.bytes = 0
+	if p.observer != nil {
+		p.observer.RemovePressure(observability.PressureDeliveryProducer, p.id)
+	}
 	close(p.done)
 }
 func (p *Producer) run() {
@@ -259,7 +320,9 @@ func (p *Producer) run() {
 		if session != "" && empty {
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
-			_, _ = p.rpc(ctx, &Request{Op: Release, Consumer: p.consumer, Producer: p.id, Session: session, Sequence: seq})
+			attempt := p.beginAttempt(nil, nil, Release)
+			_, err := p.rpc(ctx, &Request{Op: Release, Consumer: p.consumer, Producer: p.id, Session: session, Sequence: seq})
+			attempt.finish(err)
 		}
 	}()
 	timer := time.NewTimer(0)
@@ -277,8 +340,12 @@ func (p *Producer) run() {
 		p.mu.Lock()
 		seq := p.confirmed + 1
 		var data []byte
+		var observation *producerObservation
+		var activeReceipt *receipt
 		if len(p.queue) > 0 {
 			data = p.queue[0].data
+			observation = p.queue[0].observation
+			activeReceipt = p.queue[0].receipt
 		}
 		p.mu.Unlock()
 		op := Poll
@@ -291,7 +358,12 @@ func (p *Producer) run() {
 		if op == Push {
 			request.Data = data
 		}
-		call, cancel := context.WithTimeout(p.ctx, time.Second)
+		parent := p.ctx
+		if observation != nil {
+			parent = observability.ContextWithTrace(parent, observation.trace)
+		}
+		call, cancel := context.WithTimeout(parent, time.Second)
+		attempt := p.beginAttempt(observation, activeReceipt, op)
 		response, err := p.rpc(call, request)
 		cancel()
 		immediate := false
@@ -318,6 +390,7 @@ func (p *Producer) run() {
 							p.terminal = err
 							p.mu.Unlock()
 							p.cancel()
+							attempt.finish(err)
 							return
 						}
 						pushed = 0
@@ -350,6 +423,7 @@ func (p *Producer) run() {
 		p.mu.Lock()
 		p.last = err
 		p.mu.Unlock()
+		attempt.finish(err)
 		// timer 每轮只设置一次；即时成功也响应取消，网络失败按固定有界节奏重试。
 		delay := p.options.RetryInterval
 		p.mu.Lock()

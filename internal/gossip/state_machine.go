@@ -62,6 +62,7 @@ func changeStatus(ctx vivid.ActorContext, a *Actor, e Event) bool {
 	a.info.Status = t.to
 	a.view.Version().Increment(a.info.ID())
 	a.view.Members().Upsert(a.info)
+	a.recordExchangeChange(a.info, a.view.Version().Get(a.info.ID()))
 	a.outboundView = nil
 	a.publishMembersChanged(ctx)
 

@@ -628,7 +628,7 @@ func (n *RaftNode) validMessage(m RaftMessage) bool {
 	for _, entry := range m.Entries {
 		if entry.Type == RaftEntryLearnerAdmission {
 			r, err := decodeLearnerAdmission(entry.Data)
-			if err != nil || r.term != entry.Term || checkLearnerReservationIdentity(n.config, r.reservation.encode()) != nil || n.config.Bootstrap != nil && n.config.NodeID == r.reservation.ID && r.reservation.Address != n.config.Bootstrap.Address {
+			if err != nil || r.term != entry.Term || checkLearnerReservationIdentity(n.config, r.reservation.encode()) != nil || n.config.Bootstrap != nil && n.config.NodeID == r.reservation.ID && (r.reservation.Address != n.config.Bootstrap.Address || r.reservation.DataCenter != n.config.Bootstrap.DataCenter) {
 				return false
 			}
 			// 同批后续配置可引用已经提交的接纳；这不改变发送方或本地成员准入。

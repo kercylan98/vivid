@@ -12,8 +12,8 @@ import (
 
 const (
 	learnerReservationPrefix = "coordination:learner:"
-	learnerReservationMagic  = "VIVIDLR1"
-	learnerReservationHeader = 8 + sha256.Size + 8 + 8 + sha256.Size + 2
+	learnerReservationMagic  = "VIVIDLR2"
+	learnerReservationHeader = 8 + sha256.Size + 8 + 8 + sha256.Size + 4
 )
 
 var ErrLearnerReservationConflict = errors.New("learner reservation conflicts with registration or existing binding")
@@ -26,6 +26,7 @@ type LearnerReservation struct {
 	RegistrationRevision uint64
 	RegistrationDigest   [sha256.Size]byte
 	Address              string
+	DataCenter           string
 }
 
 func learnerReservationKey(id uint64) string {
@@ -39,7 +40,7 @@ func (s *Store) PrepareLearnerReservation(initial RaftConfig, id uint64) (Comman
 	if err != nil {
 		return Command{}, err
 	}
-	reservation := LearnerReservation{Group: raftGroupToken(config), ID: id, Address: config.Bootstrap.Address,
+	reservation := LearnerReservation{Group: raftGroupToken(config), ID: id, Address: config.Bootstrap.Address, DataCenter: config.Bootstrap.DataCenter,
 		RegistrationRevision: config.Bootstrap.Revision, RegistrationDigest: config.Bootstrap.Digest}
 	return Command{Operation: ReserveLearner, Key: learnerReservationKey(id), ExpectedRevision: reservation.RegistrationRevision, Value: reservation.encode()}, nil
 }
@@ -55,29 +56,32 @@ func (s *Store) LearnerReservation(id uint64) (LearnerReservation, uint64, error
 }
 
 func (r LearnerReservation) encode() []byte {
-	data := make([]byte, 0, learnerReservationHeader+len(r.Address))
+	data := make([]byte, 0, learnerReservationHeader+len(r.Address)+len(r.DataCenter))
 	data = append(data, learnerReservationMagic...)
 	data = append(data, r.Group[:]...)
 	data = binary.LittleEndian.AppendUint64(data, r.ID)
 	data = binary.LittleEndian.AppendUint64(data, r.RegistrationRevision)
 	data = append(data, r.RegistrationDigest[:]...)
 	data = binary.LittleEndian.AppendUint16(data, uint16(len(r.Address)))
-	return append(data, r.Address...)
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(r.DataCenter)))
+	data = append(data, r.Address...)
+	return append(data, r.DataCenter...)
 }
 
 // decodeLearnerReservation 先核对长度与规范格式，返回值不借用输入。
 func decodeLearnerReservation(data []byte) (LearnerReservation, error) {
-	if len(data) < learnerReservationHeader || len(data) > learnerReservationHeader+maxMemberAddressBytes || string(data[:8]) != learnerReservationMagic {
+	if len(data) < learnerReservationHeader || len(data) > learnerReservationHeader+maxMemberAddressBytes+maxMemberDataCenterBytes || string(data[:8]) != learnerReservationMagic {
 		return LearnerReservation{}, ErrInvalidCommand
 	}
 	size := int(binary.LittleEndian.Uint16(data[88:]))
-	if size == 0 || len(data) != learnerReservationHeader+size {
+	dcBytes := int(binary.LittleEndian.Uint16(data[90:]))
+	if size == 0 || size > maxMemberAddressBytes || dcBytes > maxMemberDataCenterBytes || len(data) != learnerReservationHeader+size+dcBytes {
 		return LearnerReservation{}, ErrInvalidCommand
 	}
-	r := LearnerReservation{ID: binary.LittleEndian.Uint64(data[40:]), RegistrationRevision: binary.LittleEndian.Uint64(data[48:]), Address: string(data[learnerReservationHeader:])}
+	r := LearnerReservation{ID: binary.LittleEndian.Uint64(data[40:]), RegistrationRevision: binary.LittleEndian.Uint64(data[48:]), Address: string(data[learnerReservationHeader : learnerReservationHeader+size]), DataCenter: string(data[learnerReservationHeader+size:])}
 	copy(r.Group[:], data[8:40])
 	copy(r.RegistrationDigest[:], data[56:88])
-	if r.ID == 0 || r.RegistrationRevision == 0 || r.Group == [sha256.Size]byte{} || r.RegistrationDigest == [sha256.Size]byte{} || !validMemberAddress(r.Address) {
+	if r.ID == 0 || r.RegistrationRevision == 0 || r.Group == [sha256.Size]byte{} || r.RegistrationDigest == [sha256.Size]byte{} || !validMemberAddress(r.Address) || !validMemberDataCenter(r.DataCenter) {
 		return LearnerReservation{}, ErrInvalidCommand
 	}
 	return r, nil
@@ -117,7 +121,7 @@ func (r LearnerReservation) registered(members []RegisteredMember) bool {
 		}
 		return 0
 	})
-	return exists && members[index].Address == r.Address
+	return exists && members[index].Address == r.Address && members[index].DataCenter == r.DataCenter
 }
 
 // applyLearnerReservation 只预留一次；重复或冲突均消费位置，绝不替换原绑定或复用版本。

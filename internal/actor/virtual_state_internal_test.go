@@ -41,7 +41,7 @@ func (w *snapshotWorker) OnReceive(ctx vivid.ActorContext) {
 func TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite(t *testing.T) {
 	n, members := newFailoverNetwork(t)
 	options := virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: 2 * time.Second, HeartbeatInterval: 200 * time.Millisecond, FailureTimeout: time.Second}
-	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) })
+	provider := virtualActorTestFactory(func(string, string) vivid.Actor { return new(snapshotWorker) })
 	a := newFailoverSystem(t, n, 4, options, provider)
 	b := newFailoverSystem(t, n, 5, options, provider)
 	caller := newFailoverSystem(t, n, 6, options, nil)
@@ -148,7 +148,7 @@ func TestVirtualState_RestartAndPassivation(t *testing.T) {
 	unsupported := errors.New("unsupported snapshot")
 	var broken atomic.Bool
 	restored := make(chan *snapshotWorker, 4)
-	provider := vivid.VirtualActorProviderFN(func(string, string) vivid.Actor {
+	provider := virtualActorTestFactory(func(string, string) vivid.Actor {
 		w := new(snapshotWorker)
 		if broken.Load() {
 			w.restoreErr = unsupported
@@ -202,25 +202,53 @@ func TestVirtualState_RestartAndPassivation(t *testing.T) {
 func TestVirtualState_UnknownCommitRetiresInstance(t *testing.T) {
 	n := newRaftRuntimeNetwork(t, false, nil)
 	n.leader(t, 1, 2, 3)
-	var drop atomic.Bool
+	replies := make(chan probeRequest, 2)
+	var holding atomic.Bool
+	var writes atomic.Int32
 	remote := newRemoteControlSystem(t, n, func(p probeRequest) bool {
 		response, ok := p.message.(*clusterstore.RaftControlResponse)
-		return ok && response.Operation == clusterstore.RaftControlExecute && drop.CompareAndSwap(true, false)
+		if ok && response.Operation == clusterstore.RaftControlExecute && holding.Load() {
+			writes.Add(1)
+			replies <- p
+			return true
+		}
+		return false
 	})
 	client := remoteOwnershipClient(t, remote, n)
 	// 仅丢失状态提交回执，测试期间不触发续约。
 	client.session.interval, client.session.failureTimeout = time.Minute, 5*time.Minute
-	s := newOwnedVirtualSystem(t, client, 400*time.Millisecond, vivid.VirtualActorProviderFN(func(string, string) vivid.Actor { return new(snapshotWorker) }), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
+	// 正常激活与保存共用生命周期预算；故障由已提交回执后的取消触发，不用短超时覆盖真实 WAL 初始化。
+	s := newOwnedVirtualSystem(t, client, 3*time.Second, virtualActorTestFactory(func(string, string) vivid.Actor { return new(snapshotWorker) }), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
 	ref := s.Cluster().VirtualRef("worker", "one")
+	require.NoError(t, s.Ask(ref, func(*snapshotWorker) {}, 3*time.Second).Wait())
+	state := waitVirtualMailbox(t, s, "one").state
+	state.mu.Lock()
+	ctx, cancel := context.WithCancel(state.ctx)
+	state.ctx = ctx
+	state.mu.Unlock()
+	defer cancel()
 	var unknown, second error
-	require.NoError(t, s.Ask(ref, func(w *snapshotWorker) {
-		drop.Store(true)
+	inFlight := s.Ask(ref, func(w *snapshotWorker) {
+		holding.Store(true)
 		unknown = w.save([]byte("charged"))
 		second = w.save([]byte("again"))
-	}, 3*time.Second).Wait())
+		holding.Store(false)
+	}, 3*time.Second)
+	late := receiveRetryResult(t, replies)
+	response := late.message.(*clusterstore.RaftControlResponse)
+	require.NoError(t, response.Err())
+	require.True(t, response.Applied, "必须先确认状态已提交且回执被截获，再结束本次保存等待")
+	cancel()
+	require.NoError(t, inFlight.Wait())
 	require.ErrorIs(t, unknown, vivid.ErrorVirtualOutcomeUnknown)
+	require.ErrorIs(t, unknown, context.Canceled, "未知结果必须来自截获回执后的显式取消")
 	require.ErrorIs(t, second, vivid.ErrorVirtualStateConflict)
+	require.EqualValues(t, 1, writes.Load(), "未知提交不能自动重发，失效实例不能再次保存")
 	waitStateRetired(t, s)
+	// 迟到成功回执不能恢复旧实例的保存授权。
+	handler := remote.remotingEnvelopHandler.(*controlEnvelopHandler)
+	require.NoError(t, handler.NetworkEnvelopHandler.HandleRemotingEnvelop(late.system, late.sender, late.receiver, late.message))
+	require.ErrorIs(t, state.save([]byte("late")), vivid.ErrorVirtualStateConflict)
 	var restored string
 	require.NoError(t, s.Ask(ref, func(w *snapshotWorker) { restored = string(w.data) }, 3*time.Second).Wait())
 	require.Equal(t, "charged", restored)

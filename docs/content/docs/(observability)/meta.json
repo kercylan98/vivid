@@ -1,8 +1,11 @@
 {
   "title": "Testing and observability",
   "pages": [
+    "../runtime-observation",
     "../testing",
     "../config/metrics",
-    "../benchmarks"
+    "../benchmarks",
+    "../remoting-transport",
+    "../cluster-runtime"
   ]
 }

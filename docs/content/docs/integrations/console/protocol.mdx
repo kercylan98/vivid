@@ -18,11 +18,32 @@ Paths below follow `/api/v1`:
 | `POST /nodes/{id}/drain` | Local drain, or forwarding through configured `RemoteDrain` |
 | `POST /virtual-actors/{kind}/{name}/revoke` | Conditional administrative ownership revocation |
 | `POST /coordination/promote` | Promote a Learner in the selected control group |
+| `GET /shards` | Initial shard directory and gateway scope |
+| `GET /shards/locate?type=actor&kind=K&name=N` | Locate an Actor identity without activating it |
+| `GET /shards/locate?type=store&namespace=N&key=K` | Locate a shared-storage key without reading it |
+| `GET /shards/{id}` | Local replica membership, replication, capacity and request statistics |
+| `GET /shards/{id}/check` | Explicit bounded majority-read check |
+| `GET /shards/{id}/nodes/{nodeId}` | Member preparation phase; credentials require explicit privileged access |
+| `GET /shards/{id}/migration?oldId=A&targetId=B` | Read-only replacement plan, next step and blockers; excludes bootstrap credentials |
+| `GET /shards/retirement` | Local groups and virtual-host retirement blockers; does not drain or stop |
+| `POST /shards/{id}/{action}` | `prepare`, `add`, `change` or `replace` a shard member |
 
 PUT accepts `{"value":"text","expectedRevision":""}`. An omitted or empty expected revision creates a missing key; an existing record requires the complete string returned by GET or the previous mutation. Store revision strings retain consensus-group identity and index. Do not convert them to numbers or reuse them across keys, shards, or disaster-recovery histories. Observation revisions remain numeric.
 
 Store errors distinguish conflicts (409), capacity (507), admission limits (429), and unavailability (503). An unknown write returns 503 with `outcome:"unknown"`; read to reconcile before deciding its result. Do not resend automatically. This text editor does not represent arbitrary binary values losslessly.
 
+Shard actions require the selected directory's `group` token. Configuration changes also provide `expectedVersion`; replacement requests carry their observed replacement revision. The gateway sends a mutation once. An unknown result blocks further actions in Console until an operator queries and reconciles configuration or preparation progress. Refreshing an observation does not itself resolve that uncertainty. These endpoints act through the gateway's local replica; they do not deploy members or forward management writes to a Leader.
+
 When `StreamUpgrade` is configured, `/stream` provides membership patches and events. The protocol also defines `edge_flow`, `va_flight`, and `metrics` frames; an adapter must provide corresponding real measurements. These frame types do not imply that Vivid automatically traces every business message.
 
+## Telemetry scope
+
+`internalActorProcessedPerSec` includes all runtime Actor processing, framework protocols, and collection work. It is not business TPS. Remoting envelope and byte rates likewise include collection and cluster traffic. `businessRequestsPerSec` is nullable and requires instrumentation at the stated `businessScope`; the reference gateway counts only received `demo.virtualTick` requests, including attempts whose save fails. It does not infer business requests or commits from runtime totals.
+
+Node samples carry `sampledAt`, `windowMs`, and `ratesKnown`. First observations and counter resets have no valid rate. Aggregate points report sampled and rate-valid node counts plus the union of their sampling windows, rather than a synchronized cluster-wide measurement. Queue samples count endpoint pending envelopes, not all ingress or Actor mailboxes. Admission rejection counts actual rejection events; unmeasured coordination latency stays `null`.
+
+The reference node enables active telemetry by default (`VIVID_TELEMETRY_ENABLED=true`, `VIVID_TELEMETRY_INTERVAL=1600ms`), while demonstration Actor writes and seed records require `VIVID_DEMO_TRAFFIC_ENABLED=true`. Telemetry can be disabled independently; collection itself adds runtime and network work. Snapshot `telemetry` metadata declares these modes. Uninstrumented directed traffic uses `edge_flow.observation:"unknown"`; ownership and member views do not provide protocol-rate or caller attribution. No animation does not mean no network traffic.
+
 Snapshots are local observations. A known Leader is not proof of an available majority. Lists contain tracked identities and keys, not global scans. Ownership revocation requires stopping or reliably isolating the old owner first; see [administration](/docs/cluster/coordination).
+
+Prepare bodies accept `dataCenter` to register a new replica region without changing the initial directory. The target must start with the same region and returned credentials. Migration and retirement checks require read permission and never send a management mutation.

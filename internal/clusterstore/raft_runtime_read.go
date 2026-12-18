@@ -39,6 +39,7 @@ func (a *RaftActor) localGet(ctx raftRuntimeContext, message RaftRuntimeLocalGet
 }
 
 type raftReadWait struct {
+	started    time.Time
 	sender     vivid.ActorRef
 	key        string
 	term       uint64
@@ -67,21 +68,21 @@ func (a *RaftActor) getRequest(ctx raftRuntimeContext, message RaftRuntimeGet, n
 		}
 	}
 	if err != nil {
-		a.replyRead(ctx, ctx.Sender(), RaftRuntimeRecord{Err: err}, control)
+		a.replyRead(ctx, ctx.Sender(), RaftRuntimeRecord{Err: err}, control, now)
 		return
 	}
 	timeout := message.Timeout
 	if timeout == 0 {
 		timeout = 5 * time.Second
 	}
-	a.reads = append(a.reads, raftReadWait{sender: ctx.Sender(), key: message.Key, term: a.node.hard.Term, deadline: now.Add(timeout), control: control, validation: message.validation})
+	a.reads = append(a.reads, raftReadWait{started: now, sender: ctx.Sender(), key: message.Key, term: a.node.hard.Term, deadline: now.Add(timeout), control: control, validation: message.validation})
 }
 
 func (a *RaftActor) expireReads(ctx raftRuntimeContext, now time.Time) {
 	kept := a.reads[:0]
 	for _, wait := range a.reads {
 		if !now.Before(wait.deadline) {
-			a.replyRead(ctx, wait.sender, RaftRuntimeRecord{Err: ErrRaftReadTimeout}, wait.control)
+			a.replyRead(ctx, wait.sender, RaftRuntimeRecord{Err: ErrRaftReadTimeout}, wait.control, wait.started)
 		} else {
 			kept = append(kept, wait)
 		}
@@ -106,7 +107,7 @@ func (a *RaftActor) checkReads(ctx raftRuntimeContext) {
 		}
 		if err != nil {
 			for _, wait := range a.reads {
-				a.replyRead(ctx, wait.sender, RaftRuntimeRecord{Err: err}, wait.control)
+				a.replyRead(ctx, wait.sender, RaftRuntimeRecord{Err: err}, wait.control, wait.started)
 			}
 			a.reads = nil
 			a.cancelRead()
@@ -135,7 +136,7 @@ func (a *RaftActor) checkReads(ctx raftRuntimeContext) {
 			if err != nil {
 				a.checkFailure()
 				for _, wait := range a.reads {
-					a.replyRead(ctx, wait.sender, RaftRuntimeRecord{Err: err}, wait.control)
+					a.replyRead(ctx, wait.sender, RaftRuntimeRecord{Err: err}, wait.control, wait.started)
 				}
 				a.reads = nil
 				return
@@ -168,7 +169,7 @@ func (a *RaftActor) checkReads(ctx raftRuntimeContext) {
 						result.Record, result.Exists = a.store.Get(wait.key)
 					}
 				}
-				a.replyRead(ctx, wait.sender, result, wait.control)
+				a.replyRead(ctx, wait.sender, result, wait.control, wait.started)
 			} else {
 				kept = append(kept, wait)
 			}

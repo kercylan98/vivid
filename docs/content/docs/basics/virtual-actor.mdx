@@ -3,7 +3,7 @@ title: Virtual Actors
 description: Activate and passivate logical Actor identities and configure cross-node routing.
 ---
 
-Virtual Actors are identified by `(kind, name)`. After registering a Provider for the kind, obtain a logical reference through `system.Cluster().VirtualRef(kind, name)` and send messages. Concurrent first deliveries to the same identity in one system share one activation; different identities can initialize in parallel.
+Virtual Actors are identified by `(kind, name)`. Define a kind with `NewVirtualActorKind`, register its factory with `WithActorSystemVirtualActor`, and obtain a logical reference with `kind.Ref(system.Cluster(), key)`. Concurrent first deliveries to the same identity in one system share one activation; different identities can initialize in parallel.
 
 ```go
 package main
@@ -16,17 +16,18 @@ import (
 )
 
 func main() {
+	counters := vivid.NewVirtualActorKind[string]("counter")
     system := bootstrap.NewActorSystem(
-        vivid.WithActorSystemVirtualActorProvider("counter",
-            vivid.VirtualActorProviderFN(func(kind, name string) vivid.Actor {
+        vivid.WithActorSystemVirtualActor(counters,
+            func(name string) (vivid.ActorFN, error) {
                 var count int
                 return vivid.ActorFN(func(ctx vivid.ActorContext) {
                     if increment, ok := ctx.Message().(int); ok {
                         count += increment
-                        ctx.Reply(fmt.Sprintf("%s/%s: %d", kind, name, count))
+                        ctx.Reply(fmt.Sprintf("%s/%s: %d", counters.Kind(), name, count))
                     }
-                })
-            }),
+                }), nil
+            },
         ),
     )
     if err := system.Start(); err != nil {
@@ -34,7 +35,11 @@ func main() {
     }
     defer system.Stop()
 
-    result, err := system.Ask(system.Cluster().VirtualRef("counter", "one"), 1).Result()
+    ref, err := counters.Ref(system.Cluster(), "one")
+    if err != nil {
+        panic(err)
+    }
+    result, err := system.Ask(ref, 1).Result()
     if err != nil {
         panic(err)
     }
@@ -42,15 +47,79 @@ func main() {
 }
 ```
 
-Kind and name must be nonempty. Register each kind only once. Providers should return a new instance on every call and support parallel initialization of different identities.
+Kind and name must be nonempty. Register each kind only once. Factories should return a new instance on every call and support parallel initialization of different identities. Omit the codec to use the built-in key encoding; strings pass through as logical names and supported composite keys are encoded automatically.
+
+## Typed business keys
+
+A composite identity can use the default key codec without writing Encode or Decode functions:
+
+```go
+type Key struct {
+    TenantID string
+    PlayerID uint64
+}
+
+players := vivid.NewVirtualActorKind[Key]("player.v1")
+config := Config{Greeting: "hello"}
+system := bootstrap.NewActorSystem(
+    vivid.WithActorSystemVirtualActor(players, func(key Key) (*player, error) {
+        return &player{key: key, config: config}, nil
+    }),
+)
+if err := system.Start(); err != nil {
+    return err
+}
+defer system.Stop()
+ref, err := players.Ref(system.Cluster(), Key{TenantID: "tenant:亚洲", PlayerID: 42})
+if err != nil {
+    return err
+}
+_, err = system.Ask(ref, Rename{Name: "Alice"}).Result()
+```
+
+The complete definitions of `Config`, `player`, and its business messages are in `go run ./examples/virtual-key`. The example uses local virtual Actors without Remoting or coordination storage. Its in-memory display name is lost on passivation or restart; use the [state-saving hook](/docs/basics/virtual-actor#saving-and-restoring-business-state) when persistence is required.
+
+The default codec accepts strings, booleans, signed and unsigned integers, structs with exported fields, arrays, slices, and maps with boolean, string, or integer keys. Nested values must satisfy the same rules. Pointers, interfaces, floating-point values, recursive types, unexported fields, and types implementing a message Codec are rejected. `uintptr` is unsupported. Use explicit-width integers for portable business schemas.
+
+A string key is used directly as the logical name. Other supported keys use a versioned `vk1_` name followed by Raw URL base64 without padding. Map insertion order does not affect identity. Nil and empty slices or maps share one identity, including inside a composite key; the decoded key does not preserve that distinction. Do not mutate a key's slices or maps while it is being encoded. Encoding checks structural validity and resource limits, not application rules such as a required tenant or positive player ID.
+
+All senders and hosts for a kind must use the same key type, field declaration order, and codec version. Fields are encoded by layout, without a self-describing schema. Changing field types, field order, encoding rules, or format versions can change identity or how an existing identity is decoded; plan such changes as identity migrations and use a new kind for incompatible formats. The complete escaped storage key is limited to 1024 bytes, including kind, separators, and encoding expansion. Large keys can fail at `Ref` even when their Go type is supported.
+
+`NewVirtualActorKind` creates a local descriptor without returning an error. `WithActorSystemVirtualActor` creates an `ActorSystemOption`, infers the concrete Actor return type, and does not call the factory immediately. `Start` rejects invalid kind, codec, key-type, or factory configuration. Call `players.Validate()` to check descriptor configuration before startup. Duplicate registration of a kind panics when applying the options. Invalid keys and encoding-limit failures return an error from `Ref`; at activation or restart, decoding and factory failures end that activation.
+
+Register each kind once on every hosting node. Closures capture local dependencies; the framework does not broadcast registration, configuration, or dependency objects. Sender-only nodes need the descriptor to construct references, without a factory registration. Initial business values and state changes belong in messages or restored state. Neither creating a descriptor nor obtaining a reference activates an Actor.
+
+| API | Purpose |
+|---|---|
+| `players.Kind()` | Returns the kind string for configuration and placement policies. |
+| `players.Validate()` | Checks descriptor configuration when requested. |
+| `players.Ref(cluster, key)` | Validates and encodes a key, returning a logical `ActorRef` or an error. |
+| `vivid.WithActorSystemVirtualActor(players, factory)` | Registers a host factory; `func(Key) (*player, error)` infers both types. |
+| `players.Key(ctx)` | Decodes the current key; ordinary Actors and kind mismatches return an error. |
+| `activation.Key(players)` | Decodes a matching `VirtualActorActivation` value copy. |
+
+Both `Key` methods decode on every call. Keep the factory's key in the Actor when appropriate. An activation value or decoded key does not establish current ownership. The lower-level `Cluster().VirtualRef(kind, name)` remains available for already encoded identities.
+
+### Custom key formats
+
+Supply `VirtualActorKeyCodec` only when the application needs a particular identity format or types outside the default codec's supported set:
+
+```go
+players := vivid.NewVirtualActorKind("player.v1", vivid.VirtualActorKeyCodec[Key]{
+    Encode: encodeKey,
+    Decode: decodeKey,
+})
+```
+
+Provide both functions with deterministic, reversible, collision-free behavior and use the same version on every sender and host. The framework checks canonical names by decoding and encoding again; it cannot prove that arbitrary keys are collision-free. Callbacks must be concurrency-safe and nonblocking. Encode must only read its input without retaining it; Decode must return an independently owned key without shared mutable buffers. The framework does not deep-copy pointers or slices for a custom codec. Its output must still satisfy the logical-name and complete storage-key limits.
 
 ## Idleness and lifecycle
 
 By default an idle Actor passivates after 10 minutes, running normal OnKill, child cleanup, and OnKilled. A message being processed, queued ordinary messages, or stashed messages prevent automatic passivation. Use [Scheduler](/docs/basics/scheduler) for periodic work; its deliveries also count as activity.
 
-Once passivation starts, new logical deliveries wait for old-instance cleanup before triggering a new instance. A physical `ctx.Ref()` represents only the current activation and cannot replace a durable VirtualRef. `ctx.Name()` is a generated physical name; obtain business identity from Provider arguments.
+Once passivation starts, new logical deliveries wait for old-instance cleanup before triggering a new instance. A physical `ctx.Ref()` represents only the current activation and cannot replace a durable VirtualRef. `ctx.Name()` is a generated physical name; obtain business identity from the factory's key argument or the descriptor's `Key(ctx)`.
 
-Lifecycle hooks, Become, and Stash retain normal Actor semantics. The framework manages physical names and the restart Provider. Restart invokes the virtual Provider again with the original `(kind, name)`.
+Lifecycle hooks, Become, and Stash retain normal Actor semantics. The framework manages physical names and the restart factory. Restart decodes the original logical identity and invokes the factory again.
 
 ## Activation identity and fencing business writes
 
@@ -193,3 +262,26 @@ Use system.Stop for normal application shutdown. To stop virtual hosting while k
 ## Explicit recovery after abnormal exit
 
 Session takeover drives normal automatic recovery. Manually revoking ownership is an operational recovery action. First stop or reliably fence the old owner and its external writes, then inspect ownership with the separate tool; see [Coordination nodes and operations](/docs/cluster/coordination). Network timeout, Gossip unreachability, or a new process at the same address cannot substitute for this fencing.
+
+## Ordered calls
+
+Use `VirtualCalls` when requests to one logical identity must follow the previous business reply. Reuse the handle; each call returns a Future and the next request is sent only after the previous request completes.
+
+```go
+calls, err := system.Cluster().VirtualCalls("counter", "one",
+    vivid.VirtualCallOptions{Capacity: 32})
+if err != nil {
+    return err
+}
+defer calls.Close()
+
+ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+defer cancel()
+result, err := calls.Call(ctx, increment).Result()
+```
+
+Concurrent calls are ordered by admission to this handle. Separate handles and ordinary Tell/Ask have no shared order. A reply must mean the preceding work has reached the business boundary required by the next request; an early reply followed by background work does not serialize that work.
+
+Capacity includes the active request and queued requests. Zero uses 32; the range is 1–1024. All handles in one system share a limit of 1024 pending requests and 1024 active streams. Queue exhaustion rejects immediately. A context deadline covers queueing, routing, and the reply; without one, the system's positive default Ask timeout is used, falling back to `DefaultAskTimeout`. Keep the message immutable until its Future finishes.
+
+Canceling a queued request rejects only that request. Canceling an active request or receiving an unknown result permanently closes the handle and rejects its unsent queue. Already sent work cannot be recalled; reconcile its outcome before creating another handle. System shutdown also closes active streams. Migration continues through the logical identity without resending a request whose outcome is unknown. This is reply-based sequencing, not a durable message log or an exactly-once guarantee.

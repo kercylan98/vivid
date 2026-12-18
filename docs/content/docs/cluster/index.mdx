@@ -26,6 +26,8 @@ When a virtual Actor has no owner, its first activation entry can be discovered 
 - [Cluster shared storage](/docs/cluster/store): strongly consistent reads, creation, CAS updates, and conditional deletion across nodes.
 - [Cluster deployment](/docs/cluster/deployment): addresses, network requirements, startup order, and recovery checks.
 - [Data sharding and replica placement](/docs/cluster/sharding): independent business Raft groups, regional voting majorities, and per-shard operations.
+- [Shard diagnostics](/docs/cluster/observability): identity/key lookup, replica and capacity observations, and independent majority reads.
+- [Shard load and recovery](/docs/cluster/sharding-capacity): current mixed-load, single-shard fault, compaction and original-WAL recovery measurements.
 - [Business backup and disaster recovery](/docs/cluster/backup): unified backup of virtual Actor state and shared storage for deployment and maintenance programs.
 - [Version and recovery contract](/docs/cluster/releases): boundaries for rolling restarts within one version, deployments across versions, and backup formats.
 - [Coordination nodes](/docs/cluster/coordination): preparing and admitting replicas, role changes, local storage creation and recovery, and status queries.

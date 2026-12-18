@@ -14,6 +14,8 @@ The system maintains an internal Metrics Actor that updates metrics for creation
 
 Lifecycle metrics update asynchronously; a business reply does not mean its metrics have been processed. The default Histogram collects Count, Sum, Min, and Max at the same observation boundary, but different metrics do not form a transactional snapshot. Values retains only the first 1000 samples at most; it cannot describe the complete distribution or current-window quantiles.
 
+`messages_processed_total` counts internal framework Actor messages as well as application messages; it is not business TPS. With UDP Gossip, include `gossip_udp_sent_total` and `gossip_udp_bytes_sent_total` alongside the Remoting counters when measuring total outgoing traffic. `gossip_udp_received_total` includes invalid received datagrams; `gossip_udp_validated_total` counts those accepted by membership and replay checks. The bounded receive buffer can truncate oversized invalid datagrams, so its byte counter is not a NIC traffic meter. `gossip_udp_dropped_total`, `gossip_udp_replayed_total`, `gossip_udp_reliable_checks_total`, and `gossip_full_repairs_total` help distinguish rejection, reliable revalidation and view repair. See [cluster runtime measurements](/docs/cluster-runtime).
+
 ## Prometheus scraping
 
 `pkg/metrics/prometheus` provides an `http.Handler` for the standard text 0.0.4 format. It reads snapshots only when scraped. It does not open a listening port, start polling, or register with the global Registry.
