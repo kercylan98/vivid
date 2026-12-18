@@ -68,6 +68,7 @@ type Actor struct {
 	history             *membershipHistory               // 当前地址实例核实及成员回收，不保留无限墓碑
 	exchange            *exchangeState                   // 有界增量与各当前成员最近确认的摘要
 	udp                 *udpTransport                    // 可选的独立认证数据报传输
+	traffic             *trafficObservation              // 可选的有界逐边操作观测
 	metrics             metrics.Metrics                  // 可选指标，不改变未启用采集时的协议行为
 }
 
@@ -86,6 +87,7 @@ func (a *Actor) OnPrelaunch(ctx vivid.PrelaunchContext) error {
 	if provider, ok := ctx.System().(vivid.MetricsProvider); ok && provider.IsMetricsEnabled() {
 		a.metrics = provider.Metrics()
 	}
+	a.traffic = nil
 	a.joinRequest, a.joinError = nil, nil
 	a.joinErrors = nil
 	a.joinIndex, a.stopping = 0, false
@@ -141,6 +143,9 @@ func (a *Actor) OnPrelaunch(ctx vivid.PrelaunchContext) error {
 
 // OnReceive 消息入口：分发 OnLaunch、Ping、Pong 及调度回调（func(vivid.ActorContext)）。
 func (a *Actor) OnReceive(ctx vivid.ActorContext) {
+	if a.opts.ObserveGossipTraffic {
+		defer a.flushTraffic(ctx)
+	}
 	switch m := ctx.Message().(type) {
 	case *vivid.OnLaunch:
 		if a.udp != nil {
@@ -286,6 +291,7 @@ func (a *Actor) onPing(ctx vivid.ActorContext, ping *gossipmessages.Ping) {
 	if !a.validMember(ping.Info) || ping.Version.Get(ping.Info.ID()) == 0 {
 		return
 	}
+	a.recordTraffic(ping.Info.ActorRef.GetAddress(), "receive", "remoting", "ping", ping.GossipType)
 	a.refreshReachability(ctx, time.Now())
 
 	if a.considerMember(ctx, ping.Info, ping.Version) {
@@ -313,6 +319,7 @@ func (a *Actor) onPing(ctx vivid.ActorContext, ping *gossipmessages.Ping) {
 		pong.ProbeSequence, pong.ProbeOriginID = ping.ProbeSequence, ping.Info.ID()
 	}
 	ctx.Reply(pong)
+	a.recordTraffic(ping.Info.ActorRef.GetAddress(), "dispatch", "remoting", "pong", ping.GossipType)
 }
 
 // onPong 接收加入请求或周期同步得到的实例视图。
@@ -326,6 +333,7 @@ func (a *Actor) onPong(ctx vivid.ActorContext, pong *gossipmessages.Pong) {
 	if !a.validMember(pong.Info) || pong.Version.Get(pong.Info.ID()) == 0 {
 		return
 	}
+	a.recordTraffic(pong.Info.ActorRef.GetAddress(), "receive", "remoting", "pong", pong.GossipType)
 	now := time.Now()
 	a.refreshReachability(ctx, now)
 	a.mergePong(ctx, pong)
@@ -469,11 +477,13 @@ func (a *Actor) onSpreadGossip(ctx vivid.ActorContext, spreadGossip *gossipmessa
 				request := *ping
 				request.ProbeSequence = sequence
 				ctx.Tell(peer, &request)
+				a.recordTraffic(peer.GetAddress(), "dispatch", "remoting", "ping", ping.GossipType)
 				a.reachability.recordDataCenterSend(peer)
 				continue
 			}
 		}
 		ctx.Tell(peer, ping)
+		a.recordTraffic(peer.GetAddress(), "dispatch", "remoting", "ping", ping.GossipType)
 		if observe {
 			a.reachability.recordDataCenterSend(peer)
 		}

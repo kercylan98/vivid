@@ -58,6 +58,7 @@ func (a *Actor) requestMembership(ctx vivid.ActorContext, info *endpoint.Informa
 	}
 	h.pending[address] = membershipProbe{sequence: h.sequence, deadline: now.Add(a.opts.ProbeTimeout)}
 	ctx.Tell(info.ActorRef, &gossipmessages.MembershipRequest{ClusterName: a.opts.Name, OriginID: a.info.ID(), Sequence: h.sequence})
+	a.recordTraffic(address, "dispatch", "remoting", "membership_request", "DISCOVER_NEW_NODE")
 }
 
 func (a *Actor) onMembershipRequest(ctx vivid.ActorContext, request *gossipmessages.MembershipRequest) {
@@ -65,6 +66,8 @@ func (a *Actor) onMembershipRequest(ctx vivid.ActorContext, request *gossipmessa
 		ctx.Sender() == nil || a.info.Status == endpoint.StatusNone {
 		return
 	}
+	a.recordTraffic(ctx.Sender().GetAddress(), "receive", "remoting", "membership_request", "DISCOVER_NEW_NODE")
+	a.recordTraffic(ctx.Sender().GetAddress(), "dispatch", "remoting", "membership_response", "DISCOVER_NEW_NODE")
 	ctx.Reply(&gossipmessages.MembershipResponse{ClusterName: a.opts.Name, OriginID: request.OriginID, Sequence: request.Sequence,
 		Info: a.info.Clone(), Revision: a.view.Version().Get(a.info.ID())})
 }
@@ -78,6 +81,9 @@ func (a *Actor) onMembershipResponse(ctx vivid.ActorContext, response *gossipmes
 	probe, exists := a.membershipHistory().pending[address]
 	if !exists || probe.sequence != response.Sequence || !time.Now().Before(probe.deadline) {
 		return
+	}
+	if a.validMember(response.Info) && response.Revision != 0 {
+		a.recordTraffic(address, "receive", "remoting", "membership_response", "DISCOVER_NEW_NODE")
 	}
 	delete(a.history.pending, address)
 	a.confirmMember(response.Info, response.Revision, time.Now())

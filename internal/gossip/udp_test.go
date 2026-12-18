@@ -115,6 +115,7 @@ func takeUDP(t *testing.T, transport *udpTransport) udpDatagram {
 
 func TestUDPTransportRoundTripAndIndependentReachability(t *testing.T) {
 	a, b, actx, bctx := newPongAckActors()
+	a.opts.ObserveGossipTraffic, b.opts.ObserveGossipTraffic = true, true
 	a.udp, b.udp = udpTestTransport(t, a.info), udpTestTransport(t, b.info)
 	// UDP 声明只有经过已有可靠实例核实后才用于接受数据报。
 	a.view.Members().Upsert(a.info)
@@ -132,6 +133,12 @@ func TestUDPTransportRoundTripAndIndependentReachability(t *testing.T) {
 	response := takeUDP(t, a.udp)
 	a.onUDP(actx, response, now)
 	require.Equal(t, now, a.udp.peers[b.info.ID()].lastAck)
+	require.Len(t, a.traffic.records, 2, "真实 UDP 请求和应答均有本地观测")
+	require.Len(t, b.traffic.records, 2)
+	for key, record := range a.traffic.records {
+		require.Equal(t, "udp", key.transport)
+		require.Equal(t, uint64(1), record.Count)
+	}
 	require.Equal(t, vivid.ClusterReachabilityUnknown, a.reachability.state(b.info.ID()), "UDP 成功不能证明 TCP 可达")
 	// 可靠通道验证可达后，稳定期可以省略一次 TCP 交换。
 	a.reachability.observe(b.info.ID(), vivid.ClusterReachabilityReachable, now, time.Second)

@@ -301,6 +301,7 @@ func (a *Actor) sendUDPExchange(_ vivid.ActorContext, peer vivid.ActorRef, ping 
 	if !u.send(info, a.udpPacket(udpPing, info, state.probe, ping.Digest, a.udpChanges(ping))) {
 		return false
 	}
+	a.recordTraffic(peer.GetAddress(), "dispatch", "udp", "ping", ping.GossipType)
 	a.count(metrics.GossipUDPAcceptedTotalCounter, 1)
 	interval := min(time.Second, a.opts.ReachabilityTTL/3)
 	if interval <= 0 || state.lastTCP.IsZero() || now.Sub(state.lastTCP) >= interval || state.lastAck.IsZero() ||
@@ -365,6 +366,11 @@ func (a *Actor) onUDP(ctx vivid.ActorContext, datagram udpDatagram, now time.Tim
 	} else if packet.kind != udpPing {
 		return
 	}
+	message := "ping"
+	if packet.kind == udpPong {
+		message = "pong"
+	}
+	a.recordTraffic(info.ActorRef.GetAddress(), "receive", "udp", message, "")
 	for _, change := range packet.changes {
 		known := a.view.Members().Get(change.id)
 		if known == nil || known.ID() == a.info.ID() {
@@ -384,6 +390,7 @@ func (a *Actor) onUDP(ctx vivid.ActorContext, datagram udpDatagram, now time.Tim
 	if packet.kind == udpPing {
 		if u.send(info, a.udpPacket(udpPong, info, packet.probe, a.currentOutboundView().digest, nil)) {
 			a.count(metrics.GossipUDPAcceptedTotalCounter, 1)
+			a.recordTraffic(info.ActorRef.GetAddress(), "dispatch", "udp", "pong", "")
 		}
 	}
 }

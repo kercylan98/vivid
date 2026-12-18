@@ -59,3 +59,11 @@ Read, write and ownership-validation statistics contain completed counts, error 
 [Vivid Console](/docs/integrations/console) provides a shard view, identity/key lookup and explicit majority checks. Connect to a gateway on the intended replica node for local management; the gateway does not deploy processes or silently forward writes to a Leader. Observe a pending member change until its committed phase is clear. If a write result is unknown, query its state before taking another action.
 
 Run [shard load and recovery acceptance](/docs/cluster/sharding-capacity) to verify that an unavailable shard is distinguishable from healthy shards with confirmed business progress.
+
+## Gossip traffic observations
+
+Enable `WithActorSystemClusterGossipTrafficObservation(true)` and subscribe to `ves.ClusterGossipTrafficEvent{}` on the event stream. Disabled by default, this aggregates metadata only: peer address, direction, transport, message type and existing protocol purpose. Batches contain at most 128 records and are published at most once per second. `Dropped` counts operations excluded by the record limit; consumers must bound their own processing.
+
+`dispatch` means handed to Remoting or the bounded UDP send queue, not confirmed network delivery. `receive` means local protocol validation passed. `timeout` means the direct probe budget expired, recorded once, without implying membership removal. UDP observations do not change public reachability.
+
+Use `LocalID`, local window timestamps and counters to identify the observer. An address alone does not prove the remote boot identity. Startup, shutdown and lost batches can leave gaps; these observations are not a complete inventory of TCP sessions or network packets.

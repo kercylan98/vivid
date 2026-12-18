@@ -56,6 +56,7 @@ type ActorSystemClusterOptions struct {
 	Bootstrap               bool                        // 配置了种子时仍主动独立启动，默认 false
 	LaunchDelay             time.Duration               // 延迟启动时间，避免所有节点同时启动，导致集群瞬间压力过大，通常以随机值设置，默认 50~1000ms
 	GossipInterval          time.Duration               // 周期交换视图与本地稳定采样的间隔，默认 200 ms
+	ObserveGossipTraffic    bool                        // 显式启用有界逐边 Gossip 观测，默认关闭
 	GossipPeersCount        int                         // 每轮 Gossip 最多联络的目标地址数量，默认 5
 	MaxConcurrentProbes     int                         // 未完成直接往返观察的最大地址数量，默认 5，与每轮发送数量独立
 	GracefulShutdownTimeout time.Duration               // 优雅退出超时时间，默认 10 秒
@@ -266,4 +267,10 @@ func WithActorSystemClusterGracefulShutdownTimeout(timeout time.Duration) ActorS
 	return func(o *ActorSystemClusterOptions) {
 		o.GracefulShutdownTimeout = timeout
 	}
+}
+
+// WithActorSystemClusterGossipTrafficObservation 启用本地有界 Gossip 收发观测。
+// 通过 ves.ClusterGossipTrafficEvent 按至多每秒一次的批次发布，不记录载荷；不改变协议和探测预算。
+func WithActorSystemClusterGossipTrafficObservation(enabled bool) ActorSystemClusterOption {
+	return func(o *ActorSystemClusterOptions) { o.ObserveGossipTraffic = enabled }
 }

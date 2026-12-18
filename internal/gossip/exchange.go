@@ -80,6 +80,7 @@ func (a *Actor) onExchange(ctx vivid.ActorContext, ping *gossipmessages.Ping) {
 		a.info.Status == endpoint.StatusNone || a.info.Status == endpoint.StatusJoining {
 		return
 	}
+	a.recordTraffic(ping.Info.ActorRef.GetAddress(), "receive", "remoting", "ping", ping.GossipType)
 	version := versionvector.New()
 	version.Update(ping.Info.ID(), ping.Revision)
 	a.considerMember(ctx, ping.Info, version)
@@ -118,6 +119,7 @@ func (a *Actor) repairExchange(ctx vivid.ActorContext, info *endpoint.Informatio
 	e.peers[info.ID()] = peer
 	a.count(metrics.GossipFullRepairsTotalCounter, 1)
 	ctx.Tell(info.ActorRef, a.preparePing(gossipmessages.GossipTypeCycleSYNC))
+	a.recordTraffic(info.ActorRef.GetAddress(), "dispatch", "remoting", "ping", gossipmessages.GossipTypeCycleSYNC)
 }
 
 func (a *Actor) observeExchange(info *endpoint.Information, digest [32]byte) {

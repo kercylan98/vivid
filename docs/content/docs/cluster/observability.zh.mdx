@@ -59,3 +59,11 @@ check, checkErr := shard.Check(ctx)
 [Vivid Console](/zh/docs/integrations/console) 提供分片视图、身份或键定位与显式多数派检查。本地管理须连接到预期副本节点的网关；网关不负责部署进程，也不会静默转发写入到 Leader。成员变更应观察其已提交阶段；结果未知时，先查询状态，再决定后续动作。
 
 通过[分片负载与恢复验收](/zh/docs/cluster/sharding-capacity)，验证不可用片能被明确区分，同时看到健康片仍有业务确认进展。
+
+## Gossip 逐边操作观测
+
+使用 `WithActorSystemClusterGossipTrafficObservation(true)` 显式开启，在事件流订阅 `ves.ClusterGossipTrafficEvent{}`。默认关闭；开启后仅聚合目标地址、方向、传输、消息类型和原有传播原因，不记录载荷。每批最多 128 条，至多每秒发布一次；`Dropped` 报告超出条目上限的操作数，下游仍需有界处理。
+
+`dispatch` 表示已交给 Remoting 或 UDP 有界发送队列，不保证已经写入网络或对端收到；`receive` 表示本地完成协议校验；`timeout` 表示直接探测预算耗尽。TCP 探测超时只记录一次，不代表节点已退出。UDP 观察不改变公开可达性判断。
+
+结合 `LocalID`、本地时间窗口和计数识别观测来源；地址不能单独证明远端启动实例身份。启动、停止和批次丢失可能形成观测缺口；这些事件不构成所有 TCP 会话或全网报文的完整清单。

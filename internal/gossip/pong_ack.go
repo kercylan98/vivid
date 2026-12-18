@@ -19,6 +19,7 @@ func (a *Actor) replyPongAck(ctx vivid.ActorContext, ping *gossipmessages.Ping) 
 		ack.ProbeOriginID = ping.Info.ID()
 	}
 	ctx.Reply(ack)
+	a.recordTraffic(ping.Info.ActorRef.GetAddress(), "dispatch", "remoting", "ack", ping.GossipType)
 }
 
 // onPongAck 只接受已知实例当前状态的直接应答，不合并成员或导入版本。
@@ -32,6 +33,7 @@ func (a *Actor) onPongAck(ctx vivid.ActorContext, ack *gossipmessages.PongAck) {
 		member.Status != ack.Info.Status || member.DataCenter != ack.Info.DataCenter || !member.CreatedAt.Equal(ack.Info.CreatedAt) {
 		return
 	}
+	a.recordTraffic(ack.Info.ActorRef.GetAddress(), "receive", "remoting", "ack", ack.GossipType)
 	now := time.Now()
 	a.refreshReachability(ctx, now)
 	a.observeExchange(ack.Info, ack.Digest)
