@@ -9,7 +9,8 @@ import (
 )
 
 func TestSystem_RaftLearnerRecoveryAndQuorum(t *testing.T) {
-	n := newRaftRuntimeConfigurationTuned(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2}, Learners: []uint64{3}}, false, tuneFastRaftRuntime)
+	// 实盘恢复与业务提交使用常规集成时序；快速竞选仅用于独立的角色禁选验证。
+	n := newRaftRuntimeConfiguration(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2}, Learners: []uint64{3}})
 	leader := n.leader(t, 1, 2)
 	index := n.propose(t, leader, "initial")
 	n.committed(t, index, 1, 2, 3)
@@ -46,15 +47,27 @@ func TestSystem_RaftLearnerRecoveryAndQuorum(t *testing.T) {
 	require.True(t, n.status(t, 3).Learner)
 	require.Equal(t, []byte("recovered"), n.get(t, 3, "recovered").Value)
 	n.partition(3)
-	term := n.status(t, 3).Term
-	// 覆盖最长竞选等待的两个周期，隔离期间的周期驱动不得发起竞选或使节点失败。
-	require.Never(t, func() bool {
-		status := n.status(t, 3)
-		return status.Role != clusterstore.RaftFollower || status.Term != term || !status.Learner
-	}, time.Second, 20*time.Millisecond)
 	index = n.propose(t, n.leader(t, 1, 2), "without-learner")
 	n.committed(t, index, 1, 2)
 	n.partition()
 	n.committed(t, index, 3)
 	require.Equal(t, []byte("without-learner"), n.get(t, 3, "without-learner").Value)
+}
+
+func TestSystem_RaftLearnerDoesNotCampaignWhenIsolated(t *testing.T) {
+	n := newRaftRuntimeConfigurationTuned(t, false, nil, clusterstore.RaftConfig{GroupID: "runtime", Voters: []uint64{1, 2}, Learners: []uint64{3}}, false, tuneFastRaftRuntime)
+	leader := n.leader(t, 1, 2)
+	index := n.status(t, leader).Commit
+	n.committed(t, index, 3)
+	require.NoError(t, n.systems[3].Stop(3*time.Second))
+	delete(n.systems, 3)
+	n.start(t, 3, false)
+	n.committed(t, index, 3)
+	n.partition(3)
+	term := n.status(t, 3).Term
+	// 覆盖最长竞选等待的两个周期；只观察角色，不在快速窗口中断言业务写入一定成功。
+	require.Never(t, func() bool {
+		status := n.status(t, 3)
+		return status.Role != clusterstore.RaftFollower || status.Term != term || !status.Learner
+	}, time.Second, 20*time.Millisecond)
 }
