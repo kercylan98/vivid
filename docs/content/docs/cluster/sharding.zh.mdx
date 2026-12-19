@@ -3,7 +3,7 @@ title: 数据分片与副本地域放置
 description: 在同一集群内通过独立 Raft 组分布共享数据与虚拟 Actor 状态
 ---
 
-通过 `WithActorSystemClusterSharding` 将业务数据分布到固定数量的逻辑分片。每片拥有独立的 Raft 多数派、WAL、快照与请求额度。业务仍使用 `Cluster().Store(namespace)` 和 `Cluster().VirtualRef(kind, name)`，无需为每次调用选择 Raft 节点。
+通过 `WithActorSystemClusterSharding` 将业务数据分布到固定数量的逻辑分片。每片拥有独立的 Raft 多数派、WAL、快照与请求额度。业务仍使用 `Cluster().Store(namespace)` 和 `kind.Ref(key)`，无需为每次调用选择 Raft 节点。
 
 ## 声明分片
 

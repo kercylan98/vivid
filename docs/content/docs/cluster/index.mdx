@@ -13,9 +13,9 @@ The framework registers codecs for internal cluster messages. Business messages 
 
 ## Current capabilities
 
-The implementation provides membership discovery, membership view synchronization, departure propagation, virtual Actor routing, strongly consistent shared storage, and business Topic publish/subscribe. Obtain logical references with `system.Cluster().VirtualRef(kind, name)` and access the [cluster shared storage](/docs/cluster/store) with `system.Cluster().Store(namespace)`. Import `pkg/clusteradmin` explicitly for diagnostics and operations; see [Local membership queries](/docs/cluster/runtime/context). Connection authentication uses Remoting TLS/mTLS.
+The implementation provides membership discovery, membership view synchronization, departure propagation, virtual Actor routing, strongly consistent shared storage, and business Topic publish/subscribe. Obtain logical references with `kind.Ref(key)` and access the [cluster shared storage](/docs/cluster/store) with `system.Cluster().Store(namespace)`. Import `pkg/clusteradmin` explicitly for diagnostics and operations; see [Local membership queries](/docs/cluster/runtime/context). Connection authentication uses Remoting TLS/mTLS.
 
-Membership status, version vectors, and local view stability do not establish current health or write eligibility. Enable [coordination nodes](/docs/cluster/coordination) and [virtual Actor routing](/docs/basics/virtual-actor) in the same cluster configuration, sharing the cluster name and coordination member table. A separate virtual Actor cluster is unnecessary. Failed sessions can be taken over on demand; business operations across data centers still require durable state and generation checks at the resource.
+Membership status, version vectors, and local view stability do not establish current health or write eligibility. Declare [coordination members](/docs/cluster/coordination) in the same cluster configuration; [virtual Actors](/docs/basics/virtual-actor) automatically use cluster scope and ownership. No separate switch or virtual Actor cluster is required. Failed sessions can be taken over on demand; business operations across data centers still require durable state and generation checks at the resource.
 
 When a virtual Actor has no owner, its first activation entry can be discovered from locally known Up members without configuring addresses for each kind. Before a planned shutdown, [drain virtual Actors](/docs/basics/virtual-actor) and retain coordination services until business cleanup and ownership release finish. After a crash or partition, subsequent logical calls observe the session and trigger [automatic takeover](/docs/basics/virtual-actor). Conditional revocation remains available for manual maintenance.
 
@@ -25,6 +25,7 @@ When a virtual Actor has no owner, its first activation entry can be discovered 
 - [Publish/subscribe](/docs/cluster/pubsub): cross-node Topics, bounded subscription queues, and acknowledgments.
 - [Cluster shared storage](/docs/cluster/store): strongly consistent reads, creation, CAS updates, and conditional deletion across nodes.
 - [Cluster deployment](/docs/cluster/deployment): addresses, network requirements, startup order, and recovery checks.
+- [Deployment practices](/docs/cluster/deployment-guides): choose single-node, single-region, Kubernetes, or multi-region deployment, and plan release operations.
 - [Data sharding and replica placement](/docs/cluster/sharding): independent business Raft groups, regional voting majorities, and per-shard operations.
 - [Shard diagnostics](/docs/cluster/observability): identity/key lookup, replica and capacity observations, and independent majority reads.
 - [Shard load and recovery](/docs/cluster/sharding-capacity): current mixed-load, single-shard fault, compaction and original-WAL recovery measurements.
@@ -40,3 +41,4 @@ When a virtual Actor has no owner, its first activation entry can be discovered 
 - [Remoting](/docs/config/remoting): addresses, business codecs, and remote delivery.
 - [Multiple data centers](/docs/cluster/topology/multi-datacenter): connectivity, partition recovery, and current boundaries.
 - [Cluster validation](/docs/cluster/validation): local synthetic workloads, region partitions, mixed storage load, and report interpretation.
+- [Routers and service discovery](/docs/basics/router): discover registered Workers in the current cluster and distribute work through ordinary Tell/Ask, with explicit partial coverage and registration lifetime checks.

@@ -1,0 +1,128 @@
+---
+title: Router 与服务发现
+description: 使用 Actor 池、显式分组与自动发现的服务分配工作。
+---
+
+Router 为每条消息选择一个 Worker。同类工作可以交给多个 Worker 时使用 Router；业务身份需要在激活之间保持状态时使用[虚拟 Actor](/zh/docs/basics/virtual-actor)。一致性哈希只负责选址，不迁移状态或建立唯一归属。[Topic](/zh/docs/cluster/pubsub) 则是向订阅者发布事件，不从中选择一个执行者。
+
+## 创建 Pool
+
+`ActorSystem.RouterOf` 和 `ActorContext.RouterOf` 返回普通 Actor 引用，继续使用 `Tell`、`Ask` 和 `Async().Request`。Pool 创建本地子 Actor；Provider 每次须返回独立实例，本机依赖由闭包注入。
+
+```go
+pool, err := system.RouterOf(
+    vivid.NewRouterPool(4, vivid.ActorProviderFN(func() vivid.Actor {
+        return &Worker{Database: database}
+    }), vivid.WithRouterWorkerOptions(
+        vivid.WithActorMailboxCapacity(256),
+    )),
+    vivid.WithActorName("compute"),
+    vivid.WithActorMailboxCapacity(512),
+)
+if err != nil {
+    return err
+}
+reply, err := system.Ask(pool, job).Result()
+```
+
+默认采用轮询策略。Router 和 Pool Worker 的默认邮箱容量均为 1024 条，包含正在处理的消息，可通过 Actor 选项调整。邮箱满时，框架 Ask 明确返回 `ErrorMailboxOverloaded`，普通 Tell 通过死信观测失败。入队不代表处理成功。
+
+Router 使用框架内置邮箱调度，自定义邮箱实现在创建时拒绝。Worker 使用自定义邮箱时，须同时传入 `WithActorMailboxCapacity(0)` 关闭默认有界邮箱。单个 Pool 和显式 Group 均最多接纳 4096 个 Worker。
+
+Pool 在 `OnLaunch` 中初始化。工厂失败通过后续请求及 `RouterSnapshot.WorkerFailed` 报告；已创建的部分子 Actor 仍归 Pool 管理，在 Pool 停止时清理。Worker panic 沿用 Router 的监督策略，通过 `WithActorSupervisionStrategy` 配置。Worker 最终退出时尝试补建一次；补建失败后停止业务分发，使用相同的错误和观测路径报告。Router 停止或重启时停止子级，重启后的 Pool 创建新 Worker。普通监督重启不重放导致失败的业务消息。
+
+## 使用已有 Worker
+
+```go
+group, err := system.RouterOf(vivid.NewRouterGroup(vivid.ActorRefs{first, second}))
+if err != nil {
+    return err
+}
+_, err = system.Ask(group, &vivid.RouterSetRoutees{
+    Routees: vivid.ActorRefs{second, third},
+}).Result()
+```
+
+Group 不拥有目标。替换列表或停止 Group 均不会停止 Worker。重复引用在保留输入顺序的同时去重，死亡通知会移除最终退出的目标。显式引用沿用普通本地和远程引用语义，远端不可用仍可能直到超时才失败。Pool 和 Group 仅接纳普通 Worker 引用，不接纳虚拟引用、系统根引用和框架端点。选择策略应避免在 Router 之间建立环。
+
+## 选择策略
+
+```go
+random := vivid.NewRouterGroup(workers,
+    vivid.WithRouterStrategy(vivid.RouterRandom),
+)
+
+keyed := vivid.NewRouterGroup(workers,
+    vivid.WithRouterConsistentHash(func(message vivid.Message) (string, error) {
+        job, ok := message.(Job)
+        if !ok {
+            return "", vivid.ErrorIllegalArgument
+        }
+        return job.CustomerID, nil
+    }),
+)
+
+custom := vivid.NewRouterGroup(workers,
+    vivid.WithRouterSelector(func(message vivid.Message, candidates vivid.ActorRefs) (int, error) {
+        return 0, nil
+    }),
+)
+```
+
+一致性哈希使用业务键和 Worker 的地址、路径进行确定性的 rendezvous 选择。目标集合不变时，同一键选择同一 Worker；移除一个 Worker 时只改派原本属于它的键。成员变动、重启及 Worker 可变状态仍需业务处理。键最长 4096 字节，不持久化。自定义选择器优先于内置策略，接收独立目标列表并返回一个索引；越界、错误或 panic 会以 `ErrorRouterSelection` 拒绝当前消息。回调在 Router 消息线程执行，应快速返回。
+
+## 注册与发现服务
+
+```go
+worker, err := system.ActorOf(&Worker{}, vivid.WithActorService("compute"))
+if err != nil {
+    return err
+}
+
+// 也可以显式管理额外的服务登记。
+registration, err := system.Services().Register("reports", worker)
+if err != nil {
+    return err
+}
+defer registration.Close()
+
+listing, err := system.Services().Lookup(ctx, "compute")
+// 即使返回部分端点，也应检查 listing.Complete 与每个 listing.Nodes[i].Error。
+// 不完整的发现结果不能解释为服务不存在。
+```
+
+`Services()` 随系统环境确定作用域：未配置集群时发现本地服务；配置集群后查询当前集群的 Up 成员，复用原有成员发现和 Remoting 配置，不需要另一个集群、Raft 存储或外部注册中心。Gossip 发现不提供全局强一致目录或登记就绪屏障；刚加入和尚未发现的节点可能不在查询集合中，即使所有被查询成员均已应答。网络分区可能得到部分结果。
+
+只能登记本系统实际创建的本地普通 Actor 引用；解析引用、远程引用和其他系统的引用均拒绝。登记绑定具体 Actor 生命周期：成功监督重启保留；显式关闭、初始化失败、重启失败和最终退出均撤销。子 Actor 不继承服务，同一 Actor 的同名服务不可重复登记。每节点最多登记 4096 个端点，每次查询最多 256 个节点地址、合计最多 4096 个端点。每节点最多 64 个并行发现，每次最多 8 个网络查询并发。Lookup 响应调用方取消，总预算最多 5 秒。服务名为非空 UTF-8 字符串，最长 256 字节，不含 NUL 和换行符。
+
+## 按服务自动路由
+
+```go
+router, err := system.RouterOf(vivid.NewServiceRouter("compute"))
+if err != nil {
+    return err
+}
+system.Tell(router, job)
+```
+
+服务 Group 异步执行首次查询，随后在每次查询完成 1 秒后刷新，默认发现预算 2 秒、列表有效期 5 秒。通过 `WithRouterDiscovery(interval, timeout, ttl)` 调整；TTL 至少覆盖刷新间隔与查询预算之和，查询预算最多 5 秒。仅使用本次实际应答节点确认的端点。部分发现仍可使用已确认目标，同时以 `DiscoveryComplete=false`、`DiscoveryFailed=true` 显式报告覆盖缺失。列表为空、完全失败或过期时，立即以 `ErrorRouterNoRoutees` 拒绝，不缓存业务消息等待服务出现。
+
+宿主在投递时校验节点启动身份和注册 ID。关闭登记或在同路径重建 Actor 后，旧列表会失效，不会跟随新实例。撤销登记期间已接纳的在途投递仍可能到达旧 Actor。该校验用于生命周期隔离，不是认证或唯一执行授权。
+
+首次发现没有全局就绪屏障。如果启动流程要求已有 Worker，应先查询 `RouterSnapshotRequest` 或进行业务就绪协调，再发送写入。快照只是观察，查询后目标仍可能立即退出。
+
+## 请求、广播和顺序
+
+Router 保留原发送方，Worker 直接回复原调用者的 Future，不额外创建业务 Ask 或回复代理。每次请求只向选中的一个 Worker 发送一次。超时、断链、邮箱满和结果未知都不会自动换 Worker 重发。取消只结束调用方等待，不能撤回已发送的操作。
+
+显式广播使用 `Tell(router, &vivid.RouterBroadcast{Message: notification})`，向当前每个目标各尝试一次。通过 Ask 广播会在分发前返回 `ErrorRouterBroadcastAsk`，不汇总应答，不提供所有目标原子接纳或可靠投递保证。本地 Worker 共享负载，消息须按不可变对象使用。跨节点业务消息仍需正常配置[消息编解码](/zh/docs/config/remoting)。
+
+Router 串行选择目标，每个 Worker 串行处理自己的邮箱，不保证不同 Worker 之间的处理和应答顺序。一致性哈希也不保证多个 Router、成员变化或不同网络通道之间的全局同键顺序。
+
+## 可观测性
+
+`Ask(router, &vivid.RouterSnapshotRequest{})` 返回目标引用、已处理输入量、投递尝试数、Router 层拒绝数、广播数及发现状态的副本。`Routed` 统计尝试，包含后续可能被下游拒绝的投递，不代表业务完成。进入 Router 前的邮箱拒绝由邮箱观测记录，不计入其已处理消息计数。
+
+启用[内核 Observer](/zh/docs/runtime-observation) 后，路由选择和拒绝、服务查询分别使用 `router`、`service` 事件种类。诊断模式发布 `ActorSnapshot.RouterKnown` 与纯值的 `ActorSnapshot.Router`，并复用邮箱深度、容量、处理和暂停观测。`Observer.InspectActor` 读取已发布数据，无需向 Router 发送请求，Router 阻塞时仍可检查。Prometheus 与 OpenTelemetry 导出器支持这些事件种类。
+
+本地 Pool 和服务 Group 的完整可运行示例见 [`examples/router`](https://github.com/kercylan98/vivid/tree/dev/examples/router)。

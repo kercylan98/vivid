@@ -1,9 +1,9 @@
 ---
 title: 内核运行观测
-description: 无需 Console，查询消息进展、Actor 状态、有界诊断并导出实际测量的阶段
+description: 查询消息进展、Actor 状态、有界诊断并导出实际测量的阶段
 ---
 
-`pkg/observability` 在运行时事实发生点采集，不依赖 Console、网关或外部 Collector。观测器保留有界值记录并返回独立快照；查询阻塞中的 Actor 不向其邮箱发送请求。
+`pkg/observability` 在运行时事实发生点采集。观测器保留有界值记录并返回独立快照；查询阻塞中的 Actor 不向其邮箱发送请求。
 
 ## 开启观测
 
@@ -158,6 +158,8 @@ observer, err := observability.New(observability.Options{
 `observationotel.FromContext(ctx)` 读取已有 OTel 身份；`observationotel.ContextWithTrace(ctx, source)` 用 Vivid 身份关联显式外部调用。两者不改变截止时间或取消语义，也不传播任意 baggage 或业务 payload。
 
 ## 资源限制与失败
+
+[Router 与服务发现](/zh/docs/basics/router) 发布 `router` 路由、拒绝及 `service` 查询事件。诊断模式下，`ActorSnapshot.RouterKnown` 标记 Router 快照，`ActorSnapshot.Router` 提供目标数量、路由尝试、Router 层拒绝及发现状态。这些值由 `InspectActor` 直接读取，不请求 Router 邮箱。邮箱准入和业务完成仍使用各自的观测阶段。
 
 事件可用有界 `AttemptID` 区分逻辑 `MessageID` 与实际尝试，通过 `Links` 和 `LinkCount` 携带最多四个真实来源上下文；`LinksDropped` 报告发布边界因上限省略的额外关联。OTel 适配器保留尝试身份和省略数量并映射 span links，不补造关联，也不把关联当成完成证据。
 

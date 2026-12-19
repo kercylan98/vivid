@@ -27,7 +27,7 @@ func TestReceiveQuota_TCPVirtualRouteKeepsReceiptUntilExecution(t *testing.T) {
 	})
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
-	require.NoError(t, owner.Ask(owner.Cluster().VirtualRef("worker", "quota"), 1, 3*time.Second).Wait())
+	require.NoError(t, owner.Ask(virtualRefForTest("worker", "quota"), 1, 3*time.Second).Wait())
 	ownership, exists, err := client.lookup(context.Background(), virtualKey{"worker", "quota"})
 	require.NoError(t, err)
 	require.True(t, exists)

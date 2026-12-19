@@ -63,7 +63,7 @@ func TestVirtualKind_LocalIdentityAndOrdinaryContext(t *testing.T) {
 	})
 	s := NewTestSystem(t, option, vivid.WithActorSystemLogger(log.NewSilentLogger()))
 	t.Cleanup(func() { require.NoError(t, s.Stop(time.Second)) })
-	ref, err := kind.Ref(s.Cluster(), key)
+	ref, err := kind.Ref(key)
 	require.NoError(t, err)
 	require.Zero(t, calls.Load(), "取得引用不会执行构造函数")
 	for range 2 {
@@ -180,21 +180,21 @@ func testVirtualKindTCPLifecycle[K any](t *testing.T, hostKind, callerKind vivid
 		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{callerKind.Kind(): address}, GossipInterval: 50 * time.Millisecond,
 	}))
 	waitVirtualControlReady(t, owner, caller)
-	ref, err := callerKind.Ref(caller.Cluster(), key)
+	ref, err := callerKind.Ref(key)
 	require.NoError(t, err)
-	equivalentRef, err := callerKind.Ref(caller.Cluster(), equivalent)
+	equivalentRef, err := callerKind.Ref(equivalent)
 	require.NoError(t, err)
 	require.True(t, ref.Equals(equivalentRef), "相同字段与 map 内容不随插入顺序改变逻辑身份")
 	for _, pair := range aliases {
-		first, err := callerKind.Ref(caller.Cluster(), pair[0])
+		first, err := callerKind.Ref(pair[0])
 		require.NoError(t, err)
-		second, err := callerKind.Ref(caller.Cluster(), pair[1])
+		second, err := callerKind.Ref(pair[1])
 		require.NoError(t, err)
 		require.True(t, first.Equals(second), "nil 与空集合属于同一规范身份")
 	}
 	require.Zero(t, calls.Load(), "构造引用不激活 Actor")
 	require.Empty(t, caller.options.VirtualActors, "纯调用方无须注册工厂或宿主依赖")
-	require.True(t, ref.Equals(caller.Cluster().VirtualRef(hostKind.Kind(), ref.GetPath())))
+	require.True(t, ref.Equals(virtualRefForTest(hostKind.Kind(), ref.GetPath())))
 	check := func(phase, data string) vivid.VirtualActorActivation {
 		t.Helper()
 		actual := receiveRetryResult(t, observed)

@@ -1,0 +1,49 @@
+---
+title: Release and operations
+description: Establish admission, shutdown, observation, and recovery practices for a chosen topology
+---
+
+Apply this guide to the [deployment you selected](/docs/cluster/deployment-guides). Set acceptance criteria from confirmed application behavior and retained data, then exercise both planned maintenance and unexpected failure.
+
+## Before taking traffic
+
+1. Record the Vivid and application versions, message codecs, business snapshot formats, and original cluster declarations. Define what a successful business acknowledgment means.
+2. Verify advertised addresses, seeds, authentication, replica identities, and storage recovery mode. Recover a known value from the original directory and complete a new confirmed operation.
+3. Set bounded mailboxes and in-flight work, and measure CPU, memory, storage latency, and business tail latency under the intended load. Retain enough capacity for the chosen failure case.
+4. Check readiness for the actual service. `Start()` proves local startup, and `admin.Ready()` reports initial joining; neither confirms every required group's majority or application recovery.
+
+Use [shard diagnostics](/docs/cluster/observability) for a separate majority check. It is a sample, not a lease for later writes. The application should handle failures after readiness and should not require every unrelated shard to be available for all traffic.
+
+## Stop or restart one node
+
+1. Stop admitting new application work and finish in-flight transactions and external effects according to the application's protocol.
+2. For a business host, use `DrainVirtualActors` through `pkg/clusteradmin` when explicit hosting drain is needed. Draining permanently closes hosting for that system instance; it is not a temporary readiness toggle.
+3. Keep the required coordination and shard majorities available while business cleanup and ownership release finish. Call `system.Stop()` and wait for completion; after a wait timeout, shutdown continues.
+4. Recreate the system. A replica recovers its original NodeID, registered address, declarations, and complete directory with `Create: false`; a business host uses a new hosting session. Verify new business reads and confirmed writes before proceeding to another node.
+
+Follow [same-version restart rules](/docs/cluster/releases). Do not infer mixed-version safety or on-disk compatibility from a successful connection or Kubernetes rollout. Check the version contract separately before an application or framework upgrade.
+
+Mailboxes and unfinished replies do not survive restart. On Ask timeout or `ErrorVirtualOutcomeUnknown`, query the actual business result before deciding whether the application's idempotency protocol permits another attempt. The framework does not turn shutdown into durable message delivery.
+
+## Observe independently of business Actors
+
+| Question | Useful evidence |
+| --- | --- |
+| Are requests progressing? | Application-confirmed operations, rejected and unknown outcomes, measured end-to-end latency |
+| Is an Actor blocked or overloaded? | [Kernel observations](/docs/runtime-observation), published Actor state, mailbox pressure, and bounded diagnostics |
+| Is persistence delaying the group? | [Metrics](/docs/config/metrics) for storage duration and errors, replica observations, and disk capacity |
+| Can the selected group confirm an operation now? | An explicit bounded majority check, with its timestamp and error |
+
+Runtime message counters include framework traffic and are not business TPS. Missing samples remain unknown. Configure bounded retention and export through the available Prometheus or OpenTelemetry integrations as needed; application health should remain observable when its business mailbox is blocked.
+
+## Distinguish restart, replacement, and disaster recovery
+
+| Situation | Procedure |
+| --- | --- |
+| Process replaced, original storage intact | Recover the original replica identity and full directory |
+| Replica disk lost or registered address must change | Prepare a new identity and use [replica replacement](/docs/cluster/expansion); do not create empty data under the old ID |
+| Original history cannot continue and business recovery is required | Use a verified [business backup](/docs/cluster/backup), restore into a new cluster, and fence old external writers before switching traffic |
+
+Replicas are not backups. Backups record committed state points, may lag, and do not include arbitrary application memory or external databases. Sharded backups are not a cross-shard transaction. Validate recovery and the application's external-write isolation before depending on them.
+
+For acceptance, run [fault and workload exercises](/docs/cluster/validation) matching your chosen topology. On the target infrastructure, also verify process termination, storage unavailability, resource pressure, partition recovery, and unknown-result reconciliation. Preserve versions, workload settings, raw results, and the observed recovery limits.

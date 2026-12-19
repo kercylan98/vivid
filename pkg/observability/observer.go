@@ -576,7 +576,7 @@ func (o *Observer) removeActor(id string) {
 
 func validKind(k Kind) Kind {
 	switch k {
-	case KindMessage, KindRequest, KindActor, KindAsync, KindScheduler, KindRemoting, KindVirtual, KindStore, KindDelivery, KindTopic, KindSystem:
+	case KindMessage, KindRequest, KindActor, KindAsync, KindScheduler, KindRemoting, KindVirtual, KindStore, KindDelivery, KindTopic, KindSystem, KindRouter, KindService:
 		return k
 	}
 	return KindSystem

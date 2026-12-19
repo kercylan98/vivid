@@ -90,7 +90,7 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	}
 	caller := startCaller()
 	require.NoError(t, caller.clusterReady(3*time.Second).Wait())
-	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "before"), 1, 3*time.Second).Wait())
+	require.NoError(t, caller.Ask(virtualRefForTest("worker", "before"), 1, 3*time.Second).Wait())
 	require.Eventually(t, func() bool {
 		status, err := target.coordinationStatus(time.Second).Result()
 		return err == nil && status.ConfigurationVersion == 3 && !status.Joint
@@ -101,15 +101,15 @@ func TestSystem_CoordinationAdmissionTCPAndSuccessor(t *testing.T) {
 	source = coordinationTestSystem(t, o, vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterBootstrap(true)))
 	require.NoError(t, source.Start())
 	waitCoordinationLeader(t, target)
-	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "after-election"), 2, 3*time.Second).Wait(), "旧入口须返回新增Leader的可信联络线索")
+	require.NoError(t, caller.Ask(virtualRefForTest("worker", "after-election"), 2, 3*time.Second).Wait(), "旧入口须返回新增Leader的可信联络线索")
 	_, err = target.changeCoordinationConfiguration(vivid.CoordinationConfigurationChange{ExpectedVersion: 3, Voters: []uint64{4}}).Result()
 	require.NoError(t, err)
 	require.NoError(t, source.Stop(3*time.Second))
-	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "after-removal"), 3, 3*time.Second).Wait(), "已发现入口在初始节点退出后继续有效")
+	require.NoError(t, caller.Ask(virtualRefForTest("worker", "after-removal"), 3, 3*time.Second).Wait(), "已发现入口在初始节点退出后继续有效")
 	require.NoError(t, caller.Stop(3*time.Second))
 	caller = startCaller()
 	require.NoError(t, caller.clusterReady(3*time.Second).Wait())
-	require.NoError(t, caller.Ask(caller.Cluster().VirtualRef("worker", "cold-client"), 4, 3*time.Second).Wait(), "新客户端须经成员视图寻找原始入口外的登记来源")
+	require.NoError(t, caller.Ask(virtualRefForTest("worker", "cold-client"), 4, 3*time.Second).Wait(), "新客户端须经成员视图寻找原始入口外的登记来源")
 	drop.Store(true)
 	lost, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	_, err = caller.virtualCoordinator.cluster.client.control.call(lost, clusterstore.RaftControlExecute, clusterstore.Command{Operation: clusterstore.Put, Key: "lost-after-discovery", Value: []byte("once")}, "")

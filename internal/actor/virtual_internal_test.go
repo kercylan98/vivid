@@ -74,7 +74,7 @@ func TestVirtual_ConcurrentActivation(t *testing.T) {
 		})
 	}), vivid.VirtualActorOptions{})
 	defer unblock()
-	ref := system.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	first := system.Ask(ref, 0)
 	receiveRetryResult(t, entered)
 	requests := make(chan vivid.Future[vivid.Message], 64)
@@ -106,7 +106,7 @@ func TestVirtual_IndependentAndReentrantInitialization(t *testing.T) {
 			close(entered)
 			<-release
 			return vivid.NewPrelaunchActor(func(ctx vivid.PrelaunchContext) error {
-				return system.Ask(system.Cluster().VirtualRef("fast", "one"), 1).Wait()
+				return system.Ask(virtualRefForTest("fast", "one"), 1).Wait()
 			}, vivid.ActorFN(virtualReply))
 		})),
 		withVirtualActorForTest("fast", virtualActorTestFactory(func(kind, name string) vivid.Actor {
@@ -116,9 +116,9 @@ func TestVirtual_IndependentAndReentrantInitialization(t *testing.T) {
 	require.NoError(t, system.Start())
 	t.Cleanup(func() { require.NoError(t, system.Stop(time.Second)) })
 	defer unblock()
-	request := system.Ask(system.Cluster().VirtualRef("slow", "one"), 1)
+	request := system.Ask(virtualRefForTest("slow", "one"), 1)
 	receiveRetryResult(t, entered)
-	require.NoError(t, system.Ask(system.Cluster().VirtualRef("fast", "one"), 1).Wait(), "不同身份不等待慢 Provider")
+	require.NoError(t, system.Ask(virtualRefForTest("fast", "one"), 1).Wait(), "不同身份不等待慢 Provider")
 	unblock()
 	require.NoError(t, request.Wait(), "预启动重入其他身份不持有激活锁")
 }
@@ -144,7 +144,7 @@ func TestVirtual_ActivationFailureRetry(t *testing.T) {
 				}
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{})
-			ref := system.Cluster().VirtualRef("worker", "one")
+			ref := virtualRefForTest("worker", "one")
 			require.ErrorIs(t, system.Ask(ref, 1).Wait(), vivid.ErrorActorSpawnFailed)
 			require.NoError(t, system.Ask(ref, 1).Wait())
 			require.EqualValues(t, 2, calls.Load())
@@ -168,10 +168,10 @@ func TestVirtual_ActivationBudgetAndStop(t *testing.T) {
 		})),
 	)
 	defer unblock()
-	first := system.Ask(system.Cluster().VirtualRef("worker", "one"), 1, 0)
+	first := system.Ask(virtualRefForTest("worker", "one"), 1, 0)
 	receiveRetryResult(t, entered)
-	second := system.Ask(system.Cluster().VirtualRef("worker", "two"), 1, 0)
-	require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("worker", "three"), 1).Wait(), vivid.ErrorVirtualPendingMessagesFull)
+	second := system.Ask(virtualRefForTest("worker", "two"), 1, 0)
+	require.ErrorIs(t, system.Ask(virtualRefForTest("worker", "three"), 1).Wait(), vivid.ErrorVirtualPendingMessagesFull)
 	require.ErrorIs(t, system.Stop(time.Millisecond), vivid.ErrorActorSystemStopFailed)
 	require.ErrorIs(t, first.Wait(), vivid.ErrorActorSystemStopped)
 	require.ErrorIs(t, second.Wait(), vivid.ErrorActorSystemStopped)
@@ -203,11 +203,11 @@ func TestVirtual_AskTimeoutIncludesActivation(t *testing.T) {
 		})
 	}), vivid.VirtualActorOptions{})
 	defer unblock()
-	request := system.Ask(system.Cluster().VirtualRef("worker", "one"), "expired", 5*time.Millisecond)
+	request := system.Ask(virtualRefForTest("worker", "one"), "expired", 5*time.Millisecond)
 	receiveRetryResult(t, entered)
 	require.ErrorIs(t, request.Wait(), vivid.ErrorFutureTimeout)
 	unblock()
-	require.NoError(t, system.Ask(system.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, system.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	require.Zero(t, received.Load())
 }
 
@@ -229,7 +229,7 @@ func TestVirtual_PassivationWaitsForCleanup(t *testing.T) {
 				})
 			}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
 			defer unblock()
-			ref := system.Cluster().VirtualRef("worker", "one")
+			ref := virtualRefForTest("worker", "one")
 			first, err := system.Ask(ref, 1).Result()
 			require.NoError(t, err)
 			old := waitVirtualMailbox(t, system.System, "one")
@@ -266,7 +266,7 @@ func TestVirtual_IdleTimerAndDisabledPassivation(t *testing.T) {
 			virtualReply(ctx)
 		})
 	}), vivid.VirtualActorOptions{IdleTimeout: 5 * time.Millisecond})
-	ref := system.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	first, err := system.Ask(ref, 1).Result()
 	require.NoError(t, err)
 	require.Same(t, first, receiveRetryResult(t, killed))
@@ -277,7 +277,7 @@ func TestVirtual_IdleTimerAndDisabledPassivation(t *testing.T) {
 	disabled := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{IdleTimeout: -1})
-	require.NoError(t, disabled.Ask(disabled.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, disabled.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	m := waitVirtualMailbox(t, disabled.System, "one")
 	require.Nil(t, m.timer)
 }
@@ -286,7 +286,7 @@ func TestVirtual_PausedMailboxKeepsPendingMessages(t *testing.T) {
 	system := newVirtualTestSystem(t, virtualActorTestFactory(func(kind, name string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-	ref := system.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	require.NoError(t, system.Ask(ref, 1).Wait())
 	m := waitVirtualMailbox(t, system.System, "one")
 	m.Pause()
@@ -310,15 +310,17 @@ func TestVirtual_IdentityKeyAndInvalidRecipient(t *testing.T) {
 		withVirtualActorForTest("a", provider),
 	)
 	t.Cleanup(func() { require.NoError(t, system.Stop(time.Second)) })
-	first, err := system.Ask(system.Cluster().VirtualRef("a/b", "c"), 1).Result()
+	first, err := system.Ask(virtualRefForTest("a/b", "c"), 1).Result()
 	require.NoError(t, err)
-	second, err := system.Ask(system.Cluster().VirtualRef("a", "b/c"), 1).Result()
+	second, err := system.Ask(virtualRefForTest("a", "b/c"), 1).Result()
 	require.NoError(t, err)
 	require.NotSame(t, first, second)
 	require.EqualValues(t, 2, calls.Load())
-	require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("", "one"), 1).Wait(), vivid.ErrorIllegalArgument)
-	require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("a", ""), 1).Wait(), vivid.ErrorIllegalArgument)
-	require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("missing", "one"), 1).Wait(), vivid.ErrorVirtualActorProviderNotFound)
+	_, err = vivid.NewVirtualActorKind[string]("").Ref("one")
+	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
+	_, err = vivid.NewVirtualActorKind[string]("a").Ref("")
+	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
+	require.ErrorIs(t, system.Ask(virtualRefForTest("missing", "one"), 1).Wait(), vivid.ErrorVirtualActorProviderNotFound)
 }
 
 type virtualLifecycleActor struct {
@@ -374,7 +376,7 @@ func TestVirtual_NativeLifecycleAndRestart(t *testing.T) {
 			prelaunch: &prelaunch, preRestart: &preRestart, restarted: &restarted, launched: launched,
 		}
 	}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-	ref := system.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	first, err := system.Ask(ref, 1).Result()
 	require.NoError(t, err)
 	require.EqualValues(t, 1, first)
@@ -420,16 +422,16 @@ func TestVirtual_ActivationLimitRetainsExistingIdentity(t *testing.T) {
 	system := newVirtualTestSystem(t, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{ActivationLimit: 1, IdleTimeout: time.Hour})
-	require.NoError(t, system.Ask(system.Cluster().VirtualRef("worker", "one"), 1).Wait())
-	require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("worker", "two"), 1).Wait(), vivid.ErrorVirtualActivationLimitReached)
-	require.NoError(t, system.Ask(system.Cluster().VirtualRef("worker", "one"), 2).Wait())
+	require.NoError(t, system.Ask(virtualRefForTest("worker", "one"), 1).Wait())
+	require.ErrorIs(t, system.Ask(virtualRefForTest("worker", "two"), 1).Wait(), vivid.ErrorVirtualActivationLimitReached)
+	require.NoError(t, system.Ask(virtualRefForTest("worker", "one"), 2).Wait())
 }
 
 func TestVirtual_ActivationLimitReleasesAfterPassivation(t *testing.T) {
 	system := newVirtualTestSystem(t, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{ActivationLimit: 1, IdleTimeout: time.Hour})
-	ref := system.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	require.NoError(t, system.Ask(ref, 1).Wait())
 	expireVirtualMailbox(waitVirtualMailbox(t, system.System, "one"))
 	require.Eventually(t, func() bool {
@@ -437,7 +439,7 @@ func TestVirtual_ActivationLimitReleasesAfterPassivation(t *testing.T) {
 		defer system.virtualCoordinator.mu.Unlock()
 		return len(system.virtualCoordinator.entries) == 0
 	}, time.Second, time.Millisecond)
-	require.NoError(t, system.Ask(system.Cluster().VirtualRef("worker", "two"), 1).Wait())
+	require.NoError(t, system.Ask(virtualRefForTest("worker", "two"), 1).Wait())
 }
 
 func TestVirtual_StopWaitsForFinalRelease(t *testing.T) {
@@ -458,7 +460,7 @@ func TestVirtual_StopWaitsForFinalRelease(t *testing.T) {
 	}}
 	require.NoError(t, system.Start())
 	defer unblock()
-	require.NoError(t, system.Ask(system.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, system.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	stop := make(chan error, 1)
 	go func() { stop <- system.Stop(10 * time.Millisecond) }()
 	receiveRetryResult(t, entered)
@@ -511,7 +513,7 @@ func TestVirtual_BecomeStashAndSender(t *testing.T) {
 			}
 		})
 	}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-	ref := system.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	require.NoError(t, system.Ask(ref, 1).Wait())
 	m := waitVirtualMailbox(t, system.System, "one")
 	timer := m.timer

@@ -1,9 +1,9 @@
 ---
 title: Runtime observation
-description: Inspect message progress, Actor state, bounded diagnostics, and export measured stages without a Console dependency
+description: Inspect message progress, Actor state, bounded diagnostics, and export measured stages
 ---
 
-`pkg/observability` collects facts from the runtime. It does not require Console, a gateway, or an external collector. The observer stores bounded value records and exposes independent snapshots; inspecting a blocked Actor does not send a request to its mailbox.
+`pkg/observability` collects facts from the runtime. The observer stores bounded value records and exposes independent snapshots; inspecting a blocked Actor does not send a request to its mailbox.
 
 ## Enable observation
 
@@ -160,6 +160,8 @@ Each sampled record becomes a stage span whose parent is the source observation 
 `observationotel.FromContext(ctx)` reads an existing OTel context. `observationotel.ContextWithTrace(ctx, source)` places a Vivid identity in an OTel context for explicitly associated external work. These helpers do not change deadlines or cancellation, and they do not propagate arbitrary baggage or message payloads.
 
 ## Resource limits and failure
+
+[Routers and services](/docs/basics/router) publish `router` route/reject and `service` lookup events. In Diagnostics mode, `ActorSnapshot.RouterKnown` identifies Router snapshots; `ActorSnapshot.Router` carries target count, routing attempts, Router-level rejections and discovery status. These are published values read by `InspectActor`, without requesting the Router's mailbox. Mailbox admission and business completions remain separate observations.
 
 An event can carry a bounded `AttemptID` separately from logical `MessageID`, and up to four actual contexts in `Links` with `LinkCount`. `LinksDropped` reports additional associations omitted at the publisher boundary. The OTel adapter preserves attempts and omitted-link counts and maps actual links to span links; it does not synthesize missing associations or interpret a link as completion.
 

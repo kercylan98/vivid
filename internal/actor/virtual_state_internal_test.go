@@ -49,7 +49,7 @@ func TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite(t *testing.T) {
 	require.NoError(t, a.virtualCoordinator.cluster.client.session.ensure(context.Background()))
 	require.NoError(t, b.virtualCoordinator.cluster.client.session.ensure(context.Background()))
 	waitPlacementMembers(t, caller, a.Ref().GetAddress(), b.Ref().GetAddress())
-	ref := caller.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	initial, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	physical := initial.(vivid.ActorRef)
@@ -157,7 +157,7 @@ func TestVirtualState_RestartAndPassivation(t *testing.T) {
 		return w
 	})
 	s := newOwnedVirtualSystem(t, client, time.Second, provider, vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-	ref := s.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	invoke := func(fn func(*snapshotWorker)) error { return s.Ask(ref, fn, 3*time.Second).Wait() }
 	var saveErr error
 	require.NoError(t, invoke(func(w *snapshotWorker) { saveErr = w.save([]byte("one")) }))
@@ -219,7 +219,7 @@ func TestVirtualState_UnknownCommitRetiresInstance(t *testing.T) {
 	client.session.interval, client.session.failureTimeout = time.Minute, 5*time.Minute
 	// 正常激活与保存共用生命周期预算；故障由已提交回执后的取消触发，不用短超时覆盖真实 WAL 初始化。
 	s := newOwnedVirtualSystem(t, client, 3*time.Second, virtualActorTestFactory(func(string, string) vivid.Actor { return new(snapshotWorker) }), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-	ref := s.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	require.NoError(t, s.Ask(ref, func(*snapshotWorker) {}, 3*time.Second).Wait())
 	state := waitVirtualMailbox(t, s, "one").state
 	state.mu.Lock()

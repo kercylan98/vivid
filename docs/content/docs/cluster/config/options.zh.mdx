@@ -12,7 +12,7 @@ description: ActorSystemClusterOptions 的可用配置、默认值与调用方�
 | **WithActorSystemClusterCoordinationMembers** | `map[uint64]string` | 无 | 初始登记协调成员，成员发现与虚拟路由共用地址表 |
 | **WithActorSystemClusterCoordinationLearners** | `...uint64` | 无 | 初始不投票成员，编号须来自同一地址表；其余成员初始为 voter |
 | **WithActorSystemClusterCoordination** | `ClusterCoordinationOptions` | 不托管 | 本节点托管协调副本；新接收副本另传入可信取得的 Bootstrap |
-| **WithActorSystemClusterVirtualActors** | `VirtualActorRoutingOptions` | 仅本地激活 | 启用虚拟 Actor 的跨节点逻辑路由 |
+| **WithActorSystemClusterVirtualActorRouting** | `VirtualActorRoutingOptions` | 默认路由策略 | 调整机房偏好、路由预算及会话参数；作用域自动跟随集群 |
 | **WithActorSystemClusterStorage** | `ClusterStorageOptions` | 默认额度 | 共享存储与单份 Actor 状态的保护额度，副本及调用节点使用相同策略 |
 | **WithActorSystemClusterSharding** | `ClusterShardingOptions` | 共用单个协调组 | 独立业务 Raft 组与副本地域约束，见[数据分片](/zh/docs/cluster/sharding) |
 | **WithActorSystemClusterName** | `string` | 无，必填 | 逻辑集群名称，只有名称完全相同才交换成员视图 |

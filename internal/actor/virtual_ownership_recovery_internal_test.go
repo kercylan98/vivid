@@ -107,7 +107,7 @@ func TestOwnedVirtual_UnknownOwnershipRecoversOnlyOnNewRequest(t *testing.T) {
 					providers.Add(1)
 					return vivid.ActorFN(virtualReply)
 				}), vivid.VirtualActorOptions{IdleTimeout: time.Hour, ActivationLimit: 1})
-				ref := system.Cluster().VirtualRef("worker", "one")
+				ref := virtualRefForTest("worker", "one")
 				var old *virtualMailbox
 				if operation == "claim" {
 					require.ErrorIs(t, system.Ask(ref, 1).Wait(), clusterstore.ErrRaftOutcomeUnknown)
@@ -117,7 +117,7 @@ func TestOwnedVirtual_UnknownOwnershipRecoversOnlyOnNewRequest(t *testing.T) {
 					expireVirtualMailbox(old)
 				}
 				waitOwnershipRecovery(t, system, "one")
-				require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("worker", "two"), 1).Wait(), vivid.ErrorVirtualActivationLimitReached, "待恢复证据仍占用身份额度")
+				require.ErrorIs(t, system.Ask(virtualRefForTest("worker", "two"), 1).Wait(), vivid.ErrorVirtualActivationLimitReached, "待恢复证据仍占用身份额度")
 				before := providers.Load()
 				require.EqualValues(t, 1, claims.Load())
 				require.Zero(t, reclaims.Load(), "不能自动重放未知操作或恢复业务")
@@ -166,7 +166,7 @@ func TestOwnedVirtual_StopClearsRecoveryEvidence(t *testing.T) {
 				providers.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{})
-			ref := system.Cluster().VirtualRef("worker", "one")
+			ref := virtualRefForTest("worker", "one")
 			require.ErrorIs(t, system.Ask(ref, 1).Wait(), clusterstore.ErrRaftOutcomeUnknown)
 			waitOwnershipRecovery(t, system, "one")
 			var pending vivid.Future[vivid.Message]
@@ -255,7 +255,7 @@ func TestOwnedVirtual_DrainReportsUnresolvedOwnership(t *testing.T) {
 	system := newOwnedVirtualSystem(t, backend, time.Second, virtualActorTestFactory(func(string, string) vivid.Actor {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{})
-	require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("worker", "one"), 1).Wait(), clusterstore.ErrRaftOutcomeUnknown)
+	require.ErrorIs(t, system.Ask(virtualRefForTest("worker", "one"), 1).Wait(), clusterstore.ErrRaftOutcomeUnknown)
 	waitOwnershipRecovery(t, system, "one")
 	require.ErrorIs(t, system.drainVirtualActors(time.Second), vivid.ErrorVirtualOutcomeUnknown)
 	require.Zero(t, reclaims.Load(), "排空不能隐式创建新实例")

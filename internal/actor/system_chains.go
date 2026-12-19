@@ -16,6 +16,7 @@ import (
 	"github.com/kercylan98/vivid/internal/messages/messagecodecs"
 	metricsActor "github.com/kercylan98/vivid/internal/metrics"
 	"github.com/kercylan98/vivid/internal/remoting"
+	routingwire "github.com/kercylan98/vivid/internal/routing"
 	"github.com/kercylan98/vivid/internal/serialization"
 	"github.com/kercylan98/vivid/internal/topic"
 	"github.com/kercylan98/vivid/internal/virtual"
@@ -65,6 +66,14 @@ func (c *systemChains) initializeCodec(system *System) chain.Chain {
 		registry.RegisterMessage("*delivery.Response", new(delivery.Response))
 		registry.RegisterMessage("*topic.Publish", new(topic.Publish))
 		registry.RegisterMessage("*topic.Result", new(topic.Result))
+		registry.RegisterMessage("*routing.Query", new(routingwire.Query))
+		registry.RegisterMessage("*routing.Listing", new(routingwire.Listing))
+		registry.RegisterMessageWithEncoderAndDecoder("*vivid.RouterSnapshotRequest", new(vivid.RouterSnapshotRequest), messagecodecs.GenericEncoder(), messagecodecs.GenericDecoder())
+		registry.RegisterMessageWithEncoderAndDecoder("*vivid.RouterSnapshot", new(vivid.RouterSnapshot), messagecodecs.GenericEncoder(), messagecodecs.GenericDecoder())
+		routerCodec := &routingwire.Codec{Codec: system.codec, ParseRef: func(s string) (vivid.ActorRef, error) { return ParseRef(s) }}
+		registry.RegisterMessageWithEncoderAndDecoder("*routing.Delivery", new(routingwire.Delivery), routerCodec, routerCodec)
+		registry.RegisterMessageWithEncoderAndDecoder("*vivid.RouterBroadcast", new(vivid.RouterBroadcast), routerCodec, routerCodec)
+		registry.RegisterMessageWithEncoderAndDecoder("*vivid.RouterSetRoutees", new(vivid.RouterSetRoutees), routerCodec, routerCodec)
 		registry.RegisterMessage("*vivid.Error", new(vivid.Error))
 		registry.RegisterMessage("*actor.Ref", new(Ref))
 		registry.RegisterMessage("*actor.AgentRef", new(AgentRef))
@@ -82,7 +91,8 @@ func (c *systemChains) initializeCodec(system *System) chain.Chain {
 		registry.RegisterMessageWithEncoderAndDecoder("*messages.PongMessage", new(messages.PongMessage), messagecodecs.PongMessageEncoder(), messagecodecs.PongMessageDecoder())
 		registry.RegisterMessageWithEncoderAndDecoder("*messages.WatchMessage", new(messages.WatchMessage), messagecodecs.WatchMessageEncoder(), messagecodecs.WatchMessageDecoder())
 		registry.RegisterMessageWithEncoderAndDecoder("*messages.UnwatchMessage", new(messages.UnwatchMessage), messagecodecs.UnwatchMessageEncoder(), messagecodecs.UnwatchMessageDecoder())
-		registry.RegisterMessage("*virtual.Identity", new(virtual.Identity))
+		identity, _ := vivid.NewVirtualActorKind[string]("internal").Ref("identity")
+		registry.RegisterMessage("*virtual.Identity", identity.(vivid.MessageCodec))
 		routedCodec := virtual.NewRoutedDeliveryCodec(system.codec)
 		registry.RegisterMessageWithEncoderAndDecoder("*virtual.RoutedDelivery", new(virtual.RoutedDelivery), routedCodec, routedCodec)
 		registry.RegisterMessage("*virtual.DeliveryResult", new(virtual.DeliveryResult))
@@ -253,6 +263,7 @@ func (c *systemChains) initializeCluster(system *System) chain.Chain {
 			clusterOptions.GossipUDP.BindAddress = system.options.RemotingBindAddress
 		}
 		gossip := gossip.New(clusterOptions, func(instance string) {
+			system.services.setInstance(instance)
 			system.topics.mu.Lock()
 			system.topics.instance = instance
 			system.topics.mu.Unlock()

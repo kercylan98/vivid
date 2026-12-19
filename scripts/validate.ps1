@@ -59,7 +59,7 @@ $summary = [ordered]@{
     shardingMixReport = $null; shardingMixChart = $null
     expansionSeconds = $ExpansionSeconds; expansionReport = $null
     command = @(); exitCode = $null; packagesPassed = 0; testsPassed = 0
-    failedTests = @(); missingScenarios = @(); error = $null
+    failedTests = @(); failedPackages = @(); runtimeFailures = @(); missingScenarios = @(); error = $null
 }
 
 function Get-SourceManifest {
@@ -199,7 +199,7 @@ try {
             'Race' { $goArguments += '-race' }
             'Acceptance' {
                 $packages = @('.', './internal/actor', './internal/topic', './internal/stream', './internal/delivery', './internal/mailbox', './internal/future', './internal/clusterstore', './pkg/bootstrap', './internal/gossip', './pkg/clusteradmin', './pkg/testkit', './pkg/metrics/...')
-                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestVirtualCalls_.*|TestReceiveQuota_.*|TestReceiveBudget_.*|TestRequestOutcome_.*|TestIsOverloaded.*|TestExchange.*|TestUDP.*|TestGossipUDP.*|TestOwnedVirtual_ExecutionConditionDoesNotCacheAuthorization|TestTopic_.*|TestStream_.*|TestAsync_.*|TestAsyncMailbox_.*|TestFuture_ObserveConcurrentCompletion|TestDelivery.*|TestConsumer_.*|TestKit_.*|TestProbe_.*|TestHistogram_.*|TestPrometheus_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestStoragePolicy_.*|TestClusterStorage_.*|TestSharding_.*|TestShardedBackup_.*|TestClusterSharding_.*|TestVirtualSharding_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
+                $goArguments += '-run=^(TestClient_NodeLifecycle|TestSystem_ClusterFacade|TestVirtualEnvironment_.*|TestVirtualKind_.*|TestVirtualCalls_.*|TestReceiveQuota_.*|TestReceiveBudget_.*|TestRequestOutcome_.*|TestIsOverloaded.*|TestExchange.*|TestUDP.*|TestGossipUDP.*|TestOwnedVirtual_ExecutionConditionDoesNotCacheAuthorization|TestTopic_.*|TestStream_.*|TestAsync_.*|TestAsyncMailbox_.*|TestFuture_ObserveConcurrentCompletion|TestDelivery.*|TestConsumer_.*|TestKit_.*|TestProbe_.*|TestHistogram_.*|TestPrometheus_.*|TestOutbox_.*|TestMailboxAdmission_.*|TestBoundedMailbox_.*|TestProtocolRoundTripAndBounds|TestClusterStore_.*|TestStoragePolicy_.*|TestClusterStorage_.*|TestSharding_.*|TestShardedBackup_.*|TestClusterSharding_.*|TestVirtualSharding_.*|TestBusiness.*|TestClusterNodeAdmission_.*|TestMembership_.*|TestActor_Gossip(RestartHistoryBounded|SameAddressRestart|PartitionRecovery)|TestClusterAcceptance(NetworkMatrix|Storage.*)|Test.*ProcessCrash|TestRaftCheckpoint_(Interrupted|ReleasesCapacity)|TestRaftConfigurationRetirement_.*|TestClusterBackup_.*|TestVirtualSession_.*Reclaim.*|TestVirtualState_TCPPartitionRestoresAndFencesInFlightWrite|TestVirtualFailover_TCPPartitionFencesOldOwnerAndAutomaticallyRejoins)$'
             }
             'Load' {
                 $packages = @('./internal/actor')
@@ -264,8 +264,18 @@ try {
                 if ($event.Test) { $summary.testsPassed++; [void]$passedTests.Add($event.Test) }
                 else { $summary.packagesPassed++ }
             } elseif ($event.Action -eq 'fail') {
-                $summary.failedTests += "$($event.Package)/$($event.Test)"
+                if ($event.Test) { $summary.failedTests += "$($event.Package)/$($event.Test)" }
+                else { $summary.failedPackages += $event.Package }
             }
+            if ($summary.runtimeFailures.Count -lt 8 -and $event.Output -match '(?m)^(fatal error:|panic:|WARNING: DATA RACE)') {
+                $failure = "$($event.Package): $($event.Output.Trim())"
+                $summary.runtimeFailures += $failure.Substring(0, [Math]::Min(2048, $failure.Length))
+            }
+        }
+        # 进程中断或测试失败先报告原始原因，不能被后续必需场景检查覆盖。
+        if ($exitCode -ne 0) {
+            $failures = @($summary.failedPackages) + @($summary.failedTests) + @($summary.runtimeFailures)
+            throw "go $Mode 退出码 $exitCode；失败详情：$($failures -join '; ')；检查 stdout 与 stderr 日志。"
         }
         if ($Mode -eq 'Load') {
             # 长报告可能被 go test -json 拆成多个 Output 事件，拼接后按完整日志行提取。

@@ -59,7 +59,7 @@ func run() (err error) {
 	}
 	defer func() { err = errors.Join(err, system.Stop()) }()
 
-	ref, err := players.Ref(system.Cluster(), Key{TenantID: "tenant:亚洲", PlayerID: 42})
+	ref, err := players.Ref(Key{TenantID: "tenant:亚洲", PlayerID: 42})
 	if err != nil {
 		return err
 	}

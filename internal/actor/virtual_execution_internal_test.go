@@ -83,7 +83,7 @@ func TestOwnedVirtual_ExecutionRejectsQueuedSources(t *testing.T) {
 					}
 				})
 			}), 2, time.Second)
-			physical, err := s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Result()
+			physical, err := s.Ask(virtualRefForTest("worker", "one"), 1).Result()
 			require.NoError(t, err)
 			m := waitVirtualMailbox(t, s, "one")
 			require.NoError(t, s.Ask(physical.(vivid.ActorRef), "prepare").Wait())
@@ -142,7 +142,7 @@ func TestOwnedVirtual_ExecutionTemporaryFailureAndCleanup(t *testing.T) {
 			}
 		})
 	}), 1, 50*time.Millisecond)
-	ref, err := s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Result()
+	ref, err := s.Ask(virtualRefForTest("worker", "one"), 1).Result()
 	require.NoError(t, err)
 	m := waitVirtualMailbox(t, s, "one")
 	unavailable.Store(true)
@@ -187,7 +187,7 @@ func TestOwnedVirtual_ExecutionConcurrencyAndLateSuccess(t *testing.T) {
 	}, virtualActorTestFactory(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) }), concurrency, 60*time.Millisecond)
 	var refs []vivid.ActorRef
 	for i := range count {
-		result, err := s.Ask(s.Cluster().VirtualRef("worker", fmt.Sprint(i)), 1).Result()
+		result, err := s.Ask(virtualRefForTest("worker", fmt.Sprint(i)), 1).Result()
 		require.NoError(t, err)
 		refs = append(refs, result.(vivid.ActorRef))
 	}
@@ -235,7 +235,7 @@ func TestOwnedVirtual_ExecutionLateRouteFence(t *testing.T) {
 		}
 		return nil
 	}, virtualActorTestFactory(func(string, string) vivid.Actor { return vivid.ActorFN(virtualReply) }), 1, time.Second)
-	ref, err := s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Result()
+	ref, err := s.Ask(virtualRefForTest("worker", "one"), 1).Result()
 	require.NoError(t, err)
 	m := waitVirtualMailbox(t, s, "one")
 	block.Store(true)
@@ -252,7 +252,7 @@ func TestOwnedVirtual_ExecutionLateRouteFence(t *testing.T) {
 
 func TestOwnedVirtual_ExecutionControlDoesNotRequireQuorum(t *testing.T) {
 	s, _ := newControlledRouteSystem(t, 4, func(context.Context, clusterstore.VirtualOwnership) error { return nil })
-	ref, err := s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Result()
+	ref, err := s.Ask(virtualRefForTest("worker", "one"), 1).Result()
 	require.NoError(t, err)
 	m := waitVirtualMailbox(t, s, "one")
 	backend := s.virtualCoordinator.gate.backend.(*routingTestBackend).virtualOwnershipBackend.(*ownershipTestBackend)
@@ -285,7 +285,7 @@ func TestOwnedVirtual_ExecutionRejectsUnconfirmedLaunch(t *testing.T) {
 			}
 		})
 	}), 1, time.Second)
-	s.Tell(s.Cluster().VirtualRef("worker", "one"), 1)
+	s.Tell(virtualRefForTest("worker", "one"), 1)
 	receiveRetryResult(t, finished)
 	require.Zero(t, launches.Load(), "启动执行前无法复核归属时不得执行业务启动回调")
 	require.NoError(t, s.Stop(time.Second))
@@ -322,7 +322,7 @@ func TestOwnedVirtual_ExecutionKeepsPhaseCleanupButRejectsRestart(t *testing.T) 
 		})
 		return vivid.NewPrelaunchActor(func(ctx vivid.PrelaunchContext) error { return ctx.WithPhaseKill(completed, time.Second, behavior) }, vivid.ActorFN(behavior))
 	}), 1, time.Second)
-	ref, err := s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Result()
+	ref, err := s.Ask(virtualRefForTest("worker", "one"), 1).Result()
 	require.NoError(t, err)
 	conflict.Store(true)
 	require.ErrorIs(t, s.Ask(ref.(vivid.ActorRef), 2).Wait(), vivid.ErrorVirtualOwnershipConflict)

@@ -9,7 +9,7 @@ description: 跨机房连接、网络分区恢复与当前能力边界
 
 ## 从任意地域访问同一业务身份
 
-`examples/multi-region` 提供三个进程的 HTTP 用户资料示例。每个进程同时托管一个协调投票副本与业务 Actor，身份稳定散列到三个主地域；任意入口均通过 `Cluster().VirtualRef("profile", id)` 访问同一份已提交状态。
+`examples/multi-region` 提供三个进程的 HTTP 用户资料示例。每个进程同时托管一个协调投票副本与业务 Actor，身份稳定散列到三个主地域；任意入口均通过 `profiles.Ref(id)` 访问同一份已提交状态。
 
 在三个终端分别运行：
 

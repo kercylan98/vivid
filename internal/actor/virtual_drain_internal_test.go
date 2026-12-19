@@ -43,7 +43,7 @@ func TestVirtualDrain_LocalQueueAndIndependentWaiters(t *testing.T) {
 		})
 	}), vivid.VirtualActorOptions{})
 	defer unblock()
-	identity := s.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	require.NoError(t, s.Ask(identity, 0).Wait())
 	m := waitVirtualMailbox(t, s.System, "one")
 	m.Pause()
@@ -72,7 +72,7 @@ func TestVirtualDrain_LocalQueueAndIndependentWaiters(t *testing.T) {
 	require.NoError(t, receiveRetryResult(t, drained))
 	require.EqualValues(t, 17, received.Load())
 	require.NoError(t, s.drainVirtualActors(time.Second))
-	require.ErrorIs(t, s.Ask(s.Cluster().VirtualRef("worker", "new"), 1).Wait(), vivid.ErrorVirtualActorsDraining)
+	require.ErrorIs(t, s.Ask(virtualRefForTest("worker", "new"), 1).Wait(), vivid.ErrorVirtualActorsDraining)
 	ordinary, err := s.ActorOf(vivid.ActorFN(func(ctx vivid.ActorContext) {
 		if _, ok := ctx.Message().(int); ok {
 			ctx.Reply(1)
@@ -100,13 +100,13 @@ func TestVirtualDrain_AcceptedCreationAndFailure(t *testing.T) {
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{ActivationConcurrency: 1})
 			defer unblock()
-			first := s.Ask(s.Cluster().VirtualRef("worker", "one"), 1)
+			first := s.Ask(virtualRefForTest("worker", "one"), 1)
 			receiveRetryResult(t, entered)
-			second := s.Ask(s.Cluster().VirtualRef("worker", "two"), 2)
+			second := s.Ask(virtualRefForTest("worker", "two"), 2)
 			drained := make(chan error, 1)
 			go func() { drained <- s.drainVirtualActors(3 * time.Second) }()
 			waitVirtualDrain(t, s.System)
-			require.ErrorIs(t, s.Ask(s.Cluster().VirtualRef("worker", "three"), 3).Wait(), vivid.ErrorVirtualActorsDraining)
+			require.ErrorIs(t, s.Ask(virtualRefForTest("worker", "three"), 3).Wait(), vivid.ErrorVirtualActorsDraining)
 			unblock()
 			if fail {
 				require.ErrorIs(t, first.Wait(), vivid.ErrorActorSpawnFailed)
@@ -125,7 +125,7 @@ func TestVirtualDrain_AcceptedCreationAndFailure(t *testing.T) {
 func TestVirtualDrain_StopInterruptsPausedMailbox(t *testing.T) {
 	require.ErrorIs(t, NewSystem().drainVirtualActors(time.Second), vivid.ErrorActorSystemNotStarted)
 	s := publicVirtualSystem(t, admissionSystemAddress(t), recoveryProvider())
-	identity := s.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	require.NoError(t, s.Ask(identity, s.Ref()).Wait())
 	m := waitVirtualMailbox(t, s, "one")
 	m.Pause()
@@ -154,7 +154,7 @@ func TestVirtualDrain_LateAdmissionCannotDeliver(t *testing.T) {
 		return nil
 	})
 	defer unblock()
-	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, s.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	hold.Store(true)
 	first := routeAsk(s, backend, "one")
 	receiveRetryResult(t, entered)
@@ -210,7 +210,7 @@ func TestVirtualDrain_TCPQueueReleaseAndNewOwner(t *testing.T) {
 		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": target}, GossipInterval: 50 * time.Millisecond,
 	}))
 	waitVirtualControlReady(t, owner, next, first, caller)
-	identity := first.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	require.NoError(t, first.Ask(identity, first.Ref(), 3*time.Second).Wait())
 	require.NoError(t, caller.Ask(identity, caller.Ref(), 3*time.Second).Wait())
 	before, err := caller.lookupVirtualActorOwnership("worker", "one").Result()

@@ -71,7 +71,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # 与常规测试使用同一 Windows 基线，隔离 Server 2025/VS2026 镜像漂移。
+        # 相同崩溃特征见 https://github.com/golang/go/issues/84173；不跳过验收场景。
+        os: [ubuntu-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:

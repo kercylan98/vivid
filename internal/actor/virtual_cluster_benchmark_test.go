@@ -33,7 +33,7 @@ func BenchmarkVirtualClusterTCPAsk(b *testing.B) {
 		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": addresses[0]},
 	}))
 	require.NoError(b, caller.clusterReady(3*time.Second).Wait())
-	identity := caller.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	require.NoError(b, caller.Ask(identity, caller.Ref(), time.Second).Wait())
 	b.ReportAllocs()
 	for b.Loop() {

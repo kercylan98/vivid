@@ -105,7 +105,7 @@ func TestTypedVirtualProvider_InitialErrorAndIndependentRetry(t *testing.T) {
 				return actor, nil
 			})
 			s := newTypedProviderSystem(t, owned, provider)
-			ref := s.Cluster().VirtualRef("worker", "one")
+			ref := virtualRefForTest("worker", "one")
 			err := s.Ask(ref, 1, 3*time.Second).Wait()
 			require.ErrorIs(t, err, vivid.ErrorActorSpawnFailed)
 			require.ErrorIs(t, err, failure)
@@ -143,7 +143,7 @@ func TestTypedVirtualProvider_SupervisionErrorRetiresAndReactivates(t *testing.T
 				}
 				return &typedProviderActor{generation: generation, ordinary: ordinary, logger: logger}, nil
 			}))
-			ref := s.Cluster().VirtualRef("worker", "one")
+			ref := virtualRefForTest("worker", "one")
 			value, err := s.Ask(ref, 1, 3*time.Second).Result()
 			require.NoError(t, err)
 			require.EqualValues(t, 1, value)
@@ -205,7 +205,7 @@ func TestTypedVirtualProvider_PanicPreservesCauseAndReactivation(t *testing.T) {
 				return &typedProviderActor{generation: generation, logger: logger}, nil
 			})
 			s := newTypedProviderSystem(t, owned, provider)
-			ref := s.Cluster().VirtualRef("worker", "one")
+			ref := virtualRefForTest("worker", "one")
 			err := s.Ask(ref, 1, 3*time.Second).Wait()
 			require.ErrorIs(t, err, vivid.ErrorActorSpawnFailed)
 			require.ErrorIs(t, err, failure)

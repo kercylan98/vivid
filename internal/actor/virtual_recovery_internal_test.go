@@ -82,7 +82,7 @@ func TestVirtualRecovery_PublicCrashAndSameAddressRestart(t *testing.T) {
 		ready <- false
 	}()
 	require.True(t, receiveRetryResult(t, ready))
-	identity := api.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	require.NoError(t, api.Ask(identity, caller.Ref(), 3*time.Second).Wait())
 	before, err := api.lookupVirtualActorOwnership("worker", "one").Result()
 	require.NoError(t, err)
@@ -154,7 +154,7 @@ func TestVirtualRecovery_LifecycleCapacityAndCancellation(t *testing.T) {
 			}, func() error { return nil })
 			receiveRetryResult(t, entered)
 			require.ErrorIs(t, s.lookupVirtualActorOwnership("worker", "one").Wait(), vivid.ErrorVirtualRouteOverloaded)
-			require.ErrorIs(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), s.Ref()).Wait(), vivid.ErrorVirtualRouteOverloaded)
+			require.ErrorIs(t, s.Ask(virtualRefForTest("worker", "one"), s.Ref()).Wait(), vivid.ErrorVirtualRouteOverloaded)
 			switch finish {
 			case "close":
 				request.Close(context.Canceled)

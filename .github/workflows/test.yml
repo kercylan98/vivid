@@ -23,7 +23,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Server 2025/VS2026 镜像出现 Go 异常栈崩溃，固定 Windows 基线并保留完整验证。
+        # 相同崩溃特征见 https://github.com/golang/go/issues/84173；待目标镜像验证后再迁移。
+        os: [ubuntu-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     defaults:

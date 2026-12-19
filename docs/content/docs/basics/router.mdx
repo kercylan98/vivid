@@ -1,0 +1,128 @@
+---
+title: Routers and service discovery
+description: Distribute work across Actor pools, existing groups, and discovered services.
+---
+
+A Router selects a Worker for each message. Use a [Virtual Actor](/docs/basics/virtual-actor) when a business identity must keep its state across activations; use a Router when multiple Workers can process the same kind of work. Consistent hashing selects a destination but does not migrate state or establish exclusive ownership. A [Topic](/docs/cluster/pubsub) publishes to subscribers rather than selecting one Worker.
+
+## Create a Pool
+
+`ActorSystem.RouterOf` and `ActorContext.RouterOf` return ordinary Actor references. Keep using `Tell`, `Ask`, and `Async().Request`. A Pool creates local children; each provider call must return an independent Actor. Dependencies stay in the hosting node's provider closure.
+
+```go
+pool, err := system.RouterOf(
+    vivid.NewRouterPool(4, vivid.ActorProviderFN(func() vivid.Actor {
+        return &Worker{Database: database}
+    }), vivid.WithRouterWorkerOptions(
+        vivid.WithActorMailboxCapacity(256),
+    )),
+    vivid.WithActorName("compute"),
+    vivid.WithActorMailboxCapacity(512),
+)
+if err != nil {
+    return err
+}
+reply, err := system.Ask(pool, job).Result()
+```
+
+The default strategy is round robin. The Router and each Pool Worker default to bounded mailboxes of 1024 messages, including the message being handled. Actor options can change the capacity. Mailbox saturation fails framework Ask requests with `ErrorMailboxOverloaded`; ordinary Tell failures remain observable as dead letters. Acknowledged enqueue is not successful processing.
+
+Routers use the framework's built-in mailbox scheduling. Custom mailbox implementations are rejected at creation. Workers can use a custom mailbox by combining its Actor option with `WithActorMailboxCapacity(0)` to disable the default bounded mailbox. A Pool and an explicit Group allow at most 4096 Workers each.
+
+Pool initialization runs in `OnLaunch`. A construction failure is reported by subsequent requests and `RouterSnapshot.WorkerFailed`; partially created children remain owned by the Pool and are cleaned up when it stops. Worker panics follow the Router's supervision strategy, configured with `WithActorSupervisionStrategy`. Final Worker termination triggers one replacement attempt. A replacement failure stops further business distribution and is visible through the same error and observation paths. Stopping or restarting a Router stops its children; a restarted Pool builds new Workers. Ordinary supervision restarts do not replay the failed business message.
+
+## Use existing Workers
+
+```go
+group, err := system.RouterOf(vivid.NewRouterGroup(vivid.ActorRefs{first, second}))
+if err != nil {
+    return err
+}
+_, err = system.Ask(group, &vivid.RouterSetRoutees{
+    Routees: vivid.ActorRefs{second, third},
+}).Result()
+```
+
+A Group does not own its Workers. Replacing the list or stopping the Group does not stop them. Duplicate references are removed while retaining the supplied order. Death notifications remove terminated targets. Explicit references retain their usual local/remote semantics; an unavailable remote target can still time out. Pool and Group targets must be ordinary Worker references, not virtual references, root references, or framework endpoints. Selectors should not create cycles between Routers.
+
+## Select a strategy
+
+```go
+random := vivid.NewRouterGroup(workers,
+    vivid.WithRouterStrategy(vivid.RouterRandom),
+)
+
+keyed := vivid.NewRouterGroup(workers,
+    vivid.WithRouterConsistentHash(func(message vivid.Message) (string, error) {
+        job, ok := message.(Job)
+        if !ok {
+            return "", vivid.ErrorIllegalArgument
+        }
+        return job.CustomerID, nil
+    }),
+)
+
+custom := vivid.NewRouterGroup(workers,
+    vivid.WithRouterSelector(func(message vivid.Message, candidates vivid.ActorRefs) (int, error) {
+        return 0, nil
+    }),
+)
+```
+
+Consistent hashing uses deterministic rendezvous selection by key and Worker address/path. With an unchanged target set, a key selects the same Worker; removing a Worker only remaps keys assigned to it. Membership changes, restarts and mutable Worker state still need application handling. The key is limited to 4096 bytes and is not persisted. Custom selectors receive an independent list and return one index; they take precedence over built-in selection. Invalid indices, callback errors and panics reject that message with `ErrorRouterSelection`. Callbacks run on the Router's message thread and must return quickly.
+
+## Register and discover services
+
+```go
+worker, err := system.ActorOf(&Worker{}, vivid.WithActorService("compute"))
+if err != nil {
+    return err
+}
+
+// Alternatively, explicitly manage an additional registration.
+registration, err := system.Services().Register("reports", worker)
+if err != nil {
+    return err
+}
+defer registration.Close()
+
+listing, err := system.Services().Lookup(ctx, "compute")
+// Inspect listing.Complete and each listing.Nodes[i].Error, even when some
+// endpoints were returned. An incomplete result does not mean service absence.
+```
+
+`Services()` follows the system environment. Without a cluster it lists local services. With a cluster it queries the current Up members of that cluster, using its existing discovery and Remoting configuration. No additional cluster, Raft store or external service registry is required. Gossip discovery does not provide a globally consistent directory or a registration readiness barrier. Recently joined or undiscovered nodes may be absent even when every queried member responded. Partitions can yield partial listings.
+
+Register only actual local Actor references created by this system. Parsed references, remote references and references from another system are rejected. Registration follows the exact Actor lifetime: successful supervision restart retains it; explicit close, failed initialization, failed restart and final termination remove it. Children do not inherit services. Duplicate registration of the same Actor and service is rejected. Each node allows 4096 registrations; each lookup allows 256 node addresses and at most 4096 resulting endpoints. There are at most 64 concurrent lookups per node, with at most eight network queries per lookup. Lookup respects caller cancellation and has a maximum five-second budget. Service names are nonempty UTF-8 strings up to 256 bytes, excluding NUL and line breaks.
+
+## Route to a discovered service
+
+```go
+router, err := system.RouterOf(vivid.NewServiceRouter("compute"))
+if err != nil {
+    return err
+}
+system.Tell(router, job)
+```
+
+The service Group performs its first lookup asynchronously, then refreshes one second after each lookup completes. The discovery budget is two seconds; listings expire after five seconds. Configure these with `WithRouterDiscovery(interval, timeout, ttl)`; TTL must cover interval plus discovery budget, and discovery timeout cannot exceed five seconds. Targets come only from the latest successful node responses. Partial discovery can continue using confirmed endpoints while `DiscoveryComplete=false` and `DiscoveryFailed=true` make the missing coverage explicit. An empty, failed or expired listing rejects work immediately with `ErrorRouterNoRoutees`; the Router does not buffer business messages waiting for services.
+
+Delivery validates the destination node incarnation and registration ID at the hosting node. Closing a registration or recreating an Actor at the same path invalidates old listings instead of sending them to the replacement. A delivery already admitted during revocation can still reach the old Actor. This validation is a lifecycle check, not authentication or exclusive execution permission.
+
+Initial service discovery has no global readiness barrier. If startup requires known Workers, query `RouterSnapshotRequest` or perform explicit application readiness coordination before sending writes. A snapshot is only an observation: targets can disappear immediately afterward.
+
+## Requests, broadcasts and ordering
+
+The Router forwards the original sender. A Worker replies directly to the original caller's Future; routing creates no additional business Ask or reply proxy. A request is sent to one selected Worker once. Timeout, disconnection, full mailboxes and unknown results never cause automatic retry on another Worker. Cancellation ends the caller's wait and does not revoke an already sent operation.
+
+Use `Tell(router, &vivid.RouterBroadcast{Message: notification})` for an explicit best-effort fan-out, once per current target. Broadcasting through Ask is rejected with `ErrorRouterBroadcastAsk` before delivery. There is no response aggregation, atomic all-target admission or delivery guarantee. Local Workers share the payload, so use immutable messages. Remote business messages still require the normal [message codecs](/docs/config/remoting).
+
+The Router serializes selection. Each Worker processes its own mailbox serially, but there is no processing or reply order across Workers. Consistent hashing does not establish global per-key ordering across multiple Routers, node changes or network channels.
+
+## Observability
+
+`Ask(router, &vivid.RouterSnapshotRequest{})` returns a copy of the target references, processed input count, delivery attempts, Router-level rejections, broadcasts and discovery status. `Routed` counts attempts, including later downstream rejection, not business completions. Mailbox rejections before the Router runs are reported by mailbox observations instead of its processed-message counters.
+
+With a [kernel Observer](/docs/runtime-observation), Router route/reject events and service lookup events use the `router` and `service` kinds. Diagnostics publish `ActorSnapshot.RouterKnown` and the value-only `ActorSnapshot.Router` fields, alongside mailbox queue depth, capacity, processing and suspension state. `Observer.InspectActor` reads these already published values without asking the Router, so a blocked Router remains inspectable. Prometheus and OpenTelemetry exporters support these event kinds.
+
+See the runnable [`examples/router`](https://github.com/kercylan98/vivid/tree/dev/examples/router) example for local Pool and service Group usage.

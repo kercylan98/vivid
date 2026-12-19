@@ -189,6 +189,14 @@ Measured on 2026-12-11, with 3 runs of 300ms per item. [Samples and source finge
 
 <BenchmarkResults group="tell" locale="en" />
 
+## Router request/reply
+
+`BenchmarkRouterAskRoundTrip` measures public local Ask through an ordinary Actor, a round-robin Group, a consistent-hash Group and a local service Group. Four Workers reply with their Actor references; all cases wait for the actual Worker response and caller Future completion. System creation, first discovery and warmup are excluded. Service delivery validates the current registration; normal runtime activity and any scheduled periodic service refresh remain included. Observer, cluster coordination and Remoting are disabled. These are steady local round trips, not asynchronous Tell costs, cold discovery, remote latency or capacity limits.
+
+Measured on 2026-12-19 with Go 1.27.0 on Windows/amd64, Intel Core i5-10400F, 12 logical processors: three runs of 300ms per case. [All samples, raw logs, parameters and source fingerprints](/benchmarks/router.json) are recorded together.
+
+<BenchmarkResults group="router" locale="en" />
+
 ## Reproduction and raw data
 
 Run from the repository root. In PowerShell, quote complete arguments containing dots. Keep messages, iteration counts, and timing scopes unchanged. Avoid builds, regression tests, or profiling during formal sampling.
@@ -228,6 +236,8 @@ go test ./internal/actor '-run=^$' '-bench=^BenchmarkSystem_CoordinationStartSto
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkContext_Tell|BenchmarkSystem_Raft(LocalGet|ConsistentGet))$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkVirtualTell|BenchmarkVirtualAsk|BenchmarkVirtualClusterTCPAsk|BenchmarkVirtualSessionRenewTCP)$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/actor '-run=^$' '-bench=^BenchmarkRouterAskRoundTrip$' -benchmem '-benchtime=300ms' '-count=3'
 ```
 
 Raw data contains all current samples, command parameters, and source fingerprints. Charts and numeric tables use the same data.

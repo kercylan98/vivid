@@ -1,0 +1,53 @@
+---
+title: Kubernetes 部署
+description: 将 Vivid 节点职责映射到工作负载、存储、探针与关闭流程
+---
+
+先按[节点职责](/zh/docs/cluster/deployment-guides)选择控制器，再在自己的 Kubernetes 环境验证 Pod 重建、磁盘恢复与网络故障。本篇是部署设计指南，不是可直接执行的 Helm Chart，也不代表已经完成 Kubernetes 环境验收。
+
+## 选择控制器与存储
+
+| Pod 职责 | 建议工作负载 | 存储 |
+| --- | --- | --- |
+| 控制组或业务分片副本 | StatefulSet | 每个副本独立 PVC，保留完整数据目录 |
+| 不托管本地副本的业务节点 | Deployment | 不需要 Raft 卷，应用自有持久文件另行保留 |
+| 纯 API 调用节点 | Deployment | 按业务需要决定 |
+| 业务与副本合并 | StatefulSet | 按副本要求处理 |
+
+[StatefulSet](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/) 提供稳定 Pod 身份及存储关联。将每个副本绑定到稳定 NodeID、原存储目录，以及 Headless Service 下独立的广告 DNS 地址。例如 NodeID 1 可以始终使用 `replica-0.replicas.app.svc.cluster.local:9100`，底层 Pod IP 可以改变；名称空间和集群域名按实际环境替换。Vivid 接受 DNS 主机名，已登记地址绑定持久化身份。
+
+WAL 与关联快照一起挂载，不同副本不能共用一个可写数据目录。核对[存储提供方](https://kubernetes.io/docs/concepts/storage/persistent-volumes/)的持久化、挂载及故障域约束：PVC 不保证卷可以挂到任意节点或可用区。支持时可用 `ReadWriteOncePod` 限制单 Pod 挂载；仅 `ReadWriteOnce` 不能阻止同节点上的多个 Pod 挂载。
+
+重启使用 `Create: false`。原数据意外缺失时应恢复失败并排查，不能用旧 NodeID 静默新建空 WAL，也不能让两个进程同时使用同一副本身份。真正的新副本按[接纳与替换流程](/zh/docs/cluster/expansion)加入。
+
+## 将成员网络与业务入口分开
+
+每个成员使用独立地址。共享负载均衡 Service 可承载应用 API，不能替代多个 Raft 成员。NetworkPolicy 须放行成员直连和 DNS。纯业务 Pod 可以声明当前可达的 Pod IP；重建后以新实例加入，不需要保留 Raft 身份。
+
+自举时，成员在应用就绪前也需要可用 DNS。Kubernetes 的 [Pod DNS 发布](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/)可能依赖 readiness。可考虑为专用成员 Service 设置 `publishNotReadyAddresses: true`，业务流量使用另一 Service。发布地址只是提供联系路径，不代表可以接纳业务。
+
+## 避免启动与探针循环
+
+StatefulSet 使用 `OrderedReady` 时，第一个 Pod 可能因为等不到多数派，阻止创建它需要的其他副本。初始副本创建可考虑 `podManagementPolicy: Parallel`，同时明确成员发现的 Bootstrap 入口并保证对等发现可用。更新与缩容流程单独规划，并行创建不意味着可以同时关闭副本。
+
+Vivid 初始种子加入有总预算；全部失败后保持 Joining，不会自动开始下一轮。应用或进程管理器须诊断并重新创建系统，仅 readiness 失败不会重启容器，见[加入就绪](/zh/docs/cluster/runtime/readiness)。
+
+[探针](https://kubernetes.io/docs/concepts/workloads/pods/probes/)由持有系统的应用实现：
+
+| 探针 | 建议含义 |
+| --- | --- |
+| Startup | 在测得预算内完成本地初始化与存储恢复，避免依赖多数派的启动循环 |
+| Liveness | 本地进程仍能推进，不能因远端多数派暂时不可用而重启所有副本 |
+| Readiness | 应用能够接纳预定业务；`Start()`、初始加入或本地 Leader 观察都不充分 |
+
+应用 readiness 若检查一致性操作，应有界且限频。失去业务就绪状态后，副本通信仍须保持可用以便恢复。
+
+## 明确更新与终止流程
+
+将 voter 分散到预定机器或可用区。独立三投票副本组可从允许一次自愿中断的 PDB 开始，但 [PDB](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/)不能防止非自愿故障，也不会约束控制器的滚动更新。每次替换之间核对实际多数派与副本追赶状态，尤其是一个 Pod 托管多个组时。HPA 或 StatefulSet 副本数不会改变 Raft 成员配置。
+
+永久移除副本 Pod 前，在所需多数派仍可用时，通过支持的管理流程退出对应成员配置。临时重启则保留成员资格，恢复原存储。
+
+处理终止信号，关闭业务准入，完成在途工作，按需排空虚拟托管，再等待 `system.Stop()`。排空期间保留所需副本可用。`terminationGracePeriodSeconds` 须覆盖整个过程，[`preStop`](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/)也消耗同一关闭预算。强杀可能留下结果未知的业务操作。
+
+更新镜像前遵循[版本契约](/zh/docs/cluster/releases)，Kubernetes rollout 不代表 Vivid 跨版本兼容。在依赖此拓扑前，验证原 PVC 上的 Pod 重建、节点故障、卷挂载延迟、网络分区和正常终止；业务验收依据见[日常运维](/zh/docs/cluster/deployment-guides/operations)。

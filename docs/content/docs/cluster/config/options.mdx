@@ -12,7 +12,7 @@ Configure and enable clustering with **WithActorSystemClusterOptions(opts...)**,
 | **WithActorSystemClusterCoordinationMembers** | `map[uint64]string` | None | Initially registered coordination members; discovery and virtual routing share this address table |
 | **WithActorSystemClusterCoordinationLearners** | `...uint64` | None | Initial non-voting members, whose IDs must occur in the same address table; other members initially are voters |
 | **WithActorSystemClusterCoordination** | `ClusterCoordinationOptions` | No hosted replica | Host a coordination replica locally; a new receiving replica also needs Bootstrap credentials obtained through a trusted channel |
-| **WithActorSystemClusterVirtualActors** | `VirtualActorRoutingOptions` | Local activation only | Enable cross-node logical virtual Actor routing |
+| **WithActorSystemClusterVirtualActorRouting** | `VirtualActorRoutingOptions` | Default routing policy | Tune placement, routing budgets, and sessions; cluster scope is automatic |
 | **WithActorSystemClusterStorage** | `ClusterStorageOptions` | Default limits | Shared storage and per-Actor state protection limits; declare the same policy on all replicas and callers |
 | **WithActorSystemClusterSharding** | `ClusterShardingOptions` | One shared coordination group | Independent business Raft groups and regional replica constraints; see [data sharding](/docs/cluster/sharding) |
 | **WithActorSystemClusterName** | `string` | None; required | Logical cluster name; membership views are exchanged only for exact matches |

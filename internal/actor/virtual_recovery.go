@@ -88,7 +88,7 @@ func virtualOwnershipOperationFor[T any](s *System, v *virtualCoordinator, timeo
 		return future.NewFutureFail[T](vivid.ErrorIllegalArgument.With(err))
 	}
 	c := v.cluster
-	budget := s.options.ClusterOptions.VirtualActors.Timeout
+	budget := s.options.ClusterOptions.VirtualActorRouting.Timeout
 	if len(timeout) > 0 && timeout[0] > 0 {
 		budget = timeout[0]
 	}

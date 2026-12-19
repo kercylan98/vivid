@@ -407,7 +407,7 @@ func TestAsync_VirtualIdleRetainsPendingAndBoundedContinuation(t *testing.T) {
 			}
 		}), vivid.WithActorAsyncReentrancy(false), vivid.WithActorMailboxCapacity(1))
 	}), vivid.VirtualActorOptions{IdleTimeout: 15 * time.Millisecond})
-	ref := s.Cluster().VirtualRef("worker", "async")
+	ref := virtualRefForTest("worker", "async")
 	wait := s.Ask(ref, asyncStart{}, time.Second)
 	receiveRetryResult(t, ready)
 	time.Sleep(50 * time.Millisecond)
@@ -450,7 +450,7 @@ func TestAsync_VirtualOwnershipFencesCompletion(t *testing.T) {
 			}
 		}), vivid.WithActorAsyncReentrancy(false))
 	}), 1, time.Second)
-	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "async"), asyncStart{}, time.Second).Wait())
+	require.NoError(t, s.Ask(virtualRefForTest("worker", "async"), asyncStart{}, time.Second).Wait())
 	receiveRetryResult(t, ready)
 	conflict.Store(true)
 	unblock()

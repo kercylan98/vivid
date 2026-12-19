@@ -13,18 +13,20 @@ description: 统一配置成员发现、协调存储与虚拟 Actor 路由
 
 ## 当前能力范围
 
-当前实现提供成员发现、成员视图同步、退出状态传播、虚拟 Actor 路由、强一致共享存储和业务 Topic 发布订阅。业务使用 `system.Cluster().VirtualRef(kind, name)` 取得逻辑引用，通过 `system.Cluster().Store(namespace)` 读写[集群共享存储](/zh/docs/cluster/store)；需要成员诊断与运维时，显式引入 `pkg/clusteradmin`，见[本地成员查询](/zh/docs/cluster/runtime/context)。连接认证使用 Remoting 的 TLS/mTLS。
+当前实现提供成员发现、成员视图同步、退出状态传播、虚拟 Actor 路由、强一致共享存储和业务 Topic 发布订阅。业务使用 `kind.Ref(key)` 取得逻辑引用，通过 `system.Cluster().Store(namespace)` 读写[集群共享存储](/zh/docs/cluster/store)；需要成员诊断与运维时，显式引入 `pkg/clusteradmin`，见[本地成员查询](/zh/docs/cluster/runtime/context)。连接认证使用 Remoting 的 TLS/mTLS。
 
-成员状态、版本向量和本地视图稳定都不能作为实时健康或写入资格的依据。在同一集群配置中启用[协调节点](/zh/docs/cluster/coordination)与[虚拟 Actor 路由](/zh/docs/basics/virtual-actor#跨节点路由)，共用集群名称和协调成员表；无需另外建立虚拟 Actor 集群。失效会话可按需自动接管，跨机房业务仍需持久状态与资源端代次校验。
+成员状态、版本向量和本地视图稳定都不能作为实时健康或写入资格的依据。在同一集群配置中声明[协调成员](/zh/docs/cluster/coordination)，[虚拟 Actor](/zh/docs/basics/virtual-actor#跨节点路由) 自动使用集群作用域和归属管理，无需额外开关或另一套虚拟 Actor 集群。失效会话可按需自动接管，跨机房业务仍需持久状态与资源端代次校验。
 
 虚拟 Actor 尚无归属时，可从本地 Up 成员中[发现首次激活入口](/zh/docs/basics/virtual-actor#首次激活入口)，无需逐 kind 配置地址。正常下线可先[排空虚拟 Actor](/zh/docs/basics/virtual-actor#节点下线前排空)，保留协调服务直至业务收尾与归属释放。异常退出或分区后，由后续逻辑调用观察会话并[自动接管](/zh/docs/basics/virtual-actor#自动故障接管)；人工维护仍可使用[条件撤销](/zh/docs/basics/virtual-actor#异常退出后的显式恢复)。
 
 ## 入门与配置
 
 - [快速开始](/zh/docs/cluster/quick-start)：可运行的单节点示例、种子加入与退出。
+- [Router 与服务发现](/zh/docs/basics/router)：发现当前集群已登记的 Worker，沿用 Tell/Ask 分配工作，显式报告部分覆盖并校验注册生命周期。
 - [业务发布订阅](/zh/docs/cluster/pubsub)：跨节点 Topic、有限订阅队列与消费确认。
 - [集群共享存储](/zh/docs/cluster/store)：跨节点强一致读取、创建、CAS 更新和条件删除。
 - [集群部署](/zh/docs/cluster/deployment)：地址与网络要求、启动顺序和恢复验证。
+- [部署实践](/zh/docs/cluster/deployment-guides)：选择单机、单地域集群、Kubernetes 或多地域方案，并规划上线运维。
 - [数据分片与副本地域放置](/zh/docs/cluster/sharding)：独立业务 Raft 组、地域投票多数及逐片运维。
 - [分片诊断](/zh/docs/cluster/observability)：定位身份或键、观察副本与容量、独立检查多数派读取。
 - [分片负载与恢复](/zh/docs/cluster/sharding-capacity)：混合负载、单片故障、压缩及原 WAL 恢复的当前测量。

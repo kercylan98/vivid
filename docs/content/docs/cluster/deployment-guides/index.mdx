@@ -1,0 +1,48 @@
+---
+title: Choose a deployment
+description: Choose a topology by persistence, failure domains, and operational needs
+---
+
+Start with the state you must retain and the failures you need to tolerate. A Vivid cluster can contain nodes with different responsibilities; using cluster coordination does not require every node to store a Raft replica.
+
+## Choose a starting point
+
+| Need | Suggested starting point | Read next |
+| --- | --- | --- |
+| Local development or one process with application-managed state | One ActorSystem, without clustering | [Single node](/docs/cluster/deployment-guides/single-node) |
+| Framework-persisted virtual Actor state on one machine | A single-node cluster with one durable voter | [Single node](/docs/cluster/deployment-guides/single-node) |
+| Continue consistent operations after one replica fails | Three voters per required Raft group, on separate failure domains | [Single-region cluster](/docs/cluster/deployment-guides/cluster) |
+| Scale business hosting independently of durable replicas | Separate business hosts and replica hosts in the same cluster | [Single-region cluster](/docs/cluster/deployment-guides/cluster) |
+| Run under Kubernetes | Map replica identity to stable networking and per-replica storage | [Kubernetes](/docs/cluster/deployment-guides/kubernetes) |
+| Accept business traffic from several regions | Plan each group's majority and Actor hosting location separately | [Multiple regions](/docs/cluster/deployment-guides/multi-region) |
+
+These are deployment recommendations. Validate availability and capacity with your application, storage, and network; a topology diagram is not a deployment acceptance result. Use [release and operations](/docs/cluster/deployment-guides/operations) before taking traffic.
+
+## Separate execution from replication
+
+| Responsibility | What runs here | Local framework persistence |
+| --- | --- | --- |
+| Caller | API handlers or Actors sending Tell/Ask | Not required just to call other nodes |
+| Business host | Ordinary Actors, Router Workers, or registered virtual Actor kinds | Virtual hosting alone does not require a local Raft WAL |
+| Raft replica host | A control-group replica, business-shard replicas, or both | Its own WALs and associated snapshots |
+
+One process can combine these responsibilities. Application databases, files, and reliable-delivery journals have their own persistence requirements. Calling a host a business node does not make all its data disposable.
+
+For an unsharded cluster, a virtual Actor can execute on D while A, B, and C hold the Raft replicas that confirm its ownership and saved state. D uses that group as a client. The business Actor is not automatically executed three times. With [sharding](/docs/cluster/sharding), the selected business group carries that Actor's ownership, session fencing, and state.
+
+```mermaid
+flowchart LR
+  Entry[Business caller] --> Host[Virtual Actor on D]
+  Host --> Group[Raft group: ownership and saved state]
+  Group --- A[Replica A and its storage]
+  Group --- B[Replica B and its storage]
+  Group --- C[Replica C and its storage]
+```
+
+See [coordination nodes](/docs/cluster/coordination) for exact configuration. Clustering also supports ordinary remote Actors and service discovery without making every business message a Raft log entry.
+
+## Decide what recovers
+
+A logical virtual reference survives changes of hosting location. Only snapshots successfully submitted through the [virtual state hook](/docs/basics/virtual-actor) recover automatically in cluster mode. Ordinary struct fields, mailboxes, Stash, unfinished replies, and arbitrary asynchronous tasks are not reconstructed from Raft.
+
+Keep the same cluster name and initial declarations across the participating nodes. Node responsibilities do not create separate clusters, require another business reference API, or authorize writes without the relevant majority. An Actor's preferred region does not change where its data replicas live.

@@ -220,6 +220,7 @@ type ActorOption = func(options *ActorOptions)
 
 // ActorOptions Actor 启动配置，通过 ActorOption 设置。
 type ActorOptions struct {
+	Services            []string            // 本 Actor 提供的服务，绑定实际生命周期
 	Name                string              // 名称，同一父下应唯一
 	AsyncCapacity       int                 // 异步请求、任务及延迟回复的共享额度；零使用 64
 	AsyncNonReentrant   bool                // 异步等待期间暂停普通消息，系统消息和续接仍可运行

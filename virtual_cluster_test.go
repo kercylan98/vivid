@@ -37,27 +37,27 @@ func TestVirtualRoutingOptions_ValidateAndClusterSnapshot(t *testing.T) {
 	}
 	members := map[uint64]string{1: "127.0.0.1:9000"}
 	option := vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterName("owners"),
-		vivid.WithActorSystemClusterCoordinationMembers(members), vivid.WithActorSystemClusterVirtualActors(o))
+		vivid.WithActorSystemClusterCoordinationMembers(members), vivid.WithActorSystemClusterVirtualActorRouting(o))
 	members[1], o.FirstCandidates["worker"] = "changed:9000", "changed:9001"
 	first := vivid.NewActorSystemOptions(option)
 	o.PreferredDataCenters["counter"] = "west"
-	first.ClusterOptions.VirtualActors.PreferredDataCenters["counter"] = "north"
-	require.Equal(t, 30*time.Second, first.ClusterOptions.VirtualActors.RebalanceInterval)
+	first.ClusterOptions.VirtualActorRouting.PreferredDataCenters["counter"] = "north"
+	require.Equal(t, 30*time.Second, first.ClusterOptions.VirtualActorRouting.RebalanceInterval)
 	require.NoError(t, first.ClusterOptions.Validate())
 	require.Equal(t, "127.0.0.1:9000", first.ClusterOptions.CoordinationMembers[1])
-	require.Equal(t, 5*time.Second, first.ClusterOptions.VirtualActors.Timeout)
-	require.Equal(t, time.Second, first.ClusterOptions.VirtualActors.HeartbeatInterval)
-	require.Equal(t, 10*time.Second, first.ClusterOptions.VirtualActors.FailureTimeout)
-	first.ClusterOptions.VirtualActors.FirstCandidates["worker"] = "other:9001"
+	require.Equal(t, 5*time.Second, first.ClusterOptions.VirtualActorRouting.Timeout)
+	require.Equal(t, time.Second, first.ClusterOptions.VirtualActorRouting.HeartbeatInterval)
+	require.Equal(t, 10*time.Second, first.ClusterOptions.VirtualActorRouting.FailureTimeout)
+	first.ClusterOptions.VirtualActorRouting.FirstCandidates["worker"] = "other:9001"
 	second := vivid.NewActorSystemOptions(option)
-	require.Equal(t, "east", second.ClusterOptions.VirtualActors.PreferredDataCenters["counter"])
-	require.Equal(t, "127.0.0.1:9001", second.ClusterOptions.VirtualActors.FirstCandidates["worker"])
+	require.Equal(t, "east", second.ClusterOptions.VirtualActorRouting.PreferredDataCenters["counter"])
+	require.Equal(t, "127.0.0.1:9001", second.ClusterOptions.VirtualActorRouting.FirstCandidates["worker"])
 	third := vivid.NewActorSystemOptions(vivid.WithActorSystemOptions(second))
 	second.ClusterOptions.CoordinationMembers[1] = "later:9000"
 	require.Equal(t, "127.0.0.1:9000", third.ClusterOptions.CoordinationMembers[1])
-	for _, badMembers := range []map[uint64]string{nil, {0: "127.0.0.1:9000"}, {1: "0.0.0.0:9000"}, {1: "127.0.0.1:9000", 2: " 127.0.0.1:9000 "}} {
+	for _, badMembers := range []map[uint64]string{{0: "127.0.0.1:9000"}, {1: "0.0.0.0:9000"}, {1: "127.0.0.1:9000", 2: " 127.0.0.1:9000 "}} {
 		options := vivid.NewActorSystemClusterOptions(vivid.WithActorSystemClusterName("owners"),
-			vivid.WithActorSystemClusterCoordinationMembers(badMembers), vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{}))
+			vivid.WithActorSystemClusterCoordinationMembers(badMembers), vivid.WithActorSystemClusterVirtualActorRouting(vivid.VirtualActorRoutingOptions{}))
 		require.ErrorIs(t, options.Validate(), vivid.ErrorIllegalArgument)
 	}
 }

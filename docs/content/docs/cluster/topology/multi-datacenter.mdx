@@ -9,7 +9,7 @@ Virtual Actors can prefer data centers by kind through `VirtualActorRoutingOptio
 
 ## Access one business identity from any region
 
-`examples/multi-region` is a three-process HTTP user-profile example. Each process hosts a coordination voter and business Actors. Identities are stably hashed across three primary regions; any entry accesses the same committed state with `Cluster().VirtualRef("profile", id)`.
+`examples/multi-region` is a three-process HTTP user-profile example. Each process hosts a coordination voter and business Actors. Identities are stably hashed across three primary regions; any entry accesses the same committed state with `profiles.Ref(id)`.
 
 Run in three separate terminals:
 

@@ -28,6 +28,8 @@
 
 - **完整 Actor 模型**：Actor 系统、上下文、引用，Tell/Ask 与 PipeTo
 - **网络透明投递**：通过 ActorRef 统一寻址，本地/远程自动路由
+- **虚拟 Actor**：通过 `kind.Ref(key)` 创建逻辑引用；未配置集群时本地激活，配置集群后自动按集群归属路由，无需额外开关
+- **Router 与服务发现**：Worker Pool、显式 Group 和服务 Group，支持轮询、随机、一致性哈希及自定义策略，沿用 Tell/Ask、有界邮箱和生命周期绑定的本地或集群服务登记。参见[指南](docs/content/docs/basics/router.zh.mdx)与[示例](examples/router)。
 - **远程通信**：内置 Remoting，跨节点 Actor 通信
 - **监督策略**：OneForOne/OneForAll，重启、停止、恢复、升级
 - **调度**：Once、Loop、Cron 等
@@ -50,7 +52,15 @@
 go get github.com/kercylan98/vivid
 ```
 
-依赖及其具体版本见 [go.mod](go.mod)。
+Go 直接依赖按以下用途使用：
+
+| 用途 | 模块 |
+| --- | --- |
+| 运行时：标识符、Cron 调度与平台系统调用 | `github.com/google/uuid`、`github.com/robfig/cron/v3`、`golang.org/x/sys` |
+| `pkg/observability/otel` 中的 OpenTelemetry 适配器 | `go.opentelemetry.io/otel`、`go.opentelemetry.io/otel/trace` |
+| 仓库测试 | `github.com/stretchr/testify` |
+
+OpenTelemetry 适配器与运行时分开导入。[go.mod](go.mod) 记录 Go 直接、间接依赖及其版本；应用实际导入的包决定构建依赖。文档站点的 Node.js 依赖单独记录在 [docs/package.json](docs/package.json)。
 
 ## 架构概览
 
@@ -101,6 +111,7 @@ sequenceDiagram
 |------|------|
 | **Wiki** | [中文 Wiki](https://kercylan98.github.io/vivid/zh/docs) |
 | **API 文档** | [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid) |
+| **部署实践** | [单机、集群、Kubernetes 与多地域](docs/content/docs/cluster/deployment-guides/index.zh.mdx) |
 | **更新日志** | [Releases](https://github.com/kercylan98/vivid/releases) |
 
 ## 版本兼容性

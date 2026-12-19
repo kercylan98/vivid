@@ -16,6 +16,7 @@ Vivid follows [Semantic Versioning](https://semver.org/) from **1.0.0** onward. 
 | **Complete Actor model** | System, context, and reference abstractions with tree hierarchy and lifecycle management |
 | **Messaging** | Fire-and-forget, request-response Futures, replies, result forwarding, and hosted async tasks |
 | **Async business logic** | [Nonblocking requests and task continuations](/docs/basics/async-business), configurable reentrancy, shared in-flight quotas, and deferred replies |
+| **Routers and service discovery** | [Pools and Groups](/docs/basics/router), round robin, random and consistent-hash selection, with lifecycle-bound local or cluster service registration |
 | **Location transparency** | After configuring Remoting and codecs, local and remote messaging use the same calls; addresses determine routing |
 | **Remoting** | Built-in cross-node communication with bind/advertise addresses and codecs |
 | **Clustering** | Optional membership discovery, view synchronization, initial-join waiting, local membership/reachability queries, and change events on top of Remoting; see [Cluster](/docs/cluster) |
@@ -68,7 +69,7 @@ Vivid follows [Semantic Versioning](https://semver.org/) from **1.0.0** onward. 
 - **ActorSystem:** starts and stops the system, creates root Actors, sends messages to arbitrary Actors, and finds references by path. When clustering is enabled, it can wait for initial join and query the local membership view.
 - **ActorContext:** supplied for each message, exposing self, the message, sender, child management and creation, messaging/replies, behavior changes, stashing, subscriptions and watches, the event stream, scheduler, logging, and metrics. Access the system through ctx.System().
 - **ActorRef:** an address-and-path handle routed automatically to local or remote delivery.
-- **Cluster:** optionally enabled over Remoting. The framework exchanges member views and propagates departure status. Applications use `system.Cluster().VirtualRef(kind, name)` for virtual Actors; the separate `pkg/clusteradmin` package provides diagnostics and operations. Membership status is neither real-time health nor majority authorization; see [Cluster](/docs/cluster).
+- **Cluster:** optionally enabled over Remoting. The framework exchanges member views and propagates departure status. Applications use `kind.Ref(key)` for virtual Actors; the separate `pkg/clusteradmin` package provides diagnostics and operations. Membership status is neither real-time health nor majority authorization; see [Cluster](/docs/cluster).
 
 ### Message delivery flow
 

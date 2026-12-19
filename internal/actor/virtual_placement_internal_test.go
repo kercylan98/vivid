@@ -89,7 +89,7 @@ func TestVirtualPlacement_IdentityDataCenter(t *testing.T) {
 			}
 			return ""
 		}}
-	s := &System{options: vivid.NewActorSystemOptions(vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterVirtualActors(policy)))}
+	s := &System{options: vivid.NewActorSystemOptions(vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterVirtualActorRouting(policy)))}
 	c := &virtualOwnershipClient{control: &raftControlClient{system: s}}
 	for name, want := range map[string]string{"alice": "east", "bob": "west", "other": "default"} {
 		dc, err := c.preferredDataCenter(virtualKey{"worker", name})
@@ -122,21 +122,21 @@ func TestVirtualPlacement_ShardPrimaryDataCenter(t *testing.T) {
 				require.Equal(t, want, dc)
 			}
 			check(sharding.Shards[index].PrimaryDataCenter)
-			o.VirtualActors = &vivid.VirtualActorRoutingOptions{PreferredDataCenters: map[string]string{"worker": "kind"}}
+			o.VirtualActorRouting = vivid.VirtualActorRoutingOptions{PreferredDataCenters: map[string]string{"worker": "kind"}}
 			check("kind")
-			o.VirtualActors.PreferredDataCenter = func(string, string) string { return "business" }
+			o.VirtualActorRouting.PreferredDataCenter = func(string, string) string { return "business" }
 			check("business")
-			o.VirtualActors.PreferredDataCenter = func(string, string) string { return "" }
+			o.VirtualActorRouting.PreferredDataCenter = func(string, string) string { return "" }
 			check("kind")
-			delete(o.VirtualActors.PreferredDataCenters, "worker")
+			delete(o.VirtualActorRouting.PreferredDataCenters, "worker")
 			check(sharding.Shards[index].PrimaryDataCenter)
-			o.VirtualActors.PreferredDataCenter = func(string, string) string { return "bad dc" }
+			o.VirtualActorRouting.PreferredDataCenter = func(string, string) string { return "bad dc" }
 			_, err := c.preferredDataCenter(key)
 			require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
-			o.VirtualActors.PreferredDataCenter = func(string, string) string { panic("policy failure") }
+			o.VirtualActorRouting.PreferredDataCenter = func(string, string) string { panic("policy failure") }
 			_, err = c.preferredDataCenter(key)
 			require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
-			o.VirtualActors = nil
+			o.VirtualActorRouting = vivid.VirtualActorRoutingOptions{}
 			o.Sharding = &vivid.ClusterShardingOptions{Shards: []vivid.ClusterShardOptions{{}, {}}}
 			check("")
 			o.Sharding = nil
@@ -178,13 +178,13 @@ func TestVirtualPlacement_TCPRebalanceAfterPreferredCenterJoins(t *testing.T) {
 			vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(5*time.Millisecond),
 			vivid.WithActorSystemClusterGracefulShutdownTimeout(300*time.Millisecond),
 			vivid.WithActorSystemClusterCoordinationMembers(o.Members),
-			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{PreferredDataCenters: map[string]string{"worker": "east"}, RebalanceInterval: 40 * time.Millisecond}))
+			vivid.WithActorSystemClusterVirtualActorRouting(vivid.VirtualActorRoutingOptions{PreferredDataCenters: map[string]string{"worker": "east"}, RebalanceInterval: 40 * time.Millisecond}))
 	}
 	provider := withVirtualActorForTest("worker", virtualActorTestFactory(func(string, string) vivid.Actor { return new(snapshotWorker) }))
 	west := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"), provider)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"))
 	waitPlacementMembers(t, caller, west.Ref().GetAddress())
-	ref := caller.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	first, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, west.Ref().GetAddress(), first.(vivid.ActorRef).GetAddress())
@@ -217,7 +217,7 @@ func TestVirtualPlacement_TCPRebalanceContinuesAfterActivationLoss(t *testing.T)
 			vivid.WithActorSystemClusterName(o.GroupID), vivid.WithActorSystemClusterDataCenter(dc),
 			vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(5*time.Millisecond),
 			vivid.WithActorSystemClusterCoordinationMembers(o.Members),
-			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{
+			vivid.WithActorSystemClusterVirtualActorRouting(vivid.VirtualActorRoutingOptions{
 				Timeout: time.Second, PreferredDataCenters: map[string]string{"worker": "east"}, RebalanceInterval: 40 * time.Millisecond,
 			}))
 	}
@@ -229,7 +229,7 @@ func TestVirtualPlacement_TCPRebalanceContinuesAfterActivationLoss(t *testing.T)
 	west := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"), provider)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), opts("west"))
 	waitPlacementMembers(t, caller, west.Ref().GetAddress())
-	ref := caller.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	physical, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	saved := make(chan error, 1)
@@ -370,7 +370,7 @@ func TestVirtualPlacement_TCPAutomaticActivationAndDrain(t *testing.T) {
 	b := publicVirtualSystem(t, admissionSystemAddress(t), options, provider)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), options)
 	waitPlacementMembers(t, caller, address, a.Ref().GetAddress(), b.Ref().GetAddress(), caller.Ref().GetAddress())
-	identity := caller.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	physical, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	require.EqualValues(t, 1, provided.Load())
@@ -390,7 +390,7 @@ func TestVirtualPlacement_TCPAutomaticActivationAndDrain(t *testing.T) {
 	require.Greater(t, after.Generation, before.Generation)
 	require.EqualValues(t, 2, provided.Load())
 	require.NoError(t, next.drainVirtualActors(3*time.Second))
-	require.Error(t, caller.Ask(caller.Cluster().VirtualRef("worker", "missing"), caller.Ref(), time.Second).Wait())
+	require.Error(t, caller.Ask(virtualRefForTest("worker", "missing"), caller.Ref(), time.Second).Wait())
 	require.EqualValues(t, 2, provided.Load(), "无托管节点时不能降级本地或忽略排空")
 }
 
@@ -445,7 +445,7 @@ func TestVirtualPlacement_TCPLateDiscoveryAndUnknownActivation(t *testing.T) {
 			})
 			waitPlacementMembers(t, caller, address, a.Ref().GetAddress(), b.Ref().GetAddress())
 			client := caller.virtualCoordinator.cluster.client
-			request := caller.Ask(caller.Cluster().VirtualRef("worker", "one"), caller.Ref(), 3*time.Second)
+			request := caller.Ask(virtualRefForTest("worker", "one"), caller.Ref(), 3*time.Second)
 			late := receiveRetryResult(t, held)
 			switch scenario {
 			case "close discovery":

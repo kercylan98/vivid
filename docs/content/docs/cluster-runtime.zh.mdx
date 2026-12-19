@@ -53,4 +53,4 @@ description: 稳定成员通信、接收额度与虚拟归属复核的测量范�
 node ./scripts/publish-cluster-runtime.mjs ./validation/runtime
 ```
 
-发布脚本拒绝不完整结果及测量期间源码变化。完整 Actor 往返见 [Remoting TCP 测量](/zh/docs/remoting-transport)；运行时与业务计数的区别见 [Console 集成](/zh/docs/integrations/console)。
+发布脚本拒绝不完整结果及测量期间源码变化。完整 Actor 往返见 [Remoting TCP 测量](/zh/docs/remoting-transport)；计数口径见[指标](/zh/docs/config/metrics)。运行时消息数包含框架消息，不代表业务 TPS。

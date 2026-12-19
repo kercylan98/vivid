@@ -3,7 +3,7 @@ title: Data sharding and replica placement
 description: Distribute shared data and virtual Actor state among independent Raft groups in one cluster
 ---
 
-Configure `WithActorSystemClusterSharding` to divide business data among a fixed set of logical shards. Each shard has its own Raft majority, WAL, snapshots, and request budgets. Business code continues to use `Cluster().Store(namespace)` and `Cluster().VirtualRef(kind, name)`; it does not select Raft nodes for individual calls.
+Configure `WithActorSystemClusterSharding` to divide business data among a fixed set of logical shards. Each shard has its own Raft majority, WAL, snapshots, and request budgets. Business code continues to use `Cluster().Store(namespace)` and `kind.Ref(key)`; it does not select Raft nodes for individual calls.
 
 ## Declare shards
 

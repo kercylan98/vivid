@@ -1,0 +1,4 @@
+{
+  "title": "Deployment practices",
+  "pages": ["index", "single-node", "cluster", "kubernetes", "multi-region", "operations"]
+}

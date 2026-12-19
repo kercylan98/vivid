@@ -7,7 +7,9 @@ description: 通过独立管理与观测控制台接入多个集群
 
 参考网关使用 `pkg/clusteradmin`、本地成员事件及应用提供的观测数据，展示成员、局部可达性、协调状态、已跟踪的虚拟 Actor 与共享存储记录。节点状态不能证明多数派健康；缺少的测量保持未知，模拟流量也不代表实际消息观测。
 
-业务存储仍使用 `Cluster().Store(namespace)`，虚拟 Actor 仍使用 `Cluster().VirtualRef(kind, name)`。控制组与业务分片分别展示；分片页提供本地副本采样、显式多数派检查和身份或键定位，见[分片诊断](/zh/docs/cluster/observability)。初始目录不等于当前已提交副本配置，未取得的观测保持未知。
+业务存储仍使用 `Cluster().Store(namespace)`，虚拟 Actor 仍使用 `kind.Ref(key)`。控制组与业务分片分别展示；分片页提供本地副本采样、显式多数派检查和身份或键定位，见[分片诊断](/zh/docs/cluster/observability)。初始目录不等于当前已提交副本配置，未取得的观测保持未知。
+
+本地管理须连接到预期副本节点的网关；网关不负责部署进程，也不会静默转发写入到 Leader。成员变更应观察其已提交阶段；结果未知时，先查询状态，再决定后续动作。
 
 - [快速接入](/zh/docs/integrations/console/quick-start)：挂载参考网关。
 - [网关协议](/zh/docs/integrations/console/protocol)：REST 操作与观测帧。

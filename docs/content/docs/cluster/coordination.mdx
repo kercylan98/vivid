@@ -54,7 +54,7 @@ Deployment and maintenance programs use separate `pkg/clusteradmin` tools to bac
 
 ## Administration tools
 
-Business code creates virtual references with `system.Cluster().VirtualRef(kind, name)`. Initial join diagnostics, member queries, coordination maintenance, and manual recovery use the separately imported `pkg/clusteradmin`:
+Business code creates virtual references with `kind.Ref(key)`. Initial join diagnostics, member queries, coordination maintenance, and manual recovery use the separately imported `pkg/clusteradmin`:
 
 ```go
 import "github.com/kercylan98/vivid/pkg/clusteradmin"

@@ -77,7 +77,7 @@ func TestOwnedVirtual_CompetitionPassivationAndReactivation(t *testing.T) {
 		bCalls.Add(1)
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{})
-	ref := a.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	var requests []vivid.Future[vivid.Message]
 	for range 32 {
 		requests = append(requests, a.Ask(ref, 1))
@@ -92,7 +92,7 @@ func TestOwnedVirtual_CompetitionPassivationAndReactivation(t *testing.T) {
 		require.Same(t, physical, result)
 	}
 	require.EqualValues(t, 1, aCalls.Load())
-	require.ErrorIs(t, b.Ask(b.Cluster().VirtualRef("worker", "one"), 1).Wait(), clusterstore.ErrVirtualOwnershipConflict)
+	require.ErrorIs(t, b.Ask(virtualRefForTest("worker", "one"), 1).Wait(), clusterstore.ErrVirtualOwnershipConflict)
 	require.Zero(t, bCalls.Load(), "没有归属时不得调用 Provider")
 	first, exists := n.ownership(t, leader, "worker", "one")
 	require.True(t, exists)
@@ -104,7 +104,7 @@ func TestOwnedVirtual_CompetitionPassivationAndReactivation(t *testing.T) {
 		defer v.mu.Unlock()
 		return len(v.entries) == 0
 	}, time.Second, time.Millisecond)
-	require.NoError(t, b.Ask(b.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, b.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	next, exists := n.ownership(t, leader, "worker", "one")
 	require.True(t, exists)
 	require.Greater(t, next.Generation, first.Generation)
@@ -137,7 +137,7 @@ func TestOwnedVirtual_FailedInitializationReleasesOwnership(t *testing.T) {
 				}
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{})
-			ref := system.Cluster().VirtualRef("worker", failure)
+			ref := virtualRefForTest("worker", failure)
 			require.ErrorIs(t, system.Ask(ref, 1).Wait(), vivid.ErrorActorSpawnFailed)
 			require.NoError(t, system.Ask(ref, 1).Wait(), "新投递等释放结束后重新取得归属")
 			require.EqualValues(t, 2, calls.Load())
@@ -205,7 +205,7 @@ func TestOwnedVirtual_RechecksBeforeProviderAndAfterPrelaunch(t *testing.T) {
 					virtualReply(ctx)
 				}))
 			}), vivid.VirtualActorOptions{})
-			pending := system.Ask(system.Cluster().VirtualRef("worker", "one"), 1)
+			pending := system.Ask(virtualRefForTest("worker", "one"), 1)
 			claimed := receiveRetryResult(t, entered)
 			nextOwner, err := clusterstore.NewVirtualOwner("next.example:9000")
 			require.NoError(t, err)
@@ -245,7 +245,7 @@ func TestOwnedVirtual_UnknownClaimNeverCreatesActor(t *testing.T) {
 		calls.Add(1)
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{})
-	require.ErrorIs(t, system.Ask(system.Cluster().VirtualRef("worker", "one"), 1).Wait(), clusterstore.ErrRaftOutcomeUnknown)
+	require.ErrorIs(t, system.Ask(virtualRefForTest("worker", "one"), 1).Wait(), clusterstore.ErrRaftOutcomeUnknown)
 	require.Zero(t, calls.Load())
 	require.NoError(t, system.Stop(time.Second))
 	n.partition()
@@ -281,7 +281,7 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 				calls.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{})
-			pending := system.Ask(system.Cluster().VirtualRef("worker", "one"), 1, 0)
+			pending := system.Ask(virtualRefForTest("worker", "one"), 1, 0)
 			receiveRetryResult(t, entered)
 			if late {
 				require.NoError(t, receiveRetryResult(t, claimed), "先确认领取成功，再验证停止后的迟到返回")
@@ -300,10 +300,8 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 }
 
 func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
-	n := newRaftRuntimeNetwork(t, false, nil)
-	leader := n.leader(t, 1, 2, 3)
-	client := newOwnershipClient(t, n, leader)
 	spawned, cleanup := make(chan struct{}), make(chan struct{})
+	launched := make(chan struct{})
 	spawnRelease, cleanupRelease := make(chan struct{}), make(chan struct{})
 	var spawnOnce, cleanupOnce sync.Once
 	unblockSpawn := func() { spawnOnce.Do(func() { close(spawnRelease) }) }
@@ -311,13 +309,41 @@ func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
 	defer unblockSpawn()
 	defer unblockCleanup()
 	var releases atomic.Int32
-	backend := &ownershipTestBackend{virtualOwnershipBackend: client, releaseFn: func(ctx context.Context, o clusterstore.VirtualOwnership) error {
-		releases.Add(1)
-		return client.release(ctx, o)
-	}}
+	var ownershipMu sync.Mutex
+	var owned bool
+	ownership := clusterstore.VirtualOwnership{Kind: "worker", Name: "one", Generation: 1}
+	isOwned := func() bool { ownershipMu.Lock(); defer ownershipMu.Unlock(); return owned }
+	// 固定领取与释放结果，只验证创建、业务收尾与释放的顺序；真实 Raft CAS 由归属集成用例覆盖。
+	backend := &ownershipTestBackend{
+		claimFn: func(context.Context, virtualKey) (clusterstore.VirtualOwnership, error) {
+			ownershipMu.Lock()
+			defer ownershipMu.Unlock()
+			owned = true
+			return ownership, nil
+		},
+		validateFn: func(_ context.Context, value clusterstore.VirtualOwnership) error {
+			if !isOwned() || value != ownership {
+				return clusterstore.ErrVirtualOwnershipConflict
+			}
+			return nil
+		},
+		releaseFn: func(_ context.Context, value clusterstore.VirtualOwnership) error {
+			ownershipMu.Lock()
+			defer ownershipMu.Unlock()
+			if !owned || value != ownership {
+				return clusterstore.ErrVirtualOwnershipConflict
+			}
+			releases.Add(1)
+			owned = false
+			return nil
+		},
+	}
 	system := NewSystem(vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
 		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
+				if _, ok := ctx.Message().(*vivid.OnLaunch); ok {
+					close(launched)
+				}
 				if message, ok := ctx.Message().(*vivid.OnKilled); ok && message.Ref == ctx.Ref() {
 					close(cleanup)
 					<-cleanupRelease
@@ -338,20 +364,20 @@ func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
 			require.NoError(t, system.Stop(2*time.Second))
 		}
 	})
-	pending := system.Ask(system.Cluster().VirtualRef("worker", "one"), 1, 0)
+	pending := system.Ask(virtualRefForTest("worker", "one"), 1, 0)
 	receiveRetryResult(t, spawned)
+	// 创建事件可能先于 OnLaunch；本用例验证已启动业务的收尾，不与启动归属取消竞争。
+	receiveRetryResult(t, launched)
 	require.ErrorIs(t, system.Stop(time.Millisecond), vivid.ErrorActorSystemStopFailed)
 	unblockSpawn()
 	receiveRetryResult(t, cleanup)
 	require.Zero(t, releases.Load(), "实例尚未清理，不得释放已经取得的归属")
-	_, exists := n.ownership(t, leader, "worker", "one")
-	require.True(t, exists)
+	require.True(t, isOwned())
 	unblockCleanup()
 	require.NoError(t, system.Stop(2*time.Second))
 	require.ErrorIs(t, pending.Wait(), vivid.ErrorActorSystemStopped)
 	require.EqualValues(t, 1, releases.Load())
-	_, exists = n.ownership(t, leader, "worker", "one")
-	require.False(t, exists)
+	require.False(t, isOwned())
 }
 
 func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
@@ -406,7 +432,7 @@ func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {
 				providers.Add(1)
 				return vivid.ActorFN(virtualReply)
 			}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-			ref := system.Cluster().VirtualRef("worker", "one")
+			ref := virtualRefForTest("worker", "one")
 			physical, err := system.Ask(ref, 1).Result()
 			require.NoError(t, err)
 			old := waitVirtualMailbox(t, system, "one")
@@ -465,7 +491,7 @@ func TestOwnedVirtual_StopSharesReleaseBudgetAndConcurrency(t *testing.T) {
 		return vivid.ActorFN(virtualReply)
 	}), vivid.VirtualActorOptions{ActivationConcurrency: concurrency, IdleTimeout: time.Hour})
 	for i := range count {
-		require.NoError(t, system.Ask(system.Cluster().VirtualRef("worker", fmt.Sprint(i)), 1).Wait())
+		require.NoError(t, system.Ask(virtualRefForTest("worker", fmt.Sprint(i)), 1).Wait())
 	}
 	require.NoError(t, system.Stop(3*time.Second))
 	require.EqualValues(t, concurrency, maximum.Load())
@@ -502,7 +528,7 @@ func TestOwnedVirtual_RestartValidatesOwnership(t *testing.T) {
 					virtualReply(ctx)
 				}))
 			}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-			ref := system.Cluster().VirtualRef("worker", "one")
+			ref := virtualRefForTest("worker", "one")
 			physical, err := system.Ask(ref, 1).Result()
 			require.NoError(t, err)
 			receiveRetryResult(t, launched)

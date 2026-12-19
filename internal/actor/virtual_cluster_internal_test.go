@@ -30,7 +30,7 @@ func testVirtualRoutingOption(o virtualClusterTestOptions) vivid.ActorSystemOpti
 		o.GossipInterval = 5 * time.Millisecond
 	}
 	options := []vivid.ActorSystemClusterOption{vivid.WithActorSystemClusterLaunchDelay(0), vivid.WithActorSystemClusterGossipInterval(o.GossipInterval), vivid.WithActorSystemClusterGracefulShutdownTimeout(300 * time.Millisecond),
-		vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{FirstCandidates: o.FirstCandidates,
+		vivid.WithActorSystemClusterVirtualActorRouting(vivid.VirtualActorRoutingOptions{FirstCandidates: o.FirstCandidates,
 			CacheCapacity: o.CacheCapacity, RoutingConcurrency: o.RoutingConcurrency, Timeout: o.Timeout,
 			HeartbeatInterval: o.HeartbeatInterval, FailureTimeout: o.FailureTimeout})}
 	if o.GroupID != "" {
@@ -96,7 +96,7 @@ func TestVirtualCluster_PublicTellAskAndManagedRelease(t *testing.T) {
 		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": address}, RoutingConcurrency: 32,
 	}))
 	api := caller
-	identity := api.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	physical, err := api.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, address, physical.(vivid.ActorRef).GetAddress())
@@ -127,7 +127,7 @@ func TestVirtualCluster_PublicTellAskAndManagedRelease(t *testing.T) {
 	require.Equal(t, routedObservation{sender.String(), sender.String()}, receiveRetryResult(t, seen))
 	require.Equal(t, physical.(vivid.ActorRef).String(), receiveRetryResult(t, replies))
 	// 本机逻辑投递也经过路由，不能绕过归属准入重新激活。
-	_, err = owner.Ask(owner.Cluster().VirtualRef("worker", "one"), caller.Ref(), time.Second).Result()
+	_, err = owner.Ask(virtualRefForTest("worker", "one"), caller.Ref(), time.Second).Result()
 	require.NoError(t, err)
 	receiveRetryResult(t, seen)
 	require.NoError(t, owner.Stop(5*time.Second))
@@ -163,10 +163,10 @@ func TestVirtualCluster_BoundedCancellationAndStop(t *testing.T) {
 			if finish == "timeout" {
 				timeout = 50 * time.Millisecond
 			}
-			request := s.Ask(s.Cluster().VirtualRef("worker", "one"), s.Ref(), timeout)
+			request := s.Ask(virtualRefForTest("worker", "one"), s.Ref(), timeout)
 			receiveRetryResult(t, entered)
 			for range 32 {
-				require.ErrorIs(t, s.Ask(s.Cluster().VirtualRef("worker", "two"), s.Ref()).Wait(), vivid.ErrorVirtualRouteOverloaded)
+				require.ErrorIs(t, s.Ask(virtualRefForTest("worker", "two"), s.Ref()).Wait(), vivid.ErrorVirtualRouteOverloaded)
 			}
 			switch finish {
 			case "close":
@@ -201,7 +201,7 @@ func TestVirtualCluster_PublicErrorsAndUnknownNoResend(t *testing.T) {
 					return 0, failure
 				},
 			}
-			err = s.Ask(s.Cluster().VirtualRef("worker", "one"), s.Ref(), time.Second).Wait()
+			err = s.Ask(virtualRefForTest("worker", "one"), s.Ref(), time.Second).Wait()
 			expected := vivid.ErrorVirtualOutcomeUnknown
 			if errors.Is(failure, clusterstore.ErrVirtualOwnershipConflict) {
 				expected = vivid.ErrorVirtualOwnershipConflict
@@ -242,7 +242,7 @@ func TestVirtualCluster_StartupRollbackAndNoFallback(t *testing.T) {
 			calls.Add(1)
 			return vivid.ActorFN(func(vivid.ActorContext) {})
 		})))
-	require.Error(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), s.Ref(), time.Second).Wait())
+	require.Error(t, s.Ask(virtualRefForTest("worker", "one"), s.Ref(), time.Second).Wait())
 	require.Zero(t, calls.Load(), "协调不可用不能降级成本地独立激活")
 }
 
@@ -296,7 +296,7 @@ func TestVirtualCluster_TCPLostAdmissionDoesNotResend(t *testing.T) {
 			require.NoError(t, caller.Stop(3*time.Second))
 		}
 	})
-	err := caller.Ask(caller.Cluster().VirtualRef("worker", "lost"), caller.Ref(), 3*time.Second).Wait()
+	err := caller.Ask(virtualRefForTest("worker", "lost"), caller.Ref(), 3*time.Second).Wait()
 	require.ErrorIs(t, err, vivid.ErrorVirtualOutcomeUnknown)
 	require.EqualValues(t, 1, lost.Load())
 	require.EqualValues(t, 1, handled.Load())
@@ -363,7 +363,7 @@ func TestVirtualCluster_PublicThreeNodeLeaderChange(t *testing.T) {
 	}
 	// 成员加入完成后，另行确认两个业务入口的控制链路与宿主会话；不重试任何业务投递。
 	waitVirtualControlReady(t, owner, caller)
-	identity := caller.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	first, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	n.partition(leader)

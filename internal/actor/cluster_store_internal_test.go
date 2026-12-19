@@ -27,7 +27,8 @@ func TestClusterStore_PublicTCPAndRecovery(t *testing.T) {
 	owner := publicVirtualSystem(t, address, testCoordinationOption(o))
 	waitCoordinationLeader(t, owner)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), storeTestOptions(o.GroupID, o.Members))
-	require.Nil(t, caller.virtualCoordinator.cluster, "业务存储不依赖虚拟 Actor 路由")
+	require.False(t, caller.virtualCoordinator.cluster.client.session.started.Load(), "仅使用业务存储不启动虚拟宿主续约")
+	require.False(t, caller.virtualCoordinator.cluster.balancing, "仅使用业务存储不启动虚拟 Actor 再平衡")
 	a, b := owner.Cluster().Store("rooms"), caller.Cluster().Store("rooms")
 	ctx := context.Background()
 	missing, err := b.Get(ctx, "one")
@@ -102,6 +103,7 @@ func TestClusterStore_PublicTCPAndRecovery(t *testing.T) {
 	require.Equal(t, next.Group, record.Revision.Group)
 	require.Greater(t, next.Index, record.Revision.Index)
 	require.ErrorIs(t, b.Delete(ctx, "one", record.Revision), vivid.ErrorClusterStoreConflict)
+	require.False(t, caller.virtualCoordinator.cluster.client.session.started.Load(), "存储读写及原 WAL 恢复不激活虚拟宿主会话")
 }
 
 func TestClusterStore_TCPStateCapacity(t *testing.T) {

@@ -113,8 +113,9 @@ func homeRegion(kind, name string) string {
 	return regions[h.Sum32()%uint32(len(regions))]
 }
 
+var profiles = vivid.NewVirtualActorKind[string]("profile")
+
 func newSystem(node int, addresses [3]string, path string, create bool) vivid.ActorSystem {
-	profiles := vivid.NewVirtualActorKind[string]("profile")
 	members := make(map[uint64]string, len(addresses))
 	for i, address := range addresses {
 		members[uint64(i+1)] = address
@@ -138,7 +139,7 @@ func newSystem(node int, addresses [3]string, path string, create bool) vivid.Ac
 				NodeID: uint64(node), Path: path, Create: create,
 				HeartbeatInterval: 200 * time.Millisecond, ElectionMin: 1500 * time.Millisecond, ElectionMax: 2500 * time.Millisecond,
 			}),
-			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{
+			vivid.WithActorSystemClusterVirtualActorRouting(vivid.VirtualActorRoutingOptions{
 				PreferredDataCenter: homeRegion, Timeout: 10 * time.Second,
 				HeartbeatInterval: time.Second, FailureTimeout: 10 * time.Second,
 			}),
@@ -176,7 +177,12 @@ func handler(system vivid.ActorSystem) http.Handler {
 			}
 			request.Update = true
 		}
-		future := system.Ask(system.Cluster().VirtualRef("profile", id), request, 15*time.Second)
+		ref, err := profiles.Ref(id)
+		if err != nil {
+			http.Error(w, "invalid profile identity", http.StatusBadRequest)
+			return
+		}
+		future := system.Ask(ref, request, 15*time.Second)
 		stop := context.AfterFunc(r.Context(), func() { future.Close(r.Context().Err()) })
 		defer stop()
 		value, err := future.Result()

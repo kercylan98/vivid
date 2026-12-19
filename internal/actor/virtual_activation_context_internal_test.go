@@ -47,7 +47,7 @@ func TestVirtualActivationContext_LocalIdentityAndOrdinaryChildren(t *testing.T)
 			}
 		})
 	}), vivid.VirtualActorOptions{IdleTimeout: time.Hour})
-	identity := system.Cluster().VirtualRef("worker", "订单/a%中")
+	identity := virtualRefForTest("worker", "订单/a%中")
 	result, err := system.Ask(identity, 1).Result()
 	require.NoError(t, err)
 	first := result.(activationContextObservation)
@@ -130,7 +130,7 @@ func TestVirtualActivationContext_TCPGenerationAndDelayedFencedWrite(t *testing.
 		GroupID: o.GroupID, Members: o.Members, FirstCandidates: map[string]string{"worker": address}, GossipInterval: 50 * time.Millisecond,
 	}))
 	waitVirtualControlReady(t, owner, caller)
-	identity := caller.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	firstRef, err := caller.Ask(identity, caller.Ref(), 3*time.Second).Result()
 	require.NoError(t, err)
 	first := receiveRetryResult(t, observed)

@@ -25,7 +25,3 @@ type cluster struct {
 var _ vivid.Cluster = (*cluster)(nil)
 
 func (s *System) Cluster() vivid.Cluster { return &s.cluster }
-
-func (c *cluster) VirtualRef(kind, name string) vivid.ActorRef {
-	return c.system.virtualRef(kind, name)
-}

@@ -82,7 +82,7 @@ func TestVirtualSharding_TCPStatePartitionAndSessionIsolation(t *testing.T) {
 	}
 	request := func(name, message string) (acceptanceLoadReply, error) {
 		var reply acceptanceLoadReply
-		value, err := caller.Ask(caller.Cluster().VirtualRef("worker", name), message, 2*time.Second).Result()
+		value, err := caller.Ask(virtualRefForTest("worker", name), message, 2*time.Second).Result()
 		if err != nil {
 			return reply, err
 		}

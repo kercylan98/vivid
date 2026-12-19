@@ -1,0 +1,48 @@
+---
+title: 选择部署方案
+description: 按持久化、故障域和运维需求选择拓扑
+---
+
+先明确必须保留什么状态、需要承受哪些故障。一个 Vivid 集群可以包含不同职责的节点；使用集群协调能力，不要求每个节点都保存 Raft 副本。
+
+## 选择起点
+
+| 需求 | 建议起点 | 继续阅读 |
+| --- | --- | --- |
+| 本地开发，或由应用自行管理状态的单进程服务 | 一个 ActorSystem，不启用集群 | [单机部署](/zh/docs/cluster/deployment-guides/single-node) |
+| 在单机上使用框架持久化虚拟 Actor 状态 | 单节点集群，配置一个持久化投票副本 | [单机部署](/zh/docs/cluster/deployment-guides/single-node) |
+| 一个副本故障后仍能推进一致性操作 | 每个所需 Raft 组配置三个投票副本，分散到独立故障域 | [单地域集群](/zh/docs/cluster/deployment-guides/cluster) |
+| 独立扩缩业务托管能力 | 在同一集群中分开业务托管节点与副本节点 | [单地域集群](/zh/docs/cluster/deployment-guides/cluster) |
+| 使用 Kubernetes | 将副本身份映射到稳定网络入口和独立持久存储 | [Kubernetes 部署](/zh/docs/cluster/deployment-guides/kubernetes) |
+| 多个地域同时接入业务 | 分别规划各组多数派与 Actor 托管位置 | [多地域部署](/zh/docs/cluster/deployment-guides/multi-region) |
+
+这些是部署建议。可用性和容量需要结合实际应用、存储与网络验证，拓扑图不等于部署验收结果。接入流量前阅读[上线与日常运维](/zh/docs/cluster/deployment-guides/operations)。
+
+## 分清执行与复制
+
+| 职责 | 运行内容 | 框架本地持久化要求 |
+| --- | --- | --- |
+| 调用方 | 发送 Tell/Ask 的 API 处理器或 Actor | 仅调用其他节点不要求本地持久化 |
+| 业务托管节点 | 普通 Actor、Router Worker 或已注册的虚拟 Actor kind | 仅托管虚拟 Actor 不要求本地 Raft WAL |
+| Raft 副本节点 | 控制组副本、业务分片副本，或两者 | 独立保存自己的 WAL 与关联快照 |
+
+一个进程可以兼任这些职责。业务数据库、文件和可靠投递日志有各自的持久化要求；称为业务节点，不意味着它的所有数据都可以丢弃。
+
+以未分片集群为例，虚拟 Actor 可以在 D 执行，由 A、B、C 保存确认其归属和已保存状态的 Raft 副本。D 是该组的客户端，业务 Actor 不会因此自动执行三份。启用[数据分片](/zh/docs/cluster/sharding)后，该 Actor 的归属、会话封禁和状态由选中的业务组承载。
+
+```mermaid
+flowchart LR
+  Entry[业务调用方] --> Host[D 上的虚拟 Actor]
+  Host --> Group[Raft 组：归属与已保存状态]
+  Group --- A[副本 A 及其存储]
+  Group --- B[副本 B 及其存储]
+  Group --- C[副本 C 及其存储]
+```
+
+准确配置见[协调节点](/zh/docs/cluster/coordination)。集群也可用于普通远程 Actor 和服务发现，并不把所有业务消息都写成 Raft 日志。
+
+## 明确恢复范围
+
+虚拟逻辑引用可以跨托管位置变化继续使用。只有集群模式中通过[状态保存钩子](/zh/docs/basics/virtual-actor)成功提交的快照才会自动恢复；普通结构体字段、邮箱、Stash、未完成应答和任意异步任务不会由 Raft 重建。
+
+参与节点使用相同集群名称与初始声明。节点职责不同，不需要拆成多个集群或另一套业务引用 API，也不能绕过对应多数派取得写入许可。Actor 的优先地域不会改变数据副本的位置。

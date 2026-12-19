@@ -18,7 +18,7 @@ func defaultKeyRoundtrip[K any](t *testing.T, key K) (K, string) {
 	t.Helper()
 	kind := vivid.NewVirtualActorKind[K]("default.v1")
 	require.NoError(t, kind.Validate())
-	ref, err := kind.Ref(new(keyTestCluster), key)
+	ref, err := kind.Ref(key)
 	require.NoError(t, err)
 	decoded, err := (vivid.VirtualActorActivation{Kind: kind.Kind(), Name: ref.GetPath()}).Key(kind)
 	require.NoError(t, err)
@@ -69,7 +69,7 @@ func TestVirtualKeyDefault_IndependentOwnershipAndEmptyNormalization(t *testing.
 	type key struct{ Parts map[string][]byte }
 	kind := vivid.NewVirtualActorKind[key]("worker")
 	source := key{Parts: map[string][]byte{"one": []byte("original")}}
-	ref, err := kind.Ref(new(keyTestCluster), source)
+	ref, err := kind.Ref(source)
 	require.NoError(t, err)
 	source.Parts["one"][0] = 'x'
 	activation := vivid.VirtualActorActivation{Kind: kind.Kind(), Name: ref.GetPath()}
@@ -131,14 +131,14 @@ func TestVirtualKeyDefault_ExactIdentityAndResourceBudgets(t *testing.T) {
 	kind := vivid.NewVirtualActorKind[key]("k")
 	nameBytes := 1024 - len("virtual:") - len(kind.Kind()) - 1 - len("vk1_")
 	dataBytes := base64.RawURLEncoding.DecodedLen(nameBytes)
-	ref, err := kind.Ref(new(keyTestCluster), key{Value: strings.Repeat("a", dataBytes-4)})
+	ref, err := kind.Ref(key{Value: strings.Repeat("a", dataBytes-4)})
 	require.NoError(t, err, "不能用固定 700B 预算拒绝仍可装入完整身份的值")
 	require.LessOrEqual(t, len("virtual:")+len(kind.Kind())+1+len(ref.GetPath()), 1024)
-	_, err = kind.Ref(new(keyTestCluster), key{Value: strings.Repeat("a", dataBytes-3)})
+	_, err = kind.Ref(key{Value: strings.Repeat("a", dataBytes-3)})
 	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
 	require.ErrorIs(t, err, serialization.ErrEncodeLimit)
 	collection := vivid.NewVirtualActorKind[[]struct{}]("worker")
-	_, err = collection.Ref(new(keyTestCluster), make([]struct{}, 257))
+	_, err = collection.Ref(make([]struct{}, 257))
 	require.ErrorIs(t, err, serialization.ErrEncodeLimit, "零大小元素也受累计元素预算限制")
 	writer := serialization.NewWriter()
 	writer.Write(uint32(257))
@@ -149,7 +149,7 @@ func TestVirtualKeyDefault_ExactIdentityAndResourceBudgets(t *testing.T) {
 
 func TestVirtualKeyDefault_RejectsMalformedAndNoncanonicalNames(t *testing.T) {
 	kind := vivid.NewVirtualActorKind[int64]("worker")
-	valid, err := kind.Ref(new(keyTestCluster), 42)
+	valid, err := kind.Ref(42)
 	require.NoError(t, err)
 	for _, name := range []string{"42", "vk2_", "vk1_!", "vk1_", valid.GetPath() + "=", valid.GetPath() + "AAAA", "vk1_" + strings.Repeat("A", 1024)} {
 		decoded, err := (vivid.VirtualActorActivation{Kind: kind.Kind(), Name: name}).Key(kind)

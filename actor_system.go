@@ -66,6 +66,9 @@ type ActorSystem interface {
 	// 不同创建的初始化可并行执行，初始化回调可重入创建其他系统直属 Actor；同名创建立即拒绝。
 	// 创建子 Actor 时应在所属 Actor 的消息处理流程内调用 ActorContext.ActorOf。
 	ActorOf(actor Actor, options ...ActorOption) (ActorRef, error)
+	RouterOf(config RouterConfig, options ...ActorOption) (ActorRef, error)
+	// Services 返回固定服务注册入口，登记与发现不需要另配集群。
+	Services() ServiceRegistry
 
 	// Probe 查询指定 Actor 的框架可用状态；重启初始化中或重启失败的 Actor 不可用。
 	// 本地直接查询，远程通过传输层应答；不执行用户行为，不保证业务健康或后续投递成功。
@@ -76,8 +79,12 @@ type ActorSystem interface {
 	// Delivery 返回独立于普通 Tell/Ask 的有界可靠投递入口。
 	Delivery() ReliableDelivery
 
+	// VirtualCalls 为 Kind.Ref 创建的逻辑引用建立有界调用流；应复用返回的句柄。
+	// 作用域跟随本系统，按实际接纳顺序串联应答，结果未知或 Close 后不可重新打开。
+	VirtualCalls(target ActorRef, options ...VirtualCallOptions) (VirtualCallStream, error)
+
 	// Cluster 返回本系统固定的集群入口，可在启动前取得并保留。
-	// 提供逻辑虚拟引用与命名空间存储，不需要预先查询成员或等待加入。
+	// 提供命名空间存储与业务 Topic，不需要预先查询成员或等待加入。
 	Cluster() Cluster
 }
 

@@ -1,0 +1,38 @@
+---
+title: Multiple-region deployment
+description: Choose regional majorities, business hosting preferences, and partition behavior
+---
+
+Begin with a failure requirement: losing a process, a machine, or a whole region are different targets. Regions accepting traffic concurrently still share the consistency rules of their selected Raft groups.
+
+## Choose a data majority
+
+The following examples describe one stable three-voter group; plan every control or business group that the application needs:
+
+| Voter placement | Consequence |
+| --- | --- |
+| Three voters in region A | A holds the majority; losing all of A stops this group's consistent operations |
+| Two voters in A, one in B | A alone can form a majority; B alone cannot take over after losing A |
+| One voter in each of A, B, and C | Any two connected voters can form a majority; confirmation requires cross-region communication |
+
+An extra remote Learner adds a copy without granting votes or automatic promotion after majority loss. Do not change the initial declarations or promote an isolated replica merely to manufacture a new majority. Use the supported [membership protocol](/docs/cluster/expansion) while its required majorities are available, or the separate [disaster-recovery procedure](/docs/cluster/backup) for a new history.
+
+## Place business execution separately
+
+Declare each node's data center, then choose hosting preferences by kind or business identity through [virtual Actor routing](/docs/basics/virtual-actor). These preferences select execution location, not the location of durable replicas. A locally hosted Actor may still need remote confirmation to save state or revalidate execution.
+
+For independent business groups with different majorities, use [shard placement](/docs/cluster/sharding). `PrimaryDataCenter` requires a voting majority in that declared region; it is not a promise that losing the primary region leaves the shard available. A shard without its majority can fail while other healthy shards continue. Shared machines and disks can still couple their capacity.
+
+Use one cluster name for regions that share these identities and data. Keep reachable seeds across regional boundaries and allow direct member traffic. Declare topology explicitly; a region label does not verify physical separation, provide authentication, or grant write eligibility.
+
+## Design for the partition window
+
+Route new application requests toward surviving entries, but keep unknown outcomes separate from definite rejection. The majority side can advance takeover after the session-fencing conditions are met; the minority cannot confirm consistency operations. Committed virtual snapshots can restore at the new host. The framework does not replay the failed request or merge independently confirmed writes from both sides.
+
+Set routing, Ask, heartbeat, and session-expiry budgets using measured inter-region delay and persistence stalls. Shortening the failure window to hide latency can fence a live host; takeover is driven by subsequent calls and is not an immediate response to Gossip unreachability. External resources still need atomic generation checks and application idempotency.
+
+## Verify on the intended links
+
+Use the [multi-region example and fault exercise](/docs/cluster/topology/multi-datacenter) to establish a reproducible baseline. Then test actual regional delay, one-way loss, complete isolation, recovery, and state reads after takeover on the target infrastructure. Include failure of the region holding the current Leader and confirm whether each data group still has a majority.
+
+Record confirmed business progress, rejected and unknown operations, restored state, and recovery time per region. Local fault injection does not establish real regional latency or storage guarantees. Use [operations](/docs/cluster/deployment-guides/operations) for rollout and recovery decisions.

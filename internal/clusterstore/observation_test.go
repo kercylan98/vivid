@@ -70,6 +70,8 @@ func TestShardObservation_PersistenceBoundaryQueueRejectionAndCopies(t *testing.
 	ctx.message = RaftObservationRequest{}
 	driver.OnReceive(ctx)
 	require.ErrorIs(t, operationReply(t, ctx).(error), ErrRaftOperationCapacity, "拒绝采样不能返回看似完整的零值快照")
+	// 此处验证等待阶段计时，显式保持阻塞以跨过 Windows 时钟分辨率。
+	time.Sleep(20 * time.Millisecond)
 	close(gate.resume)
 	receiveOperation(t, driver, ctx)
 	written := operationReply(t, ctx).(RaftRuntimeExecution)
