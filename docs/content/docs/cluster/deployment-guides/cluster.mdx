@@ -1,0 +1,48 @@
+---
+title: Single-region clusters
+description: Combine or separate business hosting and durable replicas within one cluster
+---
+
+For a cluster that must continue consistent operations after one voter fails, start with three voters for each required Raft group. Place them on separate machines or other actual failure domains, with independent durable storage. The remaining replicas must still communicate and keep up with the workload.
+
+## Combine responsibilities for a smaller deployment
+
+Three nodes can each host a voter and business Actors. This is a useful starting point when the workload fits and reducing operational complexity matters. All three retain their own storage. Losing one node also removes its business capacity, so provision the remaining nodes to handle the intended failure load.
+
+Actor processing, serialization, persistence, and replication compete for CPU, memory, network, and disk. Measure tail latency and confirmed business progress while a replica catches up; healthy membership alone does not demonstrate spare capacity.
+
+## Separate responsibilities when business capacity grows
+
+In a five-node example, A, B, and C host three voters; D and E host registered virtual Actor kinds and Router Workers. A, B, and C may also serve business work if desired. D and E use the same cluster's coordination services without storing their Raft replicas locally.
+
+| Configuration | Replica hosts | Business-only hosts |
+| --- | --- | --- |
+| Cluster name and initial coordination member declaration | Same on all participants | Same on all participants |
+| `WithActorSystemClusterCoordination` | Set local NodeID, Path, and creation or recovery mode | Omit |
+| Sharding declaration, when used | Same logical declaration; set local replica identity and directory | Same logical declaration; omit local NodeID and Path |
+| Virtual Actor registration | Register only kinds intended for local hosting | Register kinds intended for local hosting |
+| Seeds | Maintain usable discovery paths | Maintain usable discovery paths |
+
+See [coordination](/docs/cluster/coordination), [sharding](/docs/cluster/sharding), and [virtual Actors](/docs/basics/virtual-actor) for the actual API. These are responsibilities within one Vivid cluster. Business code continues to use `kind.Ref(key)` and `Cluster().Store(namespace)`.
+
+## Size replication separately from business hosting
+
+For a stable voting configuration, a group requires more than half of its voters:
+
+| Voters in one group | Required majority | Unavailable voters it can tolerate while the rest remain connected |
+| --- | --- | --- |
+| 1 | 1 | 0 |
+| 3 | 2 | 1 |
+| 5 | 3 | 2 |
+
+Learners replicate data without adding votes. Five Vivid nodes need not mean five voters, and a group with three voters plus two Learners still requires two of its voters. During membership changes, the transition also has to satisfy the required old and new majorities.
+
+Add business hosts to increase execution capacity. Add or replace replicas through [online membership management](/docs/cluster/expansion) for replication needs. More voters increase replication work; they do not automatically increase write throughput. Use measured load to decide when to introduce independent business shards; current logical shard layouts are fixed rather than automatically split online.
+
+## Connect and validate
+
+Every node advertises its own directly reachable `host:port`. Do not put a shared load-balanced address in place of several distinct members. Configure business message codecs, authentication, network access, and discovery startup order using [cluster deployment](/docs/cluster/deployment).
+
+An explicit Bootstrap entry starts membership discovery; it does not grant leadership or change votes. A node that exhausts all seed joins does not start another join round automatically. Keep the entry available during initial startup and have the application or supervisor stop and recreate a failed system after correcting connectivity.
+
+Before taking traffic, stop one replica and one business host in separate exercises. Verify confirmed writes on the surviving majority, restoration of committed Actor state, and recovery from the replica's original directory. Record unknown outcomes and reconcile them through reads. Continue with [operations](/docs/cluster/deployment-guides/operations) and [cluster validation](/docs/cluster/validation).

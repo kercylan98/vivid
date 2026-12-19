@@ -5,6 +5,8 @@ description: Install Vivid and run your first Actor
 
 Install Vivid, create an Actor system and your first Actor, and exchange a message. Explore the guides and configuration pages for more concepts. See [Benchmarks](/docs/benchmarks) for measurements and [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid) for the full API.
 
+Choosing where to run the application? [Deployment practices](/docs/cluster/deployment-guides) covers single-node, clustered, Kubernetes, and multi-region layouts, including persistence and recovery.
+
 <Steps>
 
 <Step>
@@ -25,7 +27,15 @@ go get github.com/kercylan98/vivid
 ```
 
 <Callout type="info" title="Dependencies">
-Core dependencies are kept small. They include `github.com/google/uuid`, `github.com/robfig/cron/v3`, `golang.org/x/sync`, and `golang.org/x/sys`; see `go.mod` for the full list.
+The Go module's direct dependencies have different uses:
+
+| Use | Modules |
+| --- | --- |
+| Runtime: identifiers, Cron scheduling, and platform-specific system calls | `github.com/google/uuid`, `github.com/robfig/cron/v3`, `golang.org/x/sys` |
+| OpenTelemetry adapter in `pkg/observability/otel` | `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace` |
+| Repository tests | `github.com/stretchr/testify` |
+
+The runtime does not import the OpenTelemetry adapter. Your application's imports determine its build dependencies; `go.mod` records direct and indirect dependencies and their versions. The documentation site's Node.js dependencies are in `docs/package.json`.
 </Callout>
 
 </Step>

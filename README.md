@@ -52,7 +52,15 @@ English | [简体中文](README.zh-CN.md)
 go get github.com/kercylan98/vivid
 ```
 
-Dependencies and their exact versions are listed in [go.mod](go.mod).
+Direct Go dependencies are used as follows:
+
+| Use | Modules |
+| --- | --- |
+| Runtime: identifiers, Cron scheduling, and platform-specific system calls | `github.com/google/uuid`, `github.com/robfig/cron/v3`, `golang.org/x/sys` |
+| OpenTelemetry adapter in `pkg/observability/otel` | `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace` |
+| Repository tests | `github.com/stretchr/testify` |
+
+The OpenTelemetry adapter is imported separately from the runtime. [go.mod](go.mod) records direct and indirect Go dependencies and their versions; the packages your application imports determine its build dependencies. The documentation site's Node.js dependencies are listed separately in [docs/package.json](docs/package.json).
 
 ## Architecture overview
 
@@ -103,6 +111,7 @@ sequenceDiagram
 |----------|------|
 | **Wiki** | [English Wiki](https://kercylan98.github.io/vivid/docs) |
 | **API reference** | [pkg.go.dev](https://pkg.go.dev/github.com/kercylan98/vivid) |
+| **Deployment practices** | [Single node, clusters, Kubernetes, and multiple regions](docs/content/docs/cluster/deployment-guides/index.mdx) |
 | **Release notes** | [Releases](https://github.com/kercylan98/vivid/releases) |
 
 ## Version compatibility

@@ -3,11 +3,22 @@ title: 测试业务 Actor
 description: 使用真实 ActorSystem、有界探针和消息断言编写测试
 ---
 
-`pkg/testkit` 提供测试专用工具，不需要导入 `internal` 或为测试扩张业务接口。`testkit.New(t)` 启动真实系统，并在测试清理时停止系统及其探针。
+`pkg/testkit` 为应用测试提供真实 ActorSystem、有界消息探针与断言。`testkit.New(t)` 启动系统，并在测试清理时停止系统及其探针。
 
 ## 消息与回复
 
+在应用模块中保存为 `echo_test.go`，运行 `go test ./...`：
+
 ```go
+package myapp_test
+
+import (
+    "testing"
+
+    "github.com/kercylan98/vivid"
+    "github.com/kercylan98/vivid/pkg/testkit"
+)
+
 func TestEcho(t *testing.T) {
     kit := testkit.New(t)
     probe := kit.NewProbe()
@@ -31,7 +42,7 @@ func TestEcho(t *testing.T) {
 }
 ```
 
-示例导入标准库 `testing`、`github.com/kercylan98/vivid` 和 `github.com/kercylan98/vivid/pkg/testkit`。`Send` 使用探针作为发送者，目标的 `Reply` 回到探针；返回表示发送指令已经执行，不表示目标业务已经完成。
+`Send` 使用探针作为发送者，目标的 `Reply` 回到探针；返回表示发送指令已经执行，不表示目标业务已经完成。
 
 ## 断言与等待
 

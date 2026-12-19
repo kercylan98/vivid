@@ -1,0 +1,34 @@
+---
+title: Single-node deployment
+description: Choose local execution or durable single-voter operation on one machine
+---
+
+A single machine can run either a local Actor system or a durable single-node cluster. Choose by recovery needs rather than process count.
+
+## Local Actor system
+
+Use one ActorSystem without cluster configuration for development, process-local coordination, or applications that already manage durable state elsewhere. Remoting and Raft are unnecessary for local messaging. Virtual Actors activate locally and ordinary Routers can distribute work among local Workers.
+
+Start from [Quick Start](/docs) and the [Router guide](/docs/basics/router). Local virtual Actor memory is lost after deactivation or restart; the framework's cluster state-saving hook is not a local persistence service. Ordinary Actors also need application-defined recovery when their state must survive a process exit.
+
+## Durable single-node cluster
+
+When you need framework-persisted virtual Actor snapshots or `Cluster().Store(namespace)` on one machine, configure clustering with a single coordination voter. That one replica constitutes the majority. Follow [coordination configuration](/docs/cluster/coordination), using one member, its stable NodeID, and a WAL on durable storage. Register virtual Actor kinds on the same system if it also hosts the business.
+
+| Item | Practice |
+| --- | --- |
+| Network | Enable Remoting and use an explicit cluster name and reachable advertised address |
+| Initial startup | Explicitly bootstrap membership and use `Create: true` only for first creation |
+| Restart | Keep the same identity and initial declaration; use `Create: false` with the original complete storage directory |
+| Business state | Save through the virtual state hook and acknowledge success only after the required commit |
+| External effects | Define idempotency and recovery for external database writes or service calls |
+
+Single-voter operation provides durable local recovery, not availability after losing that machine. If it stops or its disk is unavailable, dependent consistent operations cannot proceed. Several processes on one machine do not protect against loss of that machine or shared disk.
+
+## Restart and grow
+
+Handle termination signals, stop accepting new application work, and wait for `system.Stop()` within the process supervisor's shutdown budget. Retain WALs and associated snapshots together. A waiting timeout does not mean shutdown has finished; see [system configuration](/docs/config/actor-system-config).
+
+Before accepting traffic after restart, verify a known saved value and a new confirmed operation. Startup alone does not prove application recovery. Keep a tested [business backup](/docs/cluster/backup) outside the machine; replicas and backups serve different failure cases.
+
+To add fault tolerance later, use [replica admission and membership changes](/docs/cluster/expansion). Prepare and admit new Learners, wait for catch-up, and change voting membership through the management protocol. Editing the initial member table or starting another process does not safely expand an existing Raft group. For the target topology, see [single-region clusters](/docs/cluster/deployment-guides/cluster).

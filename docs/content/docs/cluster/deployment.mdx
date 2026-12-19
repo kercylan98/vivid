@@ -5,6 +5,8 @@ description: Node addresses, startup order, connection authentication, and parti
 
 The cluster exchanges membership views over Remoting. Before deployment, choose the cluster name, reachable node addresses, initial join method, and connection authentication. See [Quick start](/docs/cluster/quick-start) for a runnable example.
 
+For topology selection, node responsibilities, persistence, and Kubernetes recommendations, start with [deployment practices](/docs/cluster/deployment-guides). This page covers the common network and startup requirements.
+
 ## Addresses and networking
 
 - Every running node uses a distinct advertised address in `host:port` form. Configure bind and advertised addresses separately when listening on all interfaces or using port mapping.

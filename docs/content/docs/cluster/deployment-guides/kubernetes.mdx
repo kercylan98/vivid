@@ -1,0 +1,53 @@
+---
+title: Kubernetes deployment
+description: Map Vivid node responsibilities to workload controllers, storage, probes, and shutdown
+---
+
+Choose controllers by [node responsibility](/docs/cluster/deployment-guides), then validate Pod replacement, disk recovery, and network failures in your own Kubernetes environment. This is a deployment design guide, not an executable Helm chart or a report of Kubernetes acceptance testing.
+
+## Choose controllers and storage
+
+| Pod responsibility | Suggested workload | Storage |
+| --- | --- | --- |
+| Control-group or business-shard replica | StatefulSet | A separate PVC for each replica's complete data directory |
+| Business hosting without local replicas | Deployment | No Raft volume required; retain any application-owned durable files separately |
+| API caller only | Deployment | Based on application needs |
+| Business hosting and replicas combined | StatefulSet | Follow the replica requirements |
+
+[StatefulSets](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/) provide stable Pod identities and storage associations. Bind each replica to a stable NodeID, its original directory, and an individual advertised DNS address through a Headless Service. For example, `replica-0.replicas.app.svc.cluster.local:9100` can remain the address for NodeID 1 even when its Pod IP changes; substitute your actual namespace and cluster domain. Vivid accepts DNS hostnames and binds the registered address to durable identity.
+
+Mount WALs and associated snapshots together. Do not share one writable data directory among replicas. Verify your [storage provider's](https://kubernetes.io/docs/concepts/storage/persistent-volumes/) durability, attachment, and failure-domain constraints: a PVC does not guarantee that its volume can attach on any node or in any zone. Where supported, `ReadWriteOncePod` restricts a volume to one Pod; `ReadWriteOnce` alone does not prevent multiple Pods on the same node from mounting it.
+
+On restart, use `Create: false`. If the original data is unexpectedly missing, fail recovery and investigate; do not silently create an empty WAL under the old NodeID. Never run two processes as the same replica identity. A genuinely new replica follows [admission and replacement](/docs/cluster/expansion).
+
+## Keep member networking independent of business traffic
+
+Use a distinct address for every member; a shared load-balanced Service can serve an application API, but cannot stand in for several Raft members. Permit direct member traffic and DNS in NetworkPolicies. Business-only Pods may advertise their current reachable Pod IP; replacement then joins as a new instance rather than preserving a Raft identity.
+
+For bootstrap, peers need usable DNS before application readiness. Kubernetes [Pod DNS publication](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/) can depend on readiness. Consider `publishNotReadyAddresses: true` on the dedicated peer Service, while keeping application traffic on a separate Service. Publication is a contact path, not permission to serve business requests.
+
+## Avoid startup and probe loops
+
+With StatefulSet `OrderedReady`, the first Pod can block creation of the peers it needs for a majority. Consider `podManagementPolicy: Parallel` for initial replica creation, together with an explicit membership Bootstrap entry and working peer discovery. Choose update and scale-down procedures separately; parallel creation does not make simultaneous replica shutdown safe.
+
+Vivid's initial seed join is bounded. If all seeds fail, the system remains Joining without another automatic join round. The application or supervisor must diagnose and recreate it; a readiness failure by itself does not restart a container. See [join readiness](/docs/cluster/runtime/readiness).
+
+Implement [probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/) in the owning application:
+
+| Probe | Suggested meaning |
+| --- | --- |
+| Startup | Local initialization and storage recovery have completed within a measured budget; avoid a quorum-dependent startup loop |
+| Liveness | Local process progress; do not restart all replicas because a remote majority is temporarily unavailable |
+| Readiness | The application can accept its intended traffic; `Start()`, initial joining, and a local Leader observation alone are insufficient |
+
+Bound and rate-limit any application readiness checks of consistent operations. Losing application readiness must leave replica communication available for recovery.
+
+## Update and terminate deliberately
+
+Spread voters across the intended machines or zones. For a dedicated three-voter group, a PDB allowing one voluntary disruption is a starting point. [PDBs](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/) do not prevent involuntary failures or constrain controller rolling updates. Check actual quorum and replica catch-up between replacements, especially when Pods host several groups. HPA or a StatefulSet replica count does not change Raft membership.
+
+Before permanently removing a replica Pod, retire its memberships through the supported management flow while the required majorities remain available. Temporary restarts retain membership and recover the original storage instead.
+
+Handle termination signals, close business admission, finish in-flight work, optionally drain virtual hosting, and await `system.Stop()`. Keep required replicas available during draining. Size `terminationGracePeriodSeconds` for the complete sequence; [`preStop`](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/) consumes the same grace period. A force kill can leave unknown business outcomes.
+
+Follow the [version contract](/docs/cluster/releases) before changing images; a Kubernetes rollout does not establish Vivid cross-version compatibility. Test Pod recreation with the original PVC, node failure, delayed volume attachment, network partition, and graceful termination before relying on this layout. Use [operations](/docs/cluster/deployment-guides/operations) to define application acceptance.

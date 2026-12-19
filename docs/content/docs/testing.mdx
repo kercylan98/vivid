@@ -3,11 +3,22 @@ title: Testing Business Actors
 description: Test with a real ActorSystem, bounded probes, and message assertions
 ---
 
-`pkg/testkit` provides testing tools without importing `internal` or expanding business APIs. `testkit.New(t)` starts a real system and stops it and its probes during test cleanup.
+`pkg/testkit` provides a real ActorSystem, bounded message probes, and assertions for application tests. `testkit.New(t)` starts the system and stops it and its probes during test cleanup.
 
 ## Messages and replies
 
+Save this as `echo_test.go` in your application's module and run `go test ./...`:
+
 ```go
+package myapp_test
+
+import (
+    "testing"
+
+    "github.com/kercylan98/vivid"
+    "github.com/kercylan98/vivid/pkg/testkit"
+)
+
 func TestEcho(t *testing.T) {
     kit := testkit.New(t)
     probe := kit.NewProbe()
@@ -31,7 +42,7 @@ func TestEcho(t *testing.T) {
 }
 ```
 
-Import standard-library `testing`, `github.com/kercylan98/vivid`, and `github.com/kercylan98/vivid/pkg/testkit`. `Send` uses the probe as sender so `Reply` returns to it. Returning from Send means the send instruction ran, not that target business processing completed.
+`Send` uses the probe as sender so `Reply` returns to it. Returning from Send means the send instruction ran, not that target business processing completed.
 
 ## Assertions and waits
 
