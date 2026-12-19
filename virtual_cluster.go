@@ -79,9 +79,9 @@ func (o *VirtualActorRoutingOptions) Validate() error {
 	return nil
 }
 
-// WithActorSystemClusterVirtualActors 启用集群虚拟 Actor；复制配置，Tell/Ask 按归属路由。
-// 发送节点不必注册 Provider；首次或失效会话回收后的激活按相同候选规则发现。
-func WithActorSystemClusterVirtualActors(options VirtualActorRoutingOptions) ActorSystemClusterOption {
+// WithActorSystemClusterVirtualActorRouting 调整集群虚拟 Actor 路由策略，复制配置。
+// 配置集群即使用集群作用域；省略本选项仍使用默认策略，发送节点不必注册工厂。
+func WithActorSystemClusterVirtualActorRouting(options VirtualActorRoutingOptions) ActorSystemClusterOption {
 	snapshot := cloneVirtualRoutingOptions(&options)
-	return func(o *ActorSystemClusterOptions) { o.VirtualActors = cloneVirtualRoutingOptions(snapshot) }
+	return func(o *ActorSystemClusterOptions) { o.VirtualActorRouting = *cloneVirtualRoutingOptions(snapshot) }
 }

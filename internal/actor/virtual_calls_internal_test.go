@@ -49,7 +49,7 @@ func TestVirtualCalls_SequentialAdmissionAndBounds(t *testing.T) {
 			ctx.Reply(value)
 		}
 	})
-	stream, err := s.Cluster().VirtualCalls("worker", "one", vivid.VirtualCallOptions{Capacity: 2})
+	stream, err := s.VirtualCalls(virtualRefForTest("worker", "one"), vivid.VirtualCallOptions{Capacity: 2})
 	require.NoError(t, err)
 	defer stream.Close()
 	first := stream.Call(context.Background(), 1)
@@ -76,7 +76,7 @@ func TestVirtualCalls_CancelQueuedAndUnknownStopsFollowing(t *testing.T) {
 			entered <- value
 		}
 	})
-	stream, err := s.Cluster().VirtualCalls("worker", "one")
+	stream, err := s.VirtualCalls(virtualRefForTest("worker", "one"))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	first := stream.Call(ctx, 1)
@@ -101,7 +101,7 @@ func TestVirtualCalls_SystemStopClosesNoDeadlineCalls(t *testing.T) {
 			entered <- struct{}{}
 		}
 	})
-	stream, err := s.Cluster().VirtualCalls("worker", "one")
+	stream, err := s.VirtualCalls(virtualRefForTest("worker", "one"))
 	require.NoError(t, err)
 	active := stream.Call(context.Background(), 1)
 	receiveRetryResult(t, entered)
@@ -125,7 +125,7 @@ func TestVirtualCalls_ConcurrentCancelAndClose(t *testing.T) {
 		}
 	})
 	for range 20 {
-		stream, err := s.Cluster().VirtualCalls("worker", "one")
+		stream, err := s.VirtualCalls(virtualRefForTest("worker", "one"))
 		require.NoError(t, err)
 		var work sync.WaitGroup
 		for range 20 {
@@ -154,12 +154,14 @@ func TestVirtualCalls_ValidationAndRejectedContinue(t *testing.T) {
 		}
 	})
 	for _, options := range [][]vivid.VirtualCallOptions{{{Capacity: -1}}, {{Capacity: 1025}}, {{}, {}}} {
-		_, err := s.Cluster().VirtualCalls("worker", "one", options...)
+		_, err := s.VirtualCalls(virtualRefForTest("worker", "one"), options...)
 		require.Error(t, err)
 	}
-	_, err := s.Cluster().VirtualCalls("", "one")
+	_, err := s.VirtualCalls(nil)
 	require.Error(t, err)
-	stream, err := s.Cluster().VirtualCalls("worker", "one")
+	_, err = s.VirtualCalls(s.Ref())
+	require.ErrorIs(t, err, vivid.ErrorIllegalArgument, "普通物理引用不能创建虚拟调用流")
+	stream, err := s.VirtualCalls(virtualRefForTest("worker", "one"))
 	require.NoError(t, err)
 	require.Equal(t, vivid.RequestOutcomeRejected, vivid.RequestOutcomeOf(stream.Call(nil, 1).Wait()))
 	require.ErrorIs(t, stream.Call(context.Background(), 1).Wait(), vivid.ErrorRequestRejected)
@@ -176,7 +178,7 @@ func TestVirtualCalls_SystemCapacityAcrossHandles(t *testing.T) {
 			entered <- struct{}{}
 		}
 	})
-	stream, err := s.Cluster().VirtualCalls("worker", "one", vivid.VirtualCallOptions{Capacity: virtualCallSystemLimit})
+	stream, err := s.VirtualCalls(virtualRefForTest("worker", "one"), vivid.VirtualCallOptions{Capacity: virtualCallSystemLimit})
 	require.NoError(t, err)
 	calls := make([]vivid.Future[vivid.Message], virtualCallSystemLimit)
 	calls[0] = stream.Call(context.Background(), 0)
@@ -184,7 +186,7 @@ func TestVirtualCalls_SystemCapacityAcrossHandles(t *testing.T) {
 	for i := 1; i < len(calls); i++ {
 		calls[i] = stream.Call(context.Background(), i)
 	}
-	other, err := s.Cluster().VirtualCalls("worker", "two")
+	other, err := s.VirtualCalls(virtualRefForTest("worker", "two"))
 	require.NoError(t, err)
 	require.Equal(t, vivid.RequestOutcomeRejected, vivid.RequestOutcomeOf(other.Call(context.Background(), 1).Wait()))
 	calls[len(calls)-1].Close(context.Canceled)
@@ -218,7 +220,7 @@ func TestVirtualCalls_TCPAcrossOwnershipMigration(t *testing.T) {
 	secondOwner := publicVirtualSystem(t, secondAddress, testVirtualRoutingOption(virtualClusterTestOptions{GroupID: options.GroupID, Members: options.Members, FirstCandidates: map[string]string{"worker": secondAddress}}), provider)
 	caller := publicVirtualSystem(t, admissionSystemAddress(t), testVirtualRoutingOption(virtualClusterTestOptions{GroupID: options.GroupID, Members: options.Members, FirstCandidates: map[string]string{"worker": address}}))
 	waitVirtualControlReady(t, firstOwner, secondOwner, caller)
-	stream, err := caller.Cluster().VirtualCalls("worker", "one")
+	stream, err := caller.VirtualCalls(virtualRefForTest("worker", "one"))
 	require.NoError(t, err)
 	defer stream.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -239,7 +241,7 @@ func TestVirtualCalls_TCPAcrossOwnershipMigration(t *testing.T) {
 		defer v.mu.Unlock()
 		return v.entries[virtualKey{"worker", "one"}] == nil
 	}, 2*time.Second, time.Millisecond)
-	_, err = secondOwner.Ask(secondOwner.Cluster().VirtualRef("worker", "one"), secondOwner.Ref(), 2*time.Second).Result()
+	_, err = secondOwner.Ask(virtualRefForTest("worker", "one"), secondOwner.Ref(), 2*time.Second).Result()
 	require.NoError(t, err)
 	receiveRetryResult(t, seen)
 	for _, name := range []string{"four", "five", "six"} {
@@ -260,7 +262,7 @@ func TestVirtualCalls_DeadlineIncludesQueueAndResponse(t *testing.T) {
 			entered <- value
 		}
 	})
-	stream, err := s.Cluster().VirtualCalls("worker", "one")
+	stream, err := s.VirtualCalls(virtualRefForTest("worker", "one"))
 	require.NoError(t, err)
 	active := stream.Call(context.Background(), 1)
 	require.Equal(t, 1, receiveRetryResult(t, entered))

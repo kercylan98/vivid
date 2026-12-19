@@ -3,7 +3,7 @@ title: 集群共享存储
 description: 按命名空间进行跨节点强一致读取、创建、版本更新和条件删除
 ---
 
-通过 `system.Cluster().Store(namespace)` 使用集群共享存储。适合保存跨节点共享的房间配置、任务进度、版本记录等命名空间数据；虚拟 Actor 的自身状态使用[状态保存与恢复](/zh/docs/basics/virtual-actor#保存与恢复业务状态)。业务节点只需启用 Remoting，并配置相同集群名称与[协调成员](/zh/docs/cluster/coordination)，无需注册 Actor、启用虚拟路由或部署额外存储服务。
+通过 `system.Cluster().Store(namespace)` 使用集群共享存储。适合保存跨节点共享的房间配置、任务进度、版本记录等命名空间数据；虚拟 Actor 的自身状态使用[状态保存与恢复](/zh/docs/basics/virtual-actor#保存与恢复业务状态)。业务节点只需启用 Remoting，并配置相同集群名称与[协调成员](/zh/docs/cluster/coordination)，无需注册 Actor 或部署额外存储服务。
 
 ## 使用
 

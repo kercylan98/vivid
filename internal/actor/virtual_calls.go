@@ -35,8 +35,12 @@ type virtualCall struct {
 	released bool // 由流锁保护，完成后不再保留消息、上下文或系统额度。
 }
 
-func (c *cluster) VirtualCalls(kind, name string, options ...vivid.VirtualCallOptions) (vivid.VirtualCallStream, error) {
-	if _, err := clusterstore.VirtualOwnershipKey(kind, name); err != nil {
+func (s *System) VirtualCalls(target vivid.ActorRef, options ...vivid.VirtualCallOptions) (vivid.VirtualCallStream, error) {
+	identity, ok := target.(virtual.Identity)
+	if !ok || identity == nil || !identity.IsVirtual() {
+		return nil, vivid.ErrorIllegalArgument.WithMessage("virtual calls require a Kind.Ref target")
+	}
+	if _, err := clusterstore.VirtualOwnershipKey(identity.Kind(), identity.Name()); err != nil {
 		return nil, vivid.ErrorIllegalArgument.With(err)
 	}
 	if len(options) > 1 {
@@ -49,7 +53,7 @@ func (c *cluster) VirtualCalls(kind, name string, options ...vivid.VirtualCallOp
 	if capacity < 1 || capacity > virtualCallSystemLimit {
 		return nil, vivid.ErrorIllegalArgument.WithMessage("virtual call capacity must be between 1 and 1024")
 	}
-	return &virtualCallStream{cluster: c, target: c.VirtualRef(kind, name), capacity: capacity}, nil
+	return &virtualCallStream{cluster: &s.cluster, target: target, capacity: capacity}, nil
 }
 
 func (s *virtualCallStream) Call(ctx context.Context, message vivid.Message) vivid.Future[vivid.Message] {

@@ -3,7 +3,7 @@ title: Shard diagnostics
 description: Locate business identities, inspect replica progress and check majority access
 ---
 
-Business code continues to use `Cluster().VirtualRef(kind, name)` and `Cluster().Store(namespace)`. Diagnostic and management programs explicitly import `pkg/clusteradmin`; they do not need additional methods on ActorSystem.
+Business code continues to use `kind.Ref(key)` and `Cluster().Store(namespace)`. Diagnostic and management programs explicitly import `pkg/clusteradmin`; they do not need additional methods on ActorSystem.
 
 ## Locate an identity or key
 

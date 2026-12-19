@@ -54,7 +54,7 @@ NodeID 跨重启保持稳定，不是启动实例 ID。本成员地址须与 Rem
 
 ## 运维工具
 
-业务使用 `system.Cluster().VirtualRef(kind, name)` 创建虚拟引用。加入诊断、成员查询、协调副本维护与人工恢复由独立的 `pkg/clusteradmin` 工具提供，按需引入：
+业务使用 `kind.Ref(key)` 创建虚拟引用。加入诊断、成员查询、协调副本维护与人工恢复由独立的 `pkg/clusteradmin` 工具提供，按需引入：
 
 ```go
 import "github.com/kercylan98/vivid/pkg/clusteradmin"

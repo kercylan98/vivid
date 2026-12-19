@@ -190,7 +190,7 @@ func TestClusterAcceptance_ShardingExpansion(t *testing.T) {
 	}
 	request := func(system *System, i int, message string) (acceptanceLoadReply, error) {
 		var reply acceptanceLoadReply
-		v, e := system.Ask(system.Cluster().VirtualRef("worker", names[i]), message, 3*time.Second).Result()
+		v, e := system.Ask(virtualRefForTest("worker", names[i]), message, 3*time.Second).Result()
 		if e != nil {
 			return reply, e
 		}

@@ -77,7 +77,7 @@ type virtualCoordinator struct {
 	closed       bool
 	drain        *virtualDrain // 仅显式排空时创建；不影响发送端路由与协调节点
 	gate         *virtualOwnershipGate
-	cluster      *virtualCluster // 显式配置时使用的发送端，与本地归属准入共用生命周期
+	cluster      *virtualCluster // 集群环境的发送端，与本地归属准入共用生命周期
 	clusterError error           // 构造期配置错误，由 Start 返回
 	retiring     []*virtualActivation
 	checking     []*virtualRouteBatch
@@ -112,18 +112,22 @@ func (s *System) dispatchVirtualObserved(system bool, sender, recipient vivid.Ac
 	if s.virtualCoordinator == nil {
 		return vivid.ErrorVirtualActorProviderNotFound
 	}
-	if s.options.ClusterOptions != nil && s.options.ClusterOptions.VirtualActors != nil {
-		identity, ok := recipient.(*virtual.Identity)
+	if s.options.ClusterOptions != nil {
+		identity, ok := recipient.(virtual.Identity)
 		if !ok || identity == nil {
 			return vivid.ErrorIllegalArgument
 		}
-		return s.virtualCoordinatorFor(identity.Kind(), identity.Name()).dispatchCluster(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request, trace: trace, requestID: requestID, messageID: messageID})
+		coordinator := s.virtualCoordinatorFor(identity.Kind(), identity.Name())
+		if coordinator.cluster == nil {
+			return vivid.ErrorVirtualRouteUnavailable.With(vivid.ErrorCoordinationNotEnabled)
+		}
+		return coordinator.dispatchCluster(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request, trace: trace, requestID: requestID, messageID: messageID})
 	}
 	return s.virtualCoordinator.dispatch(virtualDelivery{system: system, sender: sender, recipient: recipient, message: message, request: request, trace: trace, requestID: requestID, messageID: messageID})
 }
 
 func (v *virtualCoordinator) dispatch(delivery virtualDelivery) error {
-	identity, ok := delivery.recipient.(*virtual.Identity)
+	identity, ok := delivery.recipient.(virtual.Identity)
 	if !ok || identity == nil {
 		return vivid.ErrorVirtualRecipientException
 	}

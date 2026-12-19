@@ -124,7 +124,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 			testVirtualRoutingOption(virtualClusterTestOptions{GroupID: "runtime", Members: members, Timeout: routingTimeout,
 				HeartbeatInterval: 2 * time.Second, FailureTimeout: 12 * time.Second, GossipInterval: time.Second})(s.options)
 			vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterDataCenter(regions[i]),
-				vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{Timeout: routingTimeout,
+				vivid.WithActorSystemClusterVirtualActorRouting(vivid.VirtualActorRoutingOptions{Timeout: routingTimeout,
 					HeartbeatInterval: 2 * time.Second, FailureTimeout: 12 * time.Second, RebalanceInterval: 2 * time.Second, PreferredDataCenter: preferred}))(s.options)
 			s.options.RemotingCodec = acceptanceLoadCodec{}
 			s.options.VirtualActors = providers
@@ -146,7 +146,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 	var sentinels [3]vivid.VirtualActorOwnership
 	for i, host := range hosts {
 		name := "sentinel-" + regions[i]
-		value, err := host.Ask(host.Cluster().VirtualRef(kinds[i], name), "write:"+name, askTimeout).Result()
+		value, err := host.Ask(virtualRefForTest(kinds[i], name), "write:"+name, askTimeout).Result()
 		require.NoError(t, err)
 		var reply acceptanceLoadReply
 		require.NoError(t, json.Unmarshal(value.([]byte), &reply))
@@ -188,7 +188,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 		deadline := time.Now().Add(budget)
 		var last error
 		for time.Now().Before(deadline) {
-			value, err := host.Ask(host.Cluster().VirtualRef(kind, name), "read", min(askTimeout, time.Until(deadline))).Result()
+			value, err := host.Ask(virtualRefForTest(kind, name), "read", min(askTimeout, time.Until(deadline))).Result()
 			if err == nil {
 				var reply acceptanceLoadReply
 				data, ok := value.([]byte)
@@ -259,7 +259,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 				mu.Unlock()
 				record := multiRegionRecord{Name: name, Kind: kinds[region]}
 				// 每个身份只写一次；未知结果保留至最终核对，不重发或用去重掩盖重复执行。
-				value, err := host.Ask(host.Cluster().VirtualRef(kinds[region], name), "write:"+name, askTimeout).Result()
+				value, err := host.Ask(virtualRefForTest(kinds[region], name), "write:"+name, askTimeout).Result()
 				if err == nil {
 					var reply acceptanceLoadReply
 					data, ok := value.([]byte)
@@ -372,7 +372,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 	report.Takeovers++
 	// 接管后的同一身份继续写入；回迁必须携带这次新状态，不能只恢复故障前的副本。
 	continued := "takeover-" + regions[isolated]
-	value, err := caller.Ask(caller.Cluster().VirtualRef("worker", sentinelName), "write:"+continued, askTimeout).Result()
+	value, err := caller.Ask(virtualRefForTest("worker", sentinelName), "write:"+continued, askTimeout).Result()
 	require.NoError(t, err)
 	var continuation acceptanceLoadReply
 	require.NoError(t, json.Unmarshal(value.([]byte), &continuation))
@@ -410,7 +410,7 @@ func TestClusterAcceptance_MultiRegion(t *testing.T) {
 	report.Failbacks++
 	// 回迁后从另一个地域入口续写，所有入口须观察到相同的新版本。
 	continued = "failback-" + regions[isolated]
-	value, err = hosts[healthy[1]].Ask(hosts[healthy[1]].Cluster().VirtualRef("worker", sentinelName), "write:"+continued, askTimeout).Result()
+	value, err = hosts[healthy[1]].Ask(virtualRefForTest("worker", sentinelName), "write:"+continued, askTimeout).Result()
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(value.([]byte), &continuation))
 	require.Empty(t, continuation.Error)

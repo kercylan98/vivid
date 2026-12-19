@@ -23,7 +23,6 @@ targetCluster := vivid.NewActorSystemClusterOptions(
     vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{
         NodeID: 10, Path: "recovered-10.wal", Create: false,
     }),
-    vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{}),
 )
 if err := clusteradmin.RestoreBackup("business.backup", targetCluster); err != nil {
     return err

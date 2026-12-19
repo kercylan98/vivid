@@ -85,7 +85,6 @@ func TestClusterBackup_PublicStartRestoresBusiness(t *testing.T) {
 			vivid.WithActorSystemClusterCoordinationMembers(map[uint64]string{1: address}),
 			vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: 1, Path: filepath.Join(t.TempDir(), "node.wal"), Create: create,
 				HeartbeatInterval: 10 * time.Millisecond, ElectionMin: 60 * time.Millisecond, ElectionMax: 100 * time.Millisecond}),
-			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{}),
 		)
 	}
 	start := func(options *vivid.ActorSystemClusterOptions) vivid.PrimaryActorSystem {
@@ -109,7 +108,7 @@ func TestClusterBackup_PublicStartRestoresBusiness(t *testing.T) {
 	}
 	source := options("business-source", true)
 	system := start(source)
-	value, err := system.Ask(system.Cluster().VirtualRef("worker", "one"), "saved-value", 5*time.Second).Result()
+	value, err := system.Ask(virtualRefForTest("worker", "one"), "saved-value", 5*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, "saved-value", value)
 	store := system.Cluster().Store("rooms")
@@ -125,7 +124,7 @@ func TestClusterBackup_PublicStartRestoresBusiness(t *testing.T) {
 	target := options("business-recovered", false)
 	require.NoError(t, RestoreBackup(backup, target))
 	restored := start(target)
-	value, err = restored.Ask(restored.Cluster().VirtualRef("worker", "one"), "read", 5*time.Second).Result()
+	value, err = restored.Ask(virtualRefForTest("worker", "one"), "read", 5*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, "saved-value", value)
 	record, err := restored.Cluster().Store("rooms").Get(context.Background(), "one")
@@ -140,7 +139,7 @@ func TestClusterBackup_PublicStartRestoresBusiness(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, empty.Exists)
 	require.Empty(t, empty.Value)
-	value, err = restored.Ask(restored.Cluster().VirtualRef("worker", "one"), "new-value", 5*time.Second).Result()
+	value, err = restored.Ask(virtualRefForTest("worker", "one"), "new-value", 5*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, "new-value", value)
 	require.NoError(t, restored.Stop(5*time.Second))
@@ -149,7 +148,7 @@ func TestClusterBackup_PublicStartRestoresBusiness(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "new-kv", string(record.Value))
 	require.Equal(t, updated, record.Revision)
-	value, err = restarted.Ask(restarted.Cluster().VirtualRef("worker", "one"), "read", 5*time.Second).Result()
+	value, err = restarted.Ask(virtualRefForTest("worker", "one"), "read", 5*time.Second).Result()
 	require.NoError(t, err)
 	require.Equal(t, "new-value", value)
 }
@@ -205,4 +204,12 @@ func TestClusterBackup_KVOnlyPublicRecovery(t *testing.T) {
 	require.True(t, record.Exists)
 	require.Equal(t, "kv-only", string(record.Value))
 	require.NoError(t, restored.Cluster().Store("app").Delete(context.Background(), "one", record.Revision))
+}
+
+func virtualRefForTest(kind, name string) vivid.ActorRef {
+	ref, err := vivid.NewVirtualActorKind[string](kind).Ref(name)
+	if err != nil {
+		panic(err)
+	}
+	return ref
 }

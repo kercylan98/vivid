@@ -40,7 +40,7 @@ func cloneClusterOptions(options *ActorSystemClusterOptions) *ActorSystemCluster
 	copy.CoordinationLearners = slices.Clone(options.CoordinationLearners)
 	copy.Coordination = cloneCoordinationOptions(options.Coordination)
 	copy.Sharding = cloneShardingOptions(options.Sharding)
-	copy.VirtualActors = cloneVirtualRoutingOptions(options.VirtualActors)
+	copy.VirtualActorRouting = *cloneVirtualRoutingOptions(&options.VirtualActorRouting)
 	if options.GossipUDP != nil {
 		udp := *options.GossipUDP
 		udp.Key = slices.Clone(udp.Key)
@@ -71,7 +71,7 @@ type ActorSystemClusterOptions struct {
 	Coordination            *ClusterCoordinationOptions // 本节点托管协调副本；nil 不托管
 	Storage                 ClusterStorageOptions       // 集群共享存储与虚拟 Actor 状态保护额度，所有成员使用同一声明
 	Sharding                *ClusterShardingOptions     // 固定业务分片目录及副本地域放置；nil 沿用单组
-	VirtualActors           *VirtualActorRoutingOptions // 启用虚拟 Actor 逻辑路由；nil 仅本地激活
+	VirtualActorRouting     VirtualActorRoutingOptions  // 可选路由策略；零值使用默认值，不控制虚拟 Actor 作用域
 }
 
 // Validate 校验集群参数，不修改调用方配置，也不解析 DNS。
@@ -102,7 +102,7 @@ func (o *ActorSystemClusterOptions) Validate() error {
 			return ErrorIllegalArgument.WithMessage("invalid cluster seed address: " + seed)
 		}
 	}
-	if len(o.CoordinationMembers) > 0 || len(o.CoordinationLearners) > 0 || o.Coordination != nil || o.VirtualActors != nil || o.Sharding != nil {
+	if len(o.CoordinationMembers) > 0 || len(o.CoordinationLearners) > 0 || o.Coordination != nil || o.Sharding != nil {
 		if err := validateCoordinationMembers(o.CoordinationMembers); err != nil {
 			return err
 		}
@@ -140,10 +140,7 @@ func (o *ActorSystemClusterOptions) Validate() error {
 	if err := o.Sharding.validate(o); err != nil {
 		return err
 	}
-	if o.VirtualActors != nil {
-		return o.VirtualActors.Validate()
-	}
-	return nil
+	return o.VirtualActorRouting.Validate()
 }
 
 // WithActorSystemClusterName 设置必填的逻辑集群名称；只有名称完全相同的节点才交换成员视图。

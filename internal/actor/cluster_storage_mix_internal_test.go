@@ -252,7 +252,7 @@ func TestClusterAcceptance_StorageMix(t *testing.T) {
 		return reply, nil
 	}
 	for i := range refs {
-		refs[i] = caller.Cluster().VirtualRef("worker", fmt.Sprintf("mix-%d", i))
+		refs[i] = virtualRefForTest("worker", fmt.Sprintf("mix-%d", i))
 		reply, err := actorRequest(i, "write:initial")
 		require.NoError(t, err)
 		states[i] = (acceptanceLoadState{}).next("initial")

@@ -34,7 +34,7 @@ func benchmarkVirtualSystem(b *testing.B) *System {
 
 func BenchmarkVirtualTell(b *testing.B) {
 	system := benchmarkVirtualSystem(b)
-	ref := system.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	if err := system.Ask(ref, 1).Wait(); err != nil {
 		b.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func BenchmarkVirtualTell(b *testing.B) {
 
 func BenchmarkVirtualAsk(b *testing.B) {
 	system := benchmarkVirtualSystem(b)
-	ref := system.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	if err := system.Ask(ref, 1).Wait(); err != nil {
 		b.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func BenchmarkVirtualActivate(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := range b.N {
-		if err := system.Ask(system.Cluster().VirtualRef("worker", strconv.Itoa(i)), 1).Wait(); err != nil {
+		if err := system.Ask(virtualRefForTest("worker", strconv.Itoa(i)), 1).Wait(); err != nil {
 			b.Fatal(err)
 		}
 	}

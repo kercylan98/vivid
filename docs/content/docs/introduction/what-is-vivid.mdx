@@ -68,7 +68,7 @@ Vivid follows [Semantic Versioning](https://semver.org/) from **1.0.0** onward. 
 - **ActorSystem:** starts and stops the system, creates root Actors, sends messages to arbitrary Actors, and finds references by path. When clustering is enabled, it can wait for initial join and query the local membership view.
 - **ActorContext:** supplied for each message, exposing self, the message, sender, child management and creation, messaging/replies, behavior changes, stashing, subscriptions and watches, the event stream, scheduler, logging, and metrics. Access the system through ctx.System().
 - **ActorRef:** an address-and-path handle routed automatically to local or remote delivery.
-- **Cluster:** optionally enabled over Remoting. The framework exchanges member views and propagates departure status. Applications use `system.Cluster().VirtualRef(kind, name)` for virtual Actors; the separate `pkg/clusteradmin` package provides diagnostics and operations. Membership status is neither real-time health nor majority authorization; see [Cluster](/docs/cluster).
+- **Cluster:** optionally enabled over Remoting. The framework exchanges member views and propagates departure status. Applications use `kind.Ref(key)` for virtual Actors; the separate `pkg/clusteradmin` package provides diagnostics and operations. Membership status is neither real-time health nor majority authorization; see [Cluster](/docs/cluster).
 
 ### Message delivery flow
 

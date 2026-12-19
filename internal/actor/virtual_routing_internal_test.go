@@ -81,7 +81,7 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	key := virtualKey{"worker", "one"}
-	require.NoError(t, a.Ask(a.Cluster().VirtualRef(key.kind, key.name), 1, 3*time.Second).Wait())
+	require.NoError(t, a.Ask(virtualRefForTest(key.kind, key.name), 1, 3*time.Second).Wait())
 	first, exists, err := client.lookup(context.Background(), key)
 	require.NoError(t, err)
 	require.True(t, exists)
@@ -139,7 +139,7 @@ func TestVirtualRoute_TCPAdmissionMigrationAndLostReply(t *testing.T) {
 		defer v.mu.Unlock()
 		return v.entries[key] == nil
 	}, 2*time.Second, time.Millisecond)
-	require.NoError(t, b.Ask(b.Cluster().VirtualRef(key.kind, key.name), 1, 3*time.Second).Wait())
+	require.NoError(t, b.Ask(virtualRefForTest(key.kind, key.name), 1, 3*time.Second).Wait())
 	next, exists, err := client.lookup(context.Background(), key)
 	require.NoError(t, err)
 	require.True(t, exists)
@@ -235,7 +235,7 @@ func TestVirtualRoute_BatchBudgetAndStop(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, s.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	// 此处只观察入队复核批次，业务执行前的独立复核在恢复邮箱后进行。
 	waitVirtualMailbox(t, s, "one").Pause()
 	enabled.Store(true)
@@ -273,7 +273,7 @@ func TestVirtualRoute_UnavailableDoesNotRevokeOwnership(t *testing.T) {
 		}
 		return nil
 	})
-	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, s.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	m := waitVirtualMailbox(t, s, "one")
 	fail.Store(true)
 	routeResult(t, routeAsk(s, b, "one"), virtual.DeliveryUnavailable)
@@ -291,7 +291,7 @@ func TestVirtualRoute_TCPMinorityFailsClosedAndRecovers(t *testing.T) {
 	client := remoteOwnershipClient(t, caller, n)
 	// 本用例验证多数派复核，首次会话准备不占用后续业务激活的预算。
 	require.NoError(t, ownerClient.session.ensure(context.Background()))
-	physical, err := owner.Ask(owner.Cluster().VirtualRef("worker", "one"), 1, 3*time.Second).Result()
+	physical, err := owner.Ask(virtualRefForTest("worker", "one"), 1, 3*time.Second).Result()
 	require.NoError(t, err)
 	first, exists, err := client.lookup(context.Background(), virtualKey{"worker", "one"})
 	require.NoError(t, err)
@@ -330,7 +330,7 @@ func TestVirtualRoute_TCPQueuedDeliveryLosesOwnershipBeforeExecution(t *testing.
 	owner, _ := newRoutedOwner(t, n, 4, seen)
 	caller := newRemoteControlSystemAt(t, n, 5, nil)
 	client := remoteOwnershipClient(t, caller, n)
-	require.NoError(t, owner.Ask(owner.Cluster().VirtualRef("worker", "one"), 1, 3*time.Second).Wait())
+	require.NoError(t, owner.Ask(virtualRefForTest("worker", "one"), 1, 3*time.Second).Wait())
 	first, exists, err := client.lookup(context.Background(), virtualKey{"worker", "one"})
 	require.NoError(t, err)
 	require.True(t, exists)
@@ -374,13 +374,13 @@ func TestVirtualRoute_SharesActivationBudgetAndReservesIngress(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, s.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	_, err := s.ActorOf(vivid.ActorFN(virtualReply), vivid.WithActorName("@virtual-delivery"))
 	require.Error(t, err, "内部入口不可被普通 Actor 占据")
 	enabled.Store(true)
 	first := routeAsk(s, b, "one")
 	receiveRetryResult(t, started)
-	pending := s.Ask(s.Cluster().VirtualRef("worker", "two"), 1)
+	pending := s.Ask(virtualRefForTest("worker", "two"), 1)
 	v := s.virtualCoordinator
 	v.mu.Lock()
 	running, waiting, creating := v.running, len(v.waiting), v.entries[virtualKey{"worker", "two"}].creating
@@ -416,7 +416,7 @@ func TestVirtualRoute_LateConflictDoesNotCloseNewActivation(t *testing.T) {
 			close(resume)
 		}
 	}()
-	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, s.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	old := waitVirtualMailbox(t, s, "one")
 	v := s.virtualCoordinator
 	v.mu.Lock()
@@ -435,12 +435,12 @@ func TestVirtualRoute_LateConflictDoesNotCloseNewActivation(t *testing.T) {
 		defer v.mu.Unlock()
 		return v.entries[virtualKey{"worker", "one"}] == nil
 	}, time.Second, time.Millisecond)
-	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, s.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	next := waitVirtualMailbox(t, s, "one")
 	require.NotSame(t, old, next)
 	unblocked.Store(true)
 	close(resume)
 	routeResult(t, late, virtual.DeliveryStale)
-	require.NoError(t, s.Ask(s.Cluster().VirtualRef("worker", "one"), 1).Wait())
+	require.NoError(t, s.Ask(virtualRefForTest("worker", "one"), 1).Wait())
 	require.Same(t, next, waitVirtualMailbox(t, s, "one"), "迟到旧检查不能关闭同名新代")
 }

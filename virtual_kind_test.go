@@ -8,19 +8,8 @@ import (
 
 	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/clusterstore"
-	"github.com/kercylan98/vivid/internal/virtual"
 	"github.com/stretchr/testify/require"
 )
-
-type keyTestCluster struct {
-	vivid.Cluster
-	calls int
-}
-
-func (c *keyTestCluster) VirtualRef(kind, name string) vivid.ActorRef {
-	c.calls++
-	return virtual.NewIdentity(kind, name)
-}
 
 type keyTestContext struct {
 	vivid.ActorContext
@@ -75,15 +64,13 @@ func TestVirtualKind_IdentityAndContext(t *testing.T) {
 	require.NoError(t, kind.Validate())
 	require.Equal(t, "worker", kind.Kind())
 	codec.Encode = func(string) (string, error) { panic("descriptor must own function values") }
-	cluster := new(keyTestCluster)
 	key := "租户/a%:1"
-	ref, err := kind.Ref(cluster, key)
+	ref, err := kind.Ref(key)
 	require.NoError(t, err)
-	require.True(t, ref.Equals(virtual.NewIdentity("worker", key)))
-	other, err := kind.Ref(cluster, key)
+	require.True(t, ref.Equals(virtualRefForKeyTest("worker", key)))
+	other, err := kind.Ref(key)
 	require.NoError(t, err)
 	require.True(t, ref.Equals(other))
-	require.Equal(t, 2, cluster.calls)
 	activation := vivid.VirtualActorActivation{Kind: kind.Kind(), Name: key, Generation: 19}
 	decoded, err := activation.Key(kind)
 	require.NoError(t, err)
@@ -108,17 +95,12 @@ func TestVirtualKind_InvalidDefinitionsAndContexts(t *testing.T) {
 	require.NoError(t, kind.Validate())
 	var zero vivid.VirtualActorKind[string]
 	require.Empty(t, zero.Kind())
-	_, err := zero.Ref(new(keyTestCluster), "one")
+	_, err := zero.Ref("one")
 	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
 	zeroOption := vivid.WithActorSystemVirtualActor(zero, func(string) (vivid.Actor, error) { return nil, nil })
 	require.ErrorIs(t, vivid.NewActorSystemOptions(zeroOption).VirtualActors[""].Validate(), vivid.ErrorIllegalArgument)
 	nilFactory := vivid.WithActorSystemVirtualActor[string, vivid.Actor](kind, nil)
 	require.ErrorIs(t, vivid.NewActorSystemOptions(nilFactory).VirtualActors[kind.Kind()].Validate(), vivid.ErrorIllegalArgument)
-	for _, cluster := range []vivid.Cluster{nil, (*keyTestCluster)(nil)} {
-		ref, err := kind.Ref(cluster, "one")
-		require.Nil(t, ref)
-		require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
-	}
 	for _, ctx := range []vivid.ActorContext{nil, (*keyTestContext)(nil), &keyTestContext{}, &keyTestContext{virtual: true, activation: vivid.VirtualActorActivation{Kind: "other", Name: "one"}}} {
 		key, err := kind.Key(ctx)
 		require.Empty(t, key)
@@ -132,10 +114,9 @@ func TestVirtualKind_InvalidDefinitionsAndContexts(t *testing.T) {
 func TestVirtualKind_CanonicalAndStorageBoundaries(t *testing.T) {
 	kind := vivid.NewVirtualActorKind("worker", stringKeyCodec())
 	require.NoError(t, kind.Validate())
-	cluster := new(keyTestCluster)
 	for _, name := range []string{"", string([]byte{0xff}), strings.Repeat("a", 1010), strings.Repeat("中", 113), strings.Repeat("%", 337)} {
 		_, storageErr := clusterstore.VirtualOwnershipKey("worker", name)
-		_, refErr := kind.Ref(cluster, name)
+		_, refErr := kind.Ref(name)
 		key, keyErr := (vivid.VirtualActorActivation{Kind: "worker", Name: name}).Key(kind)
 		require.Error(t, storageErr)
 		require.ErrorIs(t, refErr, vivid.ErrorIllegalArgument)
@@ -144,10 +125,10 @@ func TestVirtualKind_CanonicalAndStorageBoundaries(t *testing.T) {
 	}
 	for _, name := range []string{strings.Repeat("a", 1009), strings.Repeat("中", 112), strings.Repeat("%", 336)} {
 		_, storageErr := clusterstore.VirtualOwnershipKey("worker", name)
-		ref, refErr := kind.Ref(cluster, name)
+		ref, refErr := kind.Ref(name)
 		require.NoError(t, storageErr)
 		require.NoError(t, refErr)
-		require.True(t, ref.Equals(virtual.NewIdentity("worker", name)))
+		require.True(t, ref.Equals(virtualRefForKeyTest("worker", name)))
 	}
 	number := vivid.NewVirtualActorKind("number", vivid.VirtualActorKeyCodec[uint64]{
 		Encode: func(key uint64) (string, error) { return strconv.FormatUint(key, 10), nil },
@@ -159,9 +140,9 @@ func TestVirtualKind_CanonicalAndStorageBoundaries(t *testing.T) {
 		require.Zero(t, key)
 		require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
 	}
-	ref, err := number.Ref(cluster, 42)
+	ref, err := number.Ref(42)
 	require.NoError(t, err)
-	require.True(t, ref.Equals(virtual.NewIdentity("number", "42")))
+	require.True(t, ref.Equals(virtualRefForKeyTest("number", "42")))
 }
 
 func TestVirtualKind_CodecFailuresPreserveCauseAndZeroKey(t *testing.T) {
@@ -198,14 +179,12 @@ func TestVirtualKind_CodecFailuresPreserveCauseAndZeroKey(t *testing.T) {
 				}
 				kind := vivid.NewVirtualActorKind("worker", codec)
 				require.NoError(t, kind.Validate())
-				cluster := new(keyTestCluster)
-				ref, err := kind.Ref(cluster, 42)
+				ref, err := kind.Ref(42)
 				require.Nil(t, ref)
 				require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
 				if failure == "error" || failure == "panic error" {
 					require.ErrorIs(t, err, cause)
 				}
-				require.Zero(t, cluster.calls)
 				// 单独解析也应清空部分解码结果。
 				if phase != "canonical encode" {
 					key, err := (vivid.VirtualActorActivation{Kind: "worker", Name: "42"}).Key(kind)
@@ -254,7 +233,7 @@ func TestVirtualKind_MutableKeysHaveNoFrameworkCache(t *testing.T) {
 	})
 	require.NoError(t, kind.Validate())
 	input := []byte("one")
-	ref, err := kind.Ref(new(keyTestCluster), input)
+	ref, err := kind.Ref(input)
 	require.NoError(t, err)
 	input[0] = 'x'
 	require.Equal(t, "one", ref.GetPath())
@@ -285,18 +264,11 @@ func BenchmarkVirtualKind(b *testing.B) {
 	if err := kind.Validate(); err != nil {
 		b.Fatal(err)
 	}
-	cluster := new(keyTestCluster)
 	activation := vivid.VirtualActorActivation{Kind: "worker", Name: "tenant:42"}
-	b.Run("RawRef", func(b *testing.B) {
-		b.ReportAllocs()
-		for range b.N {
-			virtualKeyBenchmarkRef = cluster.VirtualRef("worker", "tenant:42")
-		}
-	})
 	b.Run("TypedRef", func(b *testing.B) {
 		b.ReportAllocs()
 		for range b.N {
-			ref, err := kind.Ref(cluster, "tenant:42")
+			ref, err := kind.Ref("tenant:42")
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -313,4 +285,12 @@ func BenchmarkVirtualKind(b *testing.B) {
 			virtualKeyBenchmarkString = key
 		}
 	})
+}
+
+func virtualRefForKeyTest(kind, name string) vivid.ActorRef {
+	ref, err := vivid.NewVirtualActorKind[string](kind).Ref(name)
+	if err != nil {
+		panic(err)
+	}
+	return ref
 }

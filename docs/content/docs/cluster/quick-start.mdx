@@ -70,4 +70,4 @@ After entering Up, the node continues contacting configured seeds during periodi
 
 Use `WithActorSystemClusterOptions(opts...)` to enable and configure clustering. Its first call initializes the configuration; subsequent calls apply only their supplied options and retain other fields. An empty call also retains existing configuration. `WithActorSystemClusterSeeds` appends seeds; other built-in options replace their fields. The name has no default: `Start()` returns an argument error if it is missing.
 
-Applications access virtual Actors with `system.Cluster().VirtualRef(kind, name)`. Separate administration tools provide membership queries and readiness diagnostics. See [Configuration options](/docs/cluster/config/options) for options and defaults, and [Connection authentication](/docs/cluster/auth/join-auth) for TLS/mTLS.
+Applications access virtual Actors with `kind.Ref(key)`. Separate administration tools provide membership queries and readiness diagnostics. See [Configuration options](/docs/cluster/config/options) for options and defaults, and [Connection authentication](/docs/cluster/auth/join-auth) for TLS/mTLS.

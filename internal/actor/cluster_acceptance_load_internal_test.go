@@ -294,7 +294,7 @@ func TestClusterAcceptance_ContinuousLoad(t *testing.T) {
 	models := make([]model, actorCount)
 	var readyActors atomic.Int64
 	for i := range models {
-		models[i].ref = caller.Cluster().VirtualRef("worker", fmt.Sprintf("load-%d-%d", seed, i))
+		models[i].ref = virtualRefForTest("worker", fmt.Sprintf("load-%d-%d", seed, i))
 	}
 	stop := make(chan struct{})
 	failures := make(chan error, workers)

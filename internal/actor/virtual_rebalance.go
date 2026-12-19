@@ -19,7 +19,7 @@ func (v *virtualCoordinator) startRebalanceLocked(entry *virtualActivation) {
 	if c == nil || c.balancing || v.closed || v.drain != nil || c.router.placements[entry.key.kind] != "" {
 		return
 	}
-	interval := v.system.options.ClusterOptions.VirtualActors.RebalanceInterval
+	interval := v.system.options.ClusterOptions.VirtualActorRouting.RebalanceInterval
 	if interval <= 0 {
 		return
 	}

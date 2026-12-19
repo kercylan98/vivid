@@ -24,7 +24,7 @@ func TestRetirement_ObservesDrainWithoutChangingAdmission(t *testing.T) {
 	}), vivid.VirtualActorOptions{})
 	management, err := NewClusterManagement(system.System)
 	require.NoError(t, err)
-	identity := system.Cluster().VirtualRef("worker", "one")
+	identity := virtualRefForTest("worker", "one")
 	require.NoError(t, system.Ask(identity, 1).Wait())
 	report, err := management.Retirement(context.Background())
 	require.NoError(t, err)

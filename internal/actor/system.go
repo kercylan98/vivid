@@ -17,7 +17,6 @@ import (
 	"github.com/kercylan98/vivid/internal/serialization"
 	"github.com/kercylan98/vivid/internal/sugar"
 	"github.com/kercylan98/vivid/internal/utils"
-	"github.com/kercylan98/vivid/internal/virtual"
 	"github.com/kercylan98/vivid/pkg/log"
 	"github.com/kercylan98/vivid/pkg/metrics"
 	"github.com/kercylan98/vivid/pkg/observability"
@@ -82,7 +81,7 @@ type System struct {
 	asyncPending           atomic.Int64 // 节点总异步额度，包含未退出任务
 	deliveries             *deliveryBroker
 	topics                 *topicBroker                                      // 系统管理的有界业务主题
-	cluster                cluster                                           // 固定集群入口，供虚拟引用与业务存储使用
+	cluster                cluster                                           // 固定集群入口及系统共享的业务调用登记
 	*Context                                                                 // ActorSystem 本身就表示了根 Actor
 	codec                  *serialization.VividCodec                         // 内部消息编解码器
 	actorCreations         sync.WaitGroup                                    // 状态锁内接纳创建，关闭准入后等待全部创建及回调返回
@@ -748,8 +747,4 @@ func (s *System) TellWithSender(sender vivid.ActorRef, recipient vivid.ActorRef,
 
 func (s *System) AskWithSender(sender vivid.ActorRef, recipient vivid.ActorRef, message vivid.Message, timeout ...time.Duration) vivid.Future[vivid.Message] {
 	return s.askWithSenderObservation(false, sender, recipient, message, observability.TraceContext{}, timeout...)
-}
-
-func (s *System) virtualRef(kind string, name string) vivid.ActorRef {
-	return virtual.NewIdentity(kind, name)
 }

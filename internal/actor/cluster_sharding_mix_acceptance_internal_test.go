@@ -278,7 +278,7 @@ func TestClusterAcceptance_ShardingMix(t *testing.T) {
 	report.PrefillBytes = make([]int, report.Shards)
 	actorRequest := func(shard int, message string) (acceptanceLoadReply, error) {
 		var reply acceptanceLoadReply
-		value, err := caller.Ask(caller.Cluster().VirtualRef("worker", names[shard]), message, 4*time.Second).Result()
+		value, err := caller.Ask(virtualRefForTest("worker", names[shard]), message, 4*time.Second).Result()
 		if err != nil {
 			return reply, err
 		}

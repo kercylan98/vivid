@@ -4,7 +4,7 @@
 
 ## 一致性与路由
 
-- 集群共享存储保持 `Cluster().Store(namespace)`，虚拟 Actor 保持 `Cluster().VirtualRef(kind, name)`。分片不增加第二个业务集群入口。
+- 集群共享存储保持 `Cluster().Store(namespace)`，虚拟引用由 `kind.Ref(key)` 创建并由发送系统自然确定作用域。分片不增加第二个业务集群入口。
 - `ClusterShardingOptions.Shards` 的下标是稳定逻辑分片编号。逻辑分片数创建后固定，不支持在线拆分、合并或跨逻辑组搬移数据。副本与 Actor 宿主可以动态变化。
 - 版本化哈希按带长度边界的业务域及字段映射：Actor 使用 kind/name，存储使用 namespace/key。不从字符串前缀推断租户，也不保证相似键共置。
 - 初始分片目录、初始副本地址与地域、地域策略及容量策略参与 Manifest。Manifest 绑定 WAL、组 token 和快照；本地 NodeID、Path、Create、Bootstrap 不参与全群身份。各节点必须保留一致的初始声明，运行期成员变化从各组已提交历史恢复；非初始成员不必预声明。

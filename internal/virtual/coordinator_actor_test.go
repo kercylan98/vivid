@@ -43,7 +43,7 @@ func TestCoordinatorActor(t *testing.T) {
 			assert.NoError(t, system.Stop())
 		}()
 
-		counterRef := system.Cluster().VirtualRef("counter", "test-001")
+		counterRef := newIdentity("counter", "test-001")
 
 		system.Tell(counterRef, &IncrementMessage{count: 1})
 		result, err := system.Ask(counterRef, &GetCounterMessage{}).Result()
@@ -65,7 +65,7 @@ func TestCoordinatorActor(t *testing.T) {
 
 		for i := 1; i <= 9; i++ {
 			name := fmt.Sprintf("test-00%d", i)
-			counterRef := system.Cluster().VirtualRef("counter", name)
+			counterRef := newIdentity("counter", name)
 			system.Tell(counterRef, &IncrementMessage{count: 1})
 			result, err := system.Ask(counterRef, &GetCounterMessage{}).Result()
 			assert.NoError(t, err)

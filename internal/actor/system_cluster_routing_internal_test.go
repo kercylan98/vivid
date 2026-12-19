@@ -63,7 +63,7 @@ func TestVirtualCluster_FirstAskDuringJoin(t *testing.T) {
 	caller := publicVirtualSystem(t, admissionSystemAddress(t),
 		testVirtualRoutingOption(virtualClusterTestOptions{GroupID: o.GroupID, Members: o.Members}),
 		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterLaunchDelay(300*time.Millisecond)))
-	ref := caller.Cluster().VirtualRef("worker", "one")
+	ref := virtualRefForTest("worker", "one")
 	// 首次调用不预热成员、会话或归属；等待加入计入原 Ask 预算。
 	require.ErrorIs(t, caller.Ask(ref, caller.Ref(), 20*time.Millisecond).Wait(), vivid.ErrorFutureTimeout)
 	result, err := caller.Ask(ref, caller.Ref(), 3*time.Second).Result()

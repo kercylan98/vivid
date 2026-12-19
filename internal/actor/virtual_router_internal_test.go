@@ -343,7 +343,7 @@ func TestVirtualRouter_TCPMigrationUnknownAndNewCall(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	key := virtualKey{"worker", "one"}
-	require.NoError(t, a.Ask(a.Cluster().VirtualRef(key.kind, key.name), 1, 3*time.Second).Wait())
+	require.NoError(t, a.Ask(virtualRefForTest(key.kind, key.name), 1, 3*time.Second).Wait())
 	checkBusiness := func() {
 		t.Helper()
 		require.Equal(t, routedObservation{sender.String(), caller.Ref().String()}, receiveRetryResult(t, seen))
@@ -369,7 +369,7 @@ func TestVirtualRouter_TCPMigrationUnknownAndNewCall(t *testing.T) {
 		defer v.mu.Unlock()
 		return v.entries[key] == nil
 	}, 2*time.Second, time.Millisecond)
-	require.NoError(t, b.Ask(b.Cluster().VirtualRef(key.kind, key.name), 1, 3*time.Second).Wait())
+	require.NoError(t, b.Ask(virtualRefForTest(key.kind, key.name), 1, 3*time.Second).Wait())
 	before := sends.Load()
 	status, err := r.route(context.Background(), key, sender, caller.Ref())
 	require.NoError(t, err)
@@ -432,7 +432,7 @@ func TestVirtualRouter_InvalidInputDoesNotLookupOrDeliver(t *testing.T) {
 	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
 	_, err = r.route(context.Background(), key, (*Ref)(nil), "payload")
 	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
-	_, err = r.route(context.Background(), key, s.Cluster().VirtualRef("worker", "sender"), "payload")
+	_, err = r.route(context.Background(), key, virtualRefForTest("worker", "sender"), "payload")
 	require.ErrorIs(t, err, vivid.ErrorIllegalArgument)
 	_, err = r.route(context.Background(), virtualKey{}, s.Ref(), "payload")
 	require.ErrorIs(t, err, clusterstore.ErrInvalidVirtualOwnership)

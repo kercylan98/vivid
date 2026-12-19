@@ -25,7 +25,13 @@ type virtualCluster struct {
 
 func (s *System) initializeVirtualCluster() error {
 	cluster := s.options.ClusterOptions
-	if cluster == nil || cluster.VirtualActors == nil {
+	if cluster == nil {
+		return nil
+	}
+	if len(cluster.CoordinationMembers) == 0 {
+		if len(s.options.VirtualActors) != 0 {
+			return vivid.ErrorIllegalArgument.With(vivid.ErrorCoordinationNotEnabled).WithMessage("cluster virtual actor hosts require coordination members")
+		}
 		return nil
 	}
 	if err := cluster.Validate(); err != nil {
@@ -50,7 +56,7 @@ func (s *System) initializeVirtualCluster() error {
 }
 
 func (s *System) initializeVirtualCoordinator(v *virtualCoordinator, config clusterstore.RaftConfig, actorPath string) error {
-	cluster, o := s.options.ClusterOptions, s.options.ClusterOptions.VirtualActors
+	cluster, o := s.options.ClusterOptions, s.options.ClusterOptions.VirtualActorRouting
 	address, ok := utils.NormalizeRemoteAddress(s.options.RemotingAdvertiseAddress)
 	if !ok || s.options.RemotingBindAddress == "" {
 		return vivid.ErrorIllegalArgument.WithMessage("cluster virtual actors require Remoting")
@@ -87,11 +93,11 @@ func (s *System) initializeVirtualCoordinator(v *virtualCoordinator, config clus
 }
 
 func (v *virtualCoordinator) dispatchCluster(delivery virtualDelivery) error {
-	deadline := time.Now().Add(v.system.options.ClusterOptions.VirtualActors.Timeout)
+	deadline := time.Now().Add(v.system.options.ClusterOptions.VirtualActorRouting.Timeout)
 	if v.clusterError != nil {
 		return v.clusterError
 	}
-	identity, ok := delivery.recipient.(*virtual.Identity)
+	identity, ok := delivery.recipient.(virtual.Identity)
 	if !ok || identity == nil || delivery.system || !virtual.ValidDeliveryMessage(delivery.message) {
 		return vivid.ErrorIllegalArgument
 	}

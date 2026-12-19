@@ -50,15 +50,13 @@ func (c *virtualOwnershipClient) preferredDataCenter(key virtualKey) (preferred 
 		}
 	}()
 	if o := c.control.system.options.ClusterOptions; o != nil {
-		if o.VirtualActors != nil {
-			preferred = o.VirtualActors.PreferredDataCenters[key.kind]
-			if choose := o.VirtualActors.PreferredDataCenter; choose != nil {
-				if dc := choose(key.kind, key.name); dc != "" {
-					if !utils.IsValidClusterLabel(dc) {
-						return "", vivid.ErrorIllegalArgument.WithMessage("virtual placement requires a valid data center")
-					}
-					preferred = dc
+		preferred = o.VirtualActorRouting.PreferredDataCenters[key.kind]
+		if choose := o.VirtualActorRouting.PreferredDataCenter; choose != nil {
+			if dc := choose(key.kind, key.name); dc != "" {
+				if !utils.IsValidClusterLabel(dc) {
+					return "", vivid.ErrorIllegalArgument.WithMessage("virtual placement requires a valid data center")
 				}
+				preferred = dc
 			}
 		}
 		// 显式业务策略优先，未指定时与所属分片的主地域保持一致。

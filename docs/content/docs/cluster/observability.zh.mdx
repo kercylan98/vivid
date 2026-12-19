@@ -3,7 +3,7 @@ title: 分片诊断
 description: 定位业务身份、查看副本进度并检查多数派访问
 ---
 
-业务继续使用 `Cluster().VirtualRef(kind, name)` 和 `Cluster().Store(namespace)`。诊断与管理程序显式引入 `pkg/clusteradmin`，无需为 ActorSystem 增加额外方法。
+业务继续使用 `kind.Ref(key)` 和 `Cluster().Store(namespace)`。诊断与管理程序显式引入 `pkg/clusteradmin`，无需为 ActorSystem 增加额外方法。
 
 ## 定位身份或键
 

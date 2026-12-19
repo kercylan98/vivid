@@ -28,6 +28,7 @@
 
 - **完整 Actor 模型**：Actor 系统、上下文、引用，Tell/Ask 与 PipeTo
 - **网络透明投递**：通过 ActorRef 统一寻址，本地/远程自动路由
+- **虚拟 Actor**：通过 `kind.Ref(key)` 创建逻辑引用；未配置集群时本地激活，配置集群后自动按集群归属路由，无需额外开关
 - **远程通信**：内置 Remoting，跨节点 Actor 通信
 - **监督策略**：OneForOne/OneForAll，重启、停止、恢复、升级
 - **调度**：Once、Loop、Cron 等

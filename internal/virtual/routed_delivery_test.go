@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kercylan98/vivid"
 	"github.com/kercylan98/vivid/internal/serialization"
 	"github.com/kercylan98/vivid/internal/virtual"
 	"github.com/kercylan98/vivid/pkg/observability"
@@ -15,13 +16,13 @@ func routedCodec(t testing.TB) (*serialization.VividCodec, *virtual.RoutedDelive
 	c := serialization.NewVividCodec(nil)
 	route := virtual.NewRoutedDeliveryCodec(c)
 	require.NoError(t, c.RegisterMessageWithEncoderAndDecoder("virtual", "route", new(virtual.RoutedDelivery), route, route))
-	require.NoError(t, c.RegisterMessage("virtual", "identity", new(virtual.Identity)))
+	require.NoError(t, c.RegisterMessage("virtual", "identity", newIdentity("internal", "prototype").(vivid.MessageCodec)))
 	require.NoError(t, c.RegisterMessage("virtual", "result", new(virtual.DeliveryResult)))
 	return c, route
 }
 
 func routedMessage() *virtual.RoutedDelivery {
-	return &virtual.RoutedDelivery{Group: [32]byte{1}, Owner: [16]byte{2}, Generation: 3, Kind: "worker", Name: "one", Sender: "127.0.0.1:9000/sender", Message: virtual.NewIdentity("payload", "独立内容")}
+	return &virtual.RoutedDelivery{Group: [32]byte{1}, Owner: [16]byte{2}, Generation: 3, Kind: "worker", Name: "one", Sender: "127.0.0.1:9000/sender", Message: newIdentity("payload", "独立内容")}
 }
 
 func TestRoutedDelivery_CodecAndTruncation(t *testing.T) {
@@ -74,7 +75,7 @@ func TestRoutedDelivery_ValidationAndSharedBudget(t *testing.T) {
 		func(m *virtual.RoutedDelivery) { m.Generation = 0 },
 		func(m *virtual.RoutedDelivery) { m.Kind = "\xff" },
 		func(m *virtual.RoutedDelivery) { m.Sender = "" },
-		func(m *virtual.RoutedDelivery) { m.Message = (*virtual.Identity)(nil) },
+		func(m *virtual.RoutedDelivery) { m.Message = (*virtual.RoutedDelivery)(nil) },
 		func(m *virtual.RoutedDelivery) { m.Message = routedMessage() },
 		func(m *virtual.RoutedDelivery) { m.ObservationContextValue.Flags = 2 },
 		func(m *virtual.RoutedDelivery) { m.ObservationContextValue.TraceID[0] = 1 },
@@ -126,4 +127,12 @@ func FuzzRoutedDeliveryDecode(f *testing.F) {
 			}
 		}
 	})
+}
+
+func newIdentity(kind, name string) vivid.ActorRef {
+	ref, err := vivid.NewVirtualActorKind[string](kind).Ref(name)
+	if err != nil {
+		panic(err)
+	}
+	return ref
 }

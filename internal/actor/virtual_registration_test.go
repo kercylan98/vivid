@@ -19,3 +19,12 @@ func virtualRegistrationForTest(kind string, factory virtualTestFactory) vivid.V
 	options := vivid.NewActorSystemOptions(withVirtualActorForTest(kind, factory))
 	return options.VirtualActors[kind]
 }
+
+// virtualRefForTest 仅简化既有运行时测试，生产调用方处理 Kind.Ref 的校验错误。
+func virtualRefForTest(kind, name string) vivid.ActorRef {
+	ref, err := vivid.NewVirtualActorKind[string](kind).Ref(name)
+	if err != nil {
+		panic(err)
+	}
+	return ref
+}

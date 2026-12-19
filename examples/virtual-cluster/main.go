@@ -80,8 +80,7 @@ func run() (err error) {
 	owner := bootstrap.NewActorSystem(register, vivid.WithActorSystemRemoting(*ownerAddress),
 		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterName("example"),
 			vivid.WithActorSystemClusterCoordinationMembers(members),
-			vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: 1, Path: *path, Create: *create}),
-			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{})),
+			vivid.WithActorSystemClusterCoordination(vivid.ClusterCoordinationOptions{NodeID: 1, Path: *path, Create: *create})),
 		vivid.WithActorSystemVirtualActor(counters, func(name string) (*counter, error) {
 			return new(counter), nil
 		}))
@@ -113,13 +112,12 @@ func run() (err error) {
 	}
 	client := bootstrap.NewActorSystem(register, vivid.WithActorSystemRemoting(*clientAddress),
 		vivid.WithActorSystemClusterOptions(vivid.WithActorSystemClusterName("example"),
-			vivid.WithActorSystemClusterCoordinationMembers(members),
-			vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{})))
+			vivid.WithActorSystemClusterCoordinationMembers(members)))
 	if err = client.Start(); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, client.Stop(5*time.Second)) }()
-	ref, err := counters.Ref(client.Cluster(), "one")
+	ref, err := counters.Ref("one")
 	if err != nil {
 		return err
 	}

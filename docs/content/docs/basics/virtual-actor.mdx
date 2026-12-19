@@ -3,7 +3,7 @@ title: Virtual Actors
 description: Activate and passivate logical Actor identities and configure cross-node routing.
 ---
 
-Virtual Actors are identified by `(kind, name)`. Define a kind with `NewVirtualActorKind`, register its factory with `WithActorSystemVirtualActor`, and obtain a logical reference with `kind.Ref(system.Cluster(), key)`. Concurrent first deliveries to the same identity in one system share one activation; different identities can initialize in parallel.
+Virtual Actors are identified by `(kind, name)`. Define a kind with `NewVirtualActorKind`, register its factory with `WithActorSystemVirtualActor`, and obtain a logical reference with `kind.Ref(key)`. Concurrent first deliveries to the same identity in one system share one activation; different identities can initialize in parallel.
 
 ```go
 package main
@@ -35,7 +35,7 @@ func main() {
     }
     defer system.Stop()
 
-    ref, err := counters.Ref(system.Cluster(), "one")
+    ref, err := counters.Ref("one")
     if err != nil {
         panic(err)
     }
@@ -70,7 +70,7 @@ if err := system.Start(); err != nil {
     return err
 }
 defer system.Stop()
-ref, err := players.Ref(system.Cluster(), Key{TenantID: "tenant:亚洲", PlayerID: 42})
+ref, err := players.Ref(Key{TenantID: "tenant:亚洲", PlayerID: 42})
 if err != nil {
     return err
 }
@@ -93,12 +93,12 @@ Register each kind once on every hosting node. Closures capture local dependenci
 |---|---|
 | `players.Kind()` | Returns the kind string for configuration and placement policies. |
 | `players.Validate()` | Checks descriptor configuration when requested. |
-| `players.Ref(cluster, key)` | Validates and encodes a key, returning a logical `ActorRef` or an error. |
+| `players.Ref(key)` | Validates and encodes a key, returning a logical `ActorRef` or an error. |
 | `vivid.WithActorSystemVirtualActor(players, factory)` | Registers a host factory; `func(Key) (*player, error)` infers both types. |
 | `players.Key(ctx)` | Decodes the current key; ordinary Actors and kind mismatches return an error. |
 | `activation.Key(players)` | Decodes a matching `VirtualActorActivation` value copy. |
 
-Both `Key` methods decode on every call. Keep the factory's key in the Actor when appropriate. An activation value or decoded key does not establish current ownership. The lower-level `Cluster().VirtualRef(kind, name)` remains available for already encoded identities.
+Both `Key` methods decode on every call. Keep the factory's key in the Actor when appropriate. An activation value or decoded key does not establish current ownership. References contain only logical identity and bind to neither a system nor a cluster. Obtain them before creating an ActorSystem; the sending system determines their scope.
 
 ### Custom key formats
 
@@ -117,7 +117,7 @@ Provide both functions with deterministic, reversible, collision-free behavior a
 
 By default an idle Actor passivates after 10 minutes, running normal OnKill, child cleanup, and OnKilled. A message being processed, queued ordinary messages, or stashed messages prevent automatic passivation. Use [Scheduler](/docs/basics/scheduler) for periodic work; its deliveries also count as activity.
 
-Once passivation starts, new logical deliveries wait for old-instance cleanup before triggering a new instance. A physical `ctx.Ref()` represents only the current activation and cannot replace a durable VirtualRef. `ctx.Name()` is a generated physical name; obtain business identity from the factory's key argument or the descriptor's `Key(ctx)`.
+Once passivation starts, new logical deliveries wait for old-instance cleanup before triggering a new instance. A physical `ctx.Ref()` represents only the current activation and cannot replace a retained logical reference. `ctx.Name()` is a generated physical name; obtain business identity from the factory's key argument or the descriptor's `Key(ctx)`.
 
 Lifecycle hooks, Become, and Stash retain normal Actor semantics. The framework manages physical names and the restart factory. Restart decodes the original logical identity and invokes the factory again.
 
@@ -159,11 +159,11 @@ Ask timeout includes queueing and initialization and uses the initiating Actor's
 
 ## Scope
 
-Without cross-node routing, separate systems using the same logical identity may each create an instance. Membership discovery or coordination nodes alone do not change this local behavior.
+Without cluster configuration, virtual Actors activate locally in the sending system; separate systems may each own an instance with the same identity. Configuring a cluster automatically selects cluster ownership and routing. Waiting to join, temporary disconnection, or coordination failure never switches to local activation. Ordinary membership-only nodes need no coordination configuration. Hosts with virtual Actor registrations fail startup if coordination members are missing; sender-only nodes report the missing configuration when delivering a virtual message.
 
 ## Cross-node routing
 
-Enable virtual Actors in the same cluster configuration, without creating a separate cluster.
+Declare coordination members in the same cluster configuration; virtual Actors automatically use cluster scope.
 
 When initial Learners are declared, business and sender nodes must use the same member address table and WithActorSystemClusterCoordinationLearners; see [Coordination nodes](/docs/cluster/coordination). Clients discover newly registered IDs as needed and contact subsequently promoted Leaders. After all initial entry points exit, local membership must include an available coordination node; new clients can join live nodes through Seeds. Discovery does not resend unknown writes or authorize migration or takeover of existing ownership.
 
@@ -175,13 +175,12 @@ vivid.WithActorSystemClusterOptions(
         2: "127.0.0.1:9102",
         3: "127.0.0.1:9103",
     }),
-    vivid.WithActorSystemClusterVirtualActors(vivid.VirtualActorRoutingOptions{}),
 )
 ```
 
 Enable Remoting on each node and use the same cluster name and coordination member table. Business nodes register a counter Provider; sender nodes need not. Voting nodes additionally configure [coordination storage](/docs/cluster/coordination). Without explicit Seeds, coordination members are also default discovery entry points. The framework performs activation, ownership lookup, and failover on demand; applications send directly to logical references.
 
-Calls remain `Tell(system.Cluster().VirtualRef(...), message)` or Ask. Both local and remote logical delivery route through ownership. Coordination failures do not fall back to local activation. Register business request/response types or configure an external Codec. The complete `examples/virtual-cluster` example runs with:
+Validate and obtain a reference with `ref, err := counters.Ref(key)`, then use `Tell(ref, message)` or Ask. Both local and remote logical delivery route through ownership. Coordination failures do not fall back to local activation. Register business request/response types or configure an external Codec. The complete `examples/virtual-cluster` example runs with:
 
 ```sh
 go run ./examples/virtual-cluster -create -path node.wal
@@ -190,7 +189,7 @@ go run ./examples/virtual-cluster -path node.wal
 
 It runs two independent systems in one process over local TCP. Single-member coordination is for demonstration and provides no node-failure tolerance.
 
-Location cache capacity defaults to 4096 entries; concurrent in-flight routes default to 16. Configure CacheCapacity and RoutingConcurrency. Exhaustion rejects immediately, with `ErrorVirtualRouteOverloaded` for Ask. Timeout defaults to 5 seconds and covers ownership lookup, waiting for initial join during first discovery, membership queries and discovery, activation, and admission. Applications need not call Ready first. Completing initial join does not establish availability of every member or a coordination majority. Zero selects defaults for these three fields; negatives are invalid. Cache hits still require receiver-side ownership checks.
+The optional `WithActorSystemClusterVirtualActorRouting(VirtualActorRoutingOptions{...})` tunes policy without changing scope. Location cache capacity defaults to 4096 entries; concurrent in-flight routes default to 16. Configure CacheCapacity and RoutingConcurrency. Exhaustion rejects immediately, with `ErrorVirtualRouteOverloaded` for Ask. Timeout defaults to 5 seconds and covers ownership lookup, waiting for initial join during first discovery, membership queries and discovery, activation, and admission. Applications need not call Ready first. Completing initial join does not establish availability of every member or a coordination majority. Zero selects defaults for these three fields; negatives are invalid. Cache hits still require receiver-side ownership checks.
 
 The original Ask timeout covers routing and the business response. Even an unlimited Ask has a routing phase bounded by Timeout; after enqueueing it may keep waiting for the response. Cancellation or timeout does not recall sent requests. Tell does not wait for routing; failures are logged and asynchronous post-admission failures also become dead letters. Routes run independently and do not guarantee arrival order between calls. Chain replies or use business sequence numbers when ordering is required.
 
@@ -268,7 +267,11 @@ Session takeover drives normal automatic recovery. Manually revoking ownership i
 Use `VirtualCalls` when requests to one logical identity must follow the previous business reply. Reuse the handle; each call returns a Future and the next request is sent only after the previous request completes.
 
 ```go
-calls, err := system.Cluster().VirtualCalls("counter", "one",
+ref, err := counters.Ref("one")
+if err != nil {
+    return err
+}
+calls, err := system.VirtualCalls(ref,
     vivid.VirtualCallOptions{Capacity: 32})
 if err != nil {
     return err

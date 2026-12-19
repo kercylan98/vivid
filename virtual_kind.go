@@ -51,11 +51,12 @@ func (k VirtualActorKind[K]) Validate() error {
 // Kind 返回逻辑种类；零值返回空字符串。
 func (k VirtualActorKind[K]) Kind() string { return k.kind }
 
-// Ref 将业务身份编码为既有的 (kind, name) 引用，不激活 Actor，也不保留 key。
+// Ref 将业务身份编码为逻辑引用，不绑定系统、不激活 Actor，也不保留 key。
+// 投递时由发送系统决定本地或所属集群的作用域，不因暂时失联改变作用域。
 // 校验名称的规范形式及集群存储键边界；无法通用验证 Codec 的语义可逆性与无碰撞性。
-func (k VirtualActorKind[K]) Ref(cluster Cluster, key K) (ActorRef, error) {
-	if !k.valid() || virtualNil(cluster) {
-		return nil, ErrorIllegalArgument.WithMessage("virtual Ref requires a kind and cluster")
+func (k VirtualActorKind[K]) Ref(key K) (ActorRef, error) {
+	if !k.valid() {
+		return nil, ErrorIllegalArgument.WithMessage("virtual Ref requires a valid kind")
 	}
 	name, err := callVirtualActorKeyCodec("Encode", func() (string, error) { return k.codec.Encode(key) })
 	if err != nil {
@@ -64,7 +65,7 @@ func (k VirtualActorKind[K]) Ref(cluster Cluster, key K) (ActorRef, error) {
 	if _, err = k.decode(name); err != nil {
 		return nil, err
 	}
-	return cluster.VirtualRef(k.kind, name), nil
+	return &virtualActorRef{kind: k.kind, name: name}, nil
 }
 
 // WithActorSystemVirtualActor 按类型化身份注册工厂，K 与具体 Actor 类型 A 均由参数推断。
