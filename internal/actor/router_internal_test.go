@@ -493,6 +493,36 @@ func TestServicesPreserveRestartAndRejectOldRegistration(t *testing.T) {
 	require.ErrorIs(t, s.Ask(ingress, &wire.Delivery{Instance: list.Endpoints[0].NodeID, Service: "ephemeral", Registration: list.Endpoints[0].ID, Message: 1}, time.Second).Wait(), vivid.ErrorServiceStale)
 }
 
+func TestRouterConsistentHashSequentialKeys(t *testing.T) {
+	for _, base := range []int{1, 100, 1009, 10099} {
+		t.Run(fmt.Sprint(base), func(t *testing.T) {
+			router := &routerActor{config: vivid.NewRouterGroup(nil, vivid.WithRouterConsistentHash(func(message vivid.Message) (string, error) { return fmt.Sprint(message), nil }))}
+			for i := range 3 {
+				ref, err := NewRef(LocalAddress, fmt.Sprintf("/@worker-%d", base+i))
+				require.NoError(t, err)
+				router.targets = append(router.targets, routerTarget{ref: ref})
+			}
+			var selected [3]int
+			owners := make([]string, 1000)
+			for key := range 1000 {
+				index, err := router.selectTarget(key)
+				require.NoError(t, err)
+				selected[index]++
+				owners[key] = router.targets[index].ref.String()
+			}
+			for _, count := range selected {
+				require.Greater(t, count, 100, "连续业务键不能因目标名称的相邻后缀集中到单个 Worker: %v", selected)
+			}
+			router.targets[0], router.targets[2] = router.targets[2], router.targets[0]
+			for key, owner := range owners {
+				index, err := router.selectTarget(key)
+				require.NoError(t, err)
+				require.Equal(t, owner, router.targets[index].ref.String(), "目标顺序不能改变同一业务键的选择")
+			}
+		})
+	}
+}
+
 func TestRouterConsistentHashRemovalAndSelectorIsolation(t *testing.T) {
 	s := routerSystem(t)
 	var refs vivid.ActorRefs

@@ -352,6 +352,12 @@ func (r *routerActor) selectTarget(message vivid.Message) (index int, err error)
 			_, _ = hash.Write([]byte{0})
 			_, _ = hash.Write([]byte(target.ref.String()))
 			score := hash.Sum64()
+			// 混合高低位，避免相邻目标后缀使 rendezvous 排名长期相关。
+			score ^= score >> 33
+			score *= 0xff51afd7ed558ccd
+			score ^= score >> 33
+			score *= 0xc4ceb9fe1a85ec53
+			score ^= score >> 33
 			if i == 0 || score > best {
 				best, index = score, i
 			}

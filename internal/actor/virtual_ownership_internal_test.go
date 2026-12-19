@@ -300,10 +300,8 @@ func TestOwnedVirtual_StopCancelsClaimAndReleasesLateSuccess(t *testing.T) {
 }
 
 func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
-	n := newRaftRuntimeNetwork(t, false, nil)
-	leader := n.leader(t, 1, 2, 3)
-	client := newOwnershipClient(t, n, leader)
 	spawned, cleanup := make(chan struct{}), make(chan struct{})
+	launched := make(chan struct{})
 	spawnRelease, cleanupRelease := make(chan struct{}), make(chan struct{})
 	var spawnOnce, cleanupOnce sync.Once
 	unblockSpawn := func() { spawnOnce.Do(func() { close(spawnRelease) }) }
@@ -311,13 +309,41 @@ func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
 	defer unblockSpawn()
 	defer unblockCleanup()
 	var releases atomic.Int32
-	backend := &ownershipTestBackend{virtualOwnershipBackend: client, releaseFn: func(ctx context.Context, o clusterstore.VirtualOwnership) error {
-		releases.Add(1)
-		return client.release(ctx, o)
-	}}
+	var ownershipMu sync.Mutex
+	var owned bool
+	ownership := clusterstore.VirtualOwnership{Kind: "worker", Name: "one", Generation: 1}
+	isOwned := func() bool { ownershipMu.Lock(); defer ownershipMu.Unlock(); return owned }
+	// 固定领取与释放结果，只验证创建、业务收尾与释放的顺序；真实 Raft CAS 由归属集成用例覆盖。
+	backend := &ownershipTestBackend{
+		claimFn: func(context.Context, virtualKey) (clusterstore.VirtualOwnership, error) {
+			ownershipMu.Lock()
+			defer ownershipMu.Unlock()
+			owned = true
+			return ownership, nil
+		},
+		validateFn: func(_ context.Context, value clusterstore.VirtualOwnership) error {
+			if !isOwned() || value != ownership {
+				return clusterstore.ErrVirtualOwnershipConflict
+			}
+			return nil
+		},
+		releaseFn: func(_ context.Context, value clusterstore.VirtualOwnership) error {
+			ownershipMu.Lock()
+			defer ownershipMu.Unlock()
+			if !owned || value != ownership {
+				return clusterstore.ErrVirtualOwnershipConflict
+			}
+			releases.Add(1)
+			owned = false
+			return nil
+		},
+	}
 	system := NewSystem(vivid.WithActorSystemLogger(log.NewTextLogger(log.WithLevel(log.LevelError))),
 		withVirtualActorForTest("worker", virtualActorTestFactory(func(kind, name string) vivid.Actor {
 			return vivid.ActorFN(func(ctx vivid.ActorContext) {
+				if _, ok := ctx.Message().(*vivid.OnLaunch); ok {
+					close(launched)
+				}
 				if message, ok := ctx.Message().(*vivid.OnKilled); ok && message.Ref == ctx.Ref() {
 					close(cleanup)
 					<-cleanupRelease
@@ -340,18 +366,18 @@ func TestOwnedVirtual_StopAfterCreationWaitsForBusinessCleanup(t *testing.T) {
 	})
 	pending := system.Ask(virtualRefForTest("worker", "one"), 1, 0)
 	receiveRetryResult(t, spawned)
+	// 创建事件可能先于 OnLaunch；本用例验证已启动业务的收尾，不与启动归属取消竞争。
+	receiveRetryResult(t, launched)
 	require.ErrorIs(t, system.Stop(time.Millisecond), vivid.ErrorActorSystemStopFailed)
 	unblockSpawn()
 	receiveRetryResult(t, cleanup)
 	require.Zero(t, releases.Load(), "实例尚未清理，不得释放已经取得的归属")
-	_, exists := n.ownership(t, leader, "worker", "one")
-	require.True(t, exists)
+	require.True(t, isOwned())
 	unblockCleanup()
 	require.NoError(t, system.Stop(2*time.Second))
 	require.ErrorIs(t, pending.Wait(), vivid.ErrorActorSystemStopped)
 	require.EqualValues(t, 1, releases.Load())
-	_, exists = n.ownership(t, leader, "worker", "one")
-	require.False(t, exists)
+	require.False(t, isOwned())
 }
 
 func TestOwnedVirtual_DeliveryWaitsForReleaseResult(t *testing.T) {

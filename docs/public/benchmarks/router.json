@@ -13,7 +13,7 @@
     "allocs/op"
   ],
   "source": {
-    "productionGoFilesSHA256": "aca6d725a996d214844d5feabfe94bdd0220fe0fec7137a13954adba44d9bbdc",
+    "productionGoFilesSHA256": "fff8e1a1ec852d77d5c69047b289aad35199b0aacc50ea445549627892243d76",
     "algorithm": "SHA256 of sorted path + NUL + LF-normalized SHA256 + LF; root/internal/pkg/examples production Go files, excluding _test.go",
     "files": {
       "actor.go": "bc3a99d2681789e3d5f81595079e13dc276402841f8328613a2dd2f0037d5582",
@@ -79,7 +79,7 @@
       "internal/actor/raft_control_client.go": "63b5aadbd7cfaf6065ad7ca2f17ba266f38570addf32f70c35fecf5f14db83ce",
       "internal/actor/ref.go": "050b0ae53b72c907462f98ae1ffe25344c635139908055aacbccbf2ab1a16e3b",
       "internal/actor/remoting_receive.go": "287bb13b924e3dbf03952eee5ff41be843d5d95789ffcc5ac3f11943e0221ab3",
-      "internal/actor/router.go": "39d70be19919c83603683cbf461cfdc333ad10e1db27d143574002484bb3bdf7",
+      "internal/actor/router.go": "df1b45e0204955a13a3cacab16de4826698e9a39bbe8b6a32177fba10083af94",
       "internal/actor/scheduler.go": "a4d08f484b7d17aaad122fb97cefa0f65a85c5cf599a40bd7f40777ed1482c62",
       "internal/actor/scheduler_pressure.go": "62664ec236a075da865e5c755d0bca39804b3858283e10c1f510f13a09eaa9f2",
       "internal/actor/service.go": "bc23d2dcc671d0bedf7e1a103f95f8b3c72f5cfab655a3de0181cd335ad8bc9f",
@@ -414,18 +414,18 @@
           "benchtime": "300ms",
           "samples": [
             [
-              7897.0,
-              1268,
+              8208.0,
+              1274,
               20
             ],
             [
-              7887.0,
-              1278,
+              7986.0,
+              1266,
               20
             ],
             [
-              7928.0,
-              1263,
+              8253.0,
+              1273,
               20
             ]
           ]
@@ -436,18 +436,18 @@
           "benchtime": "300ms",
           "samples": [
             [
-              9044.0,
-              1382,
+              9185.0,
+              1364,
               23
             ],
             [
-              9105.0,
-              1368,
+              9883.0,
+              1383,
               23
             ],
             [
-              9086.0,
-              1377,
+              9786.0,
+              1375,
               23
             ]
           ]
@@ -458,18 +458,18 @@
           "benchtime": "300ms",
           "samples": [
             [
-              9229.0,
+              9465.0,
+              1378,
+              23
+            ],
+            [
+              9354.0,
               1381,
               23
             ],
             [
-              9254.0,
-              1387,
-              23
-            ],
-            [
-              9243.0,
-              1362,
+              9333.0,
+              1369,
               23
             ]
           ]
@@ -480,18 +480,18 @@
           "benchtime": "300ms",
           "samples": [
             [
-              11163.0,
-              1641,
+              11519.0,
+              1629,
               27
             ],
             [
-              10893.0,
-              1636,
+              11180.0,
+              1639,
               27
             ],
             [
-              10839.0,
-              1642,
+              11114.0,
+              1649,
               27
             ]
           ]
@@ -500,6 +500,6 @@
     }
   },
   "rawLogs": {
-    "router": "goos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkRouterAskRoundTrip/direct-12         \t   45987\t      7897 ns/op\t    1268 B/op\t      20 allocs/op\nBenchmarkRouterAskRoundTrip/direct-12         \t   43929\t      7887 ns/op\t    1278 B/op\t      20 allocs/op\nBenchmarkRouterAskRoundTrip/direct-12         \t   45742\t      7928 ns/op\t    1263 B/op\t      20 allocs/op\nBenchmarkRouterAskRoundTrip/round-robin-12    \t   39236\t      9044 ns/op\t    1382 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/round-robin-12    \t   39404\t      9105 ns/op\t    1368 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/round-robin-12    \t   39212\t      9086 ns/op\t    1377 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/consistent-hash-12         \t   39046\t      9229 ns/op\t    1381 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/consistent-hash-12         \t   37334\t      9254 ns/op\t    1387 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/consistent-hash-12         \t   36526\t      9243 ns/op\t    1362 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/service-12                 \t   32475\t     11163 ns/op\t    1641 B/op\t      27 allocs/op\nBenchmarkRouterAskRoundTrip/service-12                 \t   32578\t     10893 ns/op\t    1636 B/op\t      27 allocs/op\nBenchmarkRouterAskRoundTrip/service-12                 \t   32980\t     10839 ns/op\t    1642 B/op\t      27 allocs/op\nPASS\nok  \tgithub.com/kercylan98/vivid/internal/actor\t5.689s\n"
+    "router": "goos: windows\ngoarch: amd64\npkg: github.com/kercylan98/vivid/internal/actor\ncpu: Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz\nBenchmarkRouterAskRoundTrip/direct-12         \t   37242\t      8208 ns/op\t    1274 B/op\t      20 allocs/op\nBenchmarkRouterAskRoundTrip/direct-12         \t   42728\t      7986 ns/op\t    1266 B/op\t      20 allocs/op\nBenchmarkRouterAskRoundTrip/direct-12         \t   46273\t      8253 ns/op\t    1273 B/op\t      20 allocs/op\nBenchmarkRouterAskRoundTrip/round-robin-12    \t   37911\t      9185 ns/op\t    1364 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/round-robin-12    \t   35367\t      9883 ns/op\t    1383 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/round-robin-12    \t   36222\t      9786 ns/op\t    1375 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/consistent-hash-12         \t   36913\t      9465 ns/op\t    1378 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/consistent-hash-12         \t   39067\t      9354 ns/op\t    1381 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/consistent-hash-12         \t   38671\t      9333 ns/op\t    1369 B/op\t      23 allocs/op\nBenchmarkRouterAskRoundTrip/service-12                 \t   32534\t     11519 ns/op\t    1629 B/op\t      27 allocs/op\nBenchmarkRouterAskRoundTrip/service-12                 \t   31395\t     11180 ns/op\t    1639 B/op\t      27 allocs/op\nBenchmarkRouterAskRoundTrip/service-12                 \t   31932\t     11114 ns/op\t    1649 B/op\t      27 allocs/op\nPASS\nok  \tgithub.com/kercylan98/vivid/internal/actor\t5.785s\n"
   }
 }
