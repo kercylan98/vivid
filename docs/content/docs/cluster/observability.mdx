@@ -54,10 +54,6 @@ Shared-storage bytes and entries are tracked separately from coordination data. 
 
 Read, write and ownership-validation statistics contain completed counts, error categories, total duration and maximum duration since this replica started. Durations run from server admission to reply and include queueing and consensus waits; they exclude client discovery and transport. They are not end-to-end percentiles. Rejected queue requests are included, while unfinished requests are not completed samples.
 
-## Use Console
-
-[Vivid Console](/docs/integrations/console) provides a shard view, identity/key lookup and explicit majority checks. Connect to a gateway on the intended replica node for local management; the gateway does not deploy processes or silently forward writes to a Leader. Observe a pending member change until its committed phase is clear. If a write result is unknown, query its state before taking another action.
-
 Run [shard load and recovery acceptance](/docs/cluster/sharding-capacity) to verify that an unavailable shard is distinguishable from healthy shards with confirmed business progress.
 
 ## Gossip traffic observations

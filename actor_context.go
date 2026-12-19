@@ -342,6 +342,8 @@ type ActorContext interface {
 //   - 不建议业务方直接实现或调用，建议通过 ActorContext 间接获得各项能力。
 //   - 该接口的方法非并发安全，不支持多协程并发创建同级 Actor。
 type actorRace interface {
+	// RouterOf 创建 Router，返回可用 Tell/Ask 的普通引用；默认邮箱容量 1024。
+	RouterOf(config RouterConfig, options ...ActorOption) (ActorRef, error)
 	// ActorOf 在当前 ActorContext 作用域下创建一个子 Actor，并返回新子 Actor 的 ActorRef。
 	//
 	// 功能说明：

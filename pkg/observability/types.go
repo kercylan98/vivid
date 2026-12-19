@@ -43,6 +43,8 @@ const (
 	KindDelivery  Kind = "delivery"
 	KindTopic     Kind = "topic"
 	KindSystem    Kind = "system"
+	KindRouter    Kind = "router"
+	KindService   Kind = "service"
 )
 
 type Phase string
@@ -163,6 +165,8 @@ const (
 
 // ActorSnapshot 由运行时发布值副本；未知队列能力用 QueueKnown=false 表达。
 type ActorSnapshot struct {
+	RouterKnown      bool                      `json:"routerKnown"`
+	Router           RouterState               `json:"router"`
 	Mailbox          MailboxPressure           `json:"mailbox"`
 	Async            AsyncPressure             `json:"async"`
 	Scheduler        SchedulerPressure         `json:"scheduler"`

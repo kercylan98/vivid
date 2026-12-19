@@ -189,6 +189,14 @@ description: 协调存储、状态机应用、内存共识、快照、复制包�
 
 <BenchmarkResults locale="zh" group="tell" />
 
+## Router 请求与应答
+
+`BenchmarkRouterAskRoundTrip` 测量普通 Actor 直接 Ask、轮询 Group、一致性哈希 Group 及本地服务 Group。四个 Worker 回复各自引用，所有场景都等待真实 Worker 应答和调用方 Future 完成。系统创建、首次发现和预热在计时外；服务投递包含当前登记校验，普通运行时活动和计时期间发生的服务定期刷新仍计入。Observer、集群协调和 Remoting 均关闭。这些值描述稳定本地往返，不代表异步 Tell、冷发现、远程时延或容量上限。
+
+测于 2026-12-19，Go 1.27.0、Windows/amd64、Intel Core i5-10400F、12 逻辑核，每项 300ms、三次采样。[完整样本、原始日志、参数和源码指纹](/benchmarks/router.json) 保存在同一份数据中。
+
+<BenchmarkResults group="router" locale="zh" />
+
 ## 复现与原始数据
 
 从仓库根目录执行。PowerShell 中含点号的参数应整体引用；保持消息、次数和计时范围一致，正式采样期间避免同时运行构建、回归测试或剖析。
@@ -228,6 +236,8 @@ go test ./internal/actor '-run=^$' '-bench=^BenchmarkSystem_CoordinationStartSto
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkContext_Tell|BenchmarkSystem_Raft(LocalGet|ConsistentGet))$' -benchmem '-benchtime=300ms' '-count=3'
 
 go test ./internal/actor '-run=^$' '-bench=^(BenchmarkVirtualTell|BenchmarkVirtualAsk|BenchmarkVirtualClusterTCPAsk|BenchmarkVirtualSessionRenewTCP)$' -benchmem '-benchtime=300ms' '-count=3'
+
+go test ./internal/actor '-run=^$' '-bench=^BenchmarkRouterAskRoundTrip$' -benchmem '-benchtime=300ms' '-count=3'
 ```
 
 原始数据包含当前实现的全部样本、命令参数与源码指纹；图表和数值表由同一份数据生成。

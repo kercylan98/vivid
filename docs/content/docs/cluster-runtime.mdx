@@ -53,4 +53,4 @@ From the repository root with PowerShell 7 and Go 1.27, without concurrent build
 node ./scripts/publish-cluster-runtime.mjs ./validation/runtime
 ```
 
-The publisher rejects incomplete results and source changes during measurement. See [Remoting TCP measurements](/docs/remoting-transport) for complete Actor round trips, and [Console integration](/docs/integrations/console) for the distinction between runtime counters and business requests.
+The publisher rejects incomplete results and source changes during measurement. See [Remoting TCP measurements](/docs/remoting-transport) for complete Actor round trips, and [Metrics](/docs/config/metrics) for counter semantics. Runtime message counts include framework messages and do not represent business TPS.

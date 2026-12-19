@@ -3,6 +3,7 @@ import learnerResults from '../../public/benchmarks/learner-query.json';
 import controlResults from '../../public/benchmarks/control-routing.json';
 import placementResults from '../../public/benchmarks/placement.json';
 import storeResults from '../../public/benchmarks/cluster-store.json';
+import routerResults from '../../public/benchmarks/router.json';
 
 // JSON 样本依次为 ns/op、B/op、allocs/op；绘图脚本校验列数。
 type Sample = number[];
@@ -20,7 +21,7 @@ type BenchmarkGroup = {
 };
 
 const results: { groups: Record<string, BenchmarkGroup> } = {
-  groups: { ...rawResults.groups, ...learnerResults.groups, ...controlResults.groups, ...placementResults.groups, ...storeResults.groups },
+  groups: { ...rawResults.groups, ...learnerResults.groups, ...controlResults.groups, ...placementResults.groups, ...storeResults.groups, ...routerResults.groups },
 };
 
 export function BenchmarkDataLink({ locale = 'en' }: { locale?: 'zh' | 'en' }) {
@@ -31,6 +32,7 @@ export function BenchmarkDataLink({ locale = 'en' }: { locale?: 'zh' | 'en' }) {
     ['control-routing', locale === 'en' ? 'Virtual routing and sessions' : '虚拟路由与会话'],
     ['placement', locale === 'en' ? 'Placement' : '候选节点排序'],
     ['cluster-store', locale === 'en' ? 'Cluster shared storage' : '集群共享存储'],
+    ['router', locale === 'en' ? 'Routers and services' : 'Router 与服务发现'],
   ];
   return (
     <span>

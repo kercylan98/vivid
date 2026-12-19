@@ -66,6 +66,9 @@ type ActorSystem interface {
 	// 不同创建的初始化可并行执行，初始化回调可重入创建其他系统直属 Actor；同名创建立即拒绝。
 	// 创建子 Actor 时应在所属 Actor 的消息处理流程内调用 ActorContext.ActorOf。
 	ActorOf(actor Actor, options ...ActorOption) (ActorRef, error)
+	RouterOf(config RouterConfig, options ...ActorOption) (ActorRef, error)
+	// Services 返回固定服务注册入口，登记与发现不需要另配集群。
+	Services() ServiceRegistry
 
 	// Probe 查询指定 Actor 的框架可用状态；重启初始化中或重启失败的 Actor 不可用。
 	// 本地直接查询，远程通过传输层应答；不执行用户行为，不保证业务健康或后续投递成功。

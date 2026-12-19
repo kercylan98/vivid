@@ -64,6 +64,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 	}
 	opts.RemotingOptions.Observation = system.observer
 	system.topics = newTopicBroker(system)
+	system.services = newServiceRegistry(system)
 	system.deliveries = newDeliveryBroker(system)
 	system.options.Context, system.cancel = context.WithCancel(system.options.Context)
 
@@ -77,6 +78,7 @@ func NewSystem(options ...vivid.ActorSystemOption) *System {
 }
 
 type System struct {
+	services               *serviceRegistry
 	observer               *observability.Observer
 	asyncPending           atomic.Int64 // 节点总异步额度，包含未退出任务
 	deliveries             *deliveryBroker
@@ -428,6 +430,7 @@ func (s *System) stop(checkLog bool, timeout ...time.Duration) error {
 }
 
 func (s *System) finishStop() {
+	s.services.close()
 	s.cluster.closeVirtualCalls()
 	s.topics.close()
 	s.deliveries.close()
@@ -618,7 +621,7 @@ func (s *System) reserveActorContext(ctx *Context) error {
 	defer s.actorInitLock.Unlock()
 	path := ctx.Ref().GetPath()
 	_, exists := s.actorContexts.Load(path)
-	if path == "/" || path == virtualDeliveryPath || path == "/@topics" || path == "/@delivery" || exists || s.initializingActors[path] != nil {
+	if path == "/" || path == virtualDeliveryPath || path == "/@topics" || path == "/@delivery" || path == "/@services" || exists || s.initializingActors[path] != nil {
 		return vivid.ErrorActorAlreadyExists.WithMessage(path)
 	}
 	if s.initializingActors == nil {
@@ -708,6 +711,9 @@ func (s *System) findMailbox(ref *Ref) vivid.Mailbox {
 	}
 	if ref.GetPath() == "/@topics" {
 		return &s.topics.ingress
+	}
+	if ref.GetPath() == "/@services" {
+		return &s.services.ingress
 	}
 	if ref.GetPath() == virtualDeliveryPath {
 		return &s.virtualCoordinator.ingress

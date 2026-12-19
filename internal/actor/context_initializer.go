@@ -119,6 +119,11 @@ func (i *contextInitializer) initMailbox() error {
 			return err
 		}
 	}
+	for _, service := range i.ctx.options.Services {
+		if _, err := i.ctx.system.services.Register(service, i.ctx.ref); err != nil {
+			return err
+		}
+	}
 	if i.mailboxFactory != nil {
 		i.ctx.mailbox = i.mailboxFactory(i.ctx)
 	} else if i.ctx.options.Mailbox != nil {

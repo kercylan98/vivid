@@ -9,6 +9,8 @@ The reference gateway uses `pkg/clusteradmin`, local membership events, and appl
 
 Business storage remains `Cluster().Store(namespace)` and virtual Actor access remains `kind.Ref(key)`. The control group and business shards have separate views. The shard page provides local replica samples, explicit majority checks and identity/key lookup; see [shard diagnostics](/docs/cluster/observability). The initial directory is not the current committed replica configuration. Missing observations remain unknown.
 
+Connect to a gateway on the intended replica node for local management; the gateway does not deploy processes or silently forward writes to a Leader. Observe a pending member change until its committed phase is clear. If a write result is unknown, query its state before taking another action.
+
 - [Quick start](/docs/integrations/console/quick-start): attach the reference gateway.
 - [Gateway protocol](/docs/integrations/console/protocol): REST operations and observation frames.
 - [Access and deployment](/docs/integrations/console/rbac-and-deploy): server permissions and local container exercises.

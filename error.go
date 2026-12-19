@@ -316,3 +316,14 @@ var (
 	ErrorAsyncCompleted          = RegisterError(220002, "async reply already completed")
 	ErrorAsyncMailboxUnsupported = RegisterError(220003, "mailbox does not support async continuations")
 )
+
+// Router 与临时服务发现相关错误。
+var (
+	ErrorRouterNoRoutees          = RegisterError(230000, "router has no available routees")
+	ErrorRouterSelection          = RegisterError(230001, "router target selection failed")
+	ErrorRouterBroadcastAsk       = RegisterError(230002, "router broadcast does not support Ask")
+	ErrorServiceOverloaded        = RegisterError(230003, "service registry capacity exceeded")
+	ErrorServiceStale             = RegisterError(230004, "service registration or node instance changed")
+	ErrorServiceIncomplete        = RegisterError(230005, "service discovery is incomplete")
+	ErrorServiceAlreadyRegistered = RegisterError(230006, "actor service already registered")
+)

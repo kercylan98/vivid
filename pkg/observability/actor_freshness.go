@@ -23,5 +23,6 @@ func (o *Observer) actorSnapshotAt(actor ActorSnapshot, now time.Time) ActorSnap
 	actor.Mailbox.Continuation.Availability = fresh(actor.Mailbox.Continuation.Availability, actor.Mailbox.Continuation.UpdatedAt)
 	actor.Async.Availability = fresh(actor.Async.Availability, actor.Async.UpdatedAt)
 	actor.Scheduler.Availability = fresh(actor.Scheduler.Availability, actor.Scheduler.UpdatedAt)
+	actor.Router.Availability = fresh(actor.Router.Availability, actor.Router.UpdatedAt)
 	return actor
 }

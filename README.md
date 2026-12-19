@@ -29,6 +29,7 @@ English | [简体中文](README.zh-CN.md)
 - **Actor model:** Actor systems, contexts, references, Tell/Ask, and PipeTo.
 - **Location-transparent delivery:** Unified ActorRef addressing with automatic local and remote routing.
 - **Virtual Actors:** Create logical references with `kind.Ref(key)`; activation is local without cluster configuration and uses cluster ownership when a cluster is configured. No separate routing switch is required.
+- **Routers and services:** Worker Pools, explicit Groups and discovered service Groups with round robin, random, consistent hash and custom selection; ordinary Tell/Ask, bounded mailboxes and lifecycle-bound local/cluster service registration. See [the guide](docs/content/docs/basics/router.mdx) and [example](examples/router).
 - **Remote communication:** Built-in Remoting for communication between Actors on different nodes.
 - **Supervision:** OneForOne and OneForAll strategies with restart, stop, resume, and escalation.
 - **Scheduling:** Once, Loop, and Cron tasks.
