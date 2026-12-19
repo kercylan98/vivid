@@ -205,18 +205,17 @@ func TestClusterAcceptanceNetworkMatrix(t *testing.T) {
 		// 已退为 Follower 的旧 Leader 未必主动发包；显式往返验证两个方向的故障规则。
 		target, err := NewRef(n.refs[old].GetAddress(), n.refs[old].GetPath())
 		require.NoError(t, err)
+		// Probe 独立执行，观察循环只读取计数；重连预算不被一秒轮询窗口和阻塞回调截断。
+		probe := n.systems[next].Probe(target, 3*time.Second)
 		require.Eventually(t, func() bool {
-			// 单次 Probe 超时也可能只停在重连等待，须实际观察到正反向帧才完成演练。
-			if err := n.systems[next].Probe(target, 200*time.Millisecond).Wait(); err == nil {
-				return false
-			}
 			var dropped, reverse int
 			for _, id := range majority {
 				dropped += n.faultStats(raftRuntimeDirection{old, id}).dropped
 				reverse += n.faultStats(raftRuntimeDirection{id, old}).forwarded
 			}
 			return dropped > 0 && reverse > 0
-		}, time.Second, 5*time.Millisecond, "验证单向丢整帧，反方向仍传输")
+		}, 8*time.Second, 10*time.Millisecond, "验证单向丢整帧，反方向仍传输")
+		require.Error(t, probe.Wait(), "单向丢帧时显式往返探测不能成功")
 		n.setFaults(t, nil)
 		n.committed(t, index, 1, 2, 3)
 		for id := uint64(1); id <= 3; id++ {
